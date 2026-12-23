@@ -1,0 +1,24 @@
+{
+  "name": "@noeflare/hearth",
+  "version": "0.2.0",
+  "description": "Hearth (炉心): the agent kernel of NoefLare, built on Cordis. Hosts Noe, the writing agent.",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "deps": "node Tools/fetch-deps.mjs",
+    "test": "node --test test/*.test.ts",
+    "selftest": "node src/cli/noe.ts selftest",
+    "serve": "node src/cli/noe.ts serve",
+    "bundle": "node Tools/bundle.mjs"
+  },
+  "dependencies": {
+    "cordis": "4.0.0-rc.16",
+    "cosmokit": "1.8.1",
+    "schemastery": "3.18.0",
+    "@standard-schema/spec": "1.1.0"
+  }
+}

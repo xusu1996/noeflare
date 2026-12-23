@@ -1,0 +1,58 @@
+/* NoefLare (意念燃烧) Stateful Icon Motion Engine
+ * Usage:
+ *   Add class="nf-svg" and data-mode="rest | ambient | static | ignite" to the inline SVG.
+ *   Default in app/extension: data-mode="rest" (闭眼蓄力).
+ *   On quote excerpt success: set data-mode="ignite" (睁眼 + 火花迸发), then after 1850ms restore "rest".
+ */
+.nf-svg { display: block; overflow: visible; }
+.nf-svg .nf-body,
+.nf-svg .nf-core,
+.nf-svg .nf-eyes-open,
+.nf-svg .nf-eyes-closed,
+.nf-svg .nf-spark-burst,
+.nf-svg .nf-halo {
+  transform-box: fill-box;
+  transform-origin: center center;
+}
+.nf-svg .nf-eyes-closed { opacity: 0; transition: opacity 0.18s ease, transform 0.22s ease; }
+.nf-svg .nf-eyes-open { opacity: 1; transition: opacity 0.18s ease, transform 0.22s ease; }
+.nf-svg .nf-spark-burst { opacity: 0; }
+
+/* static */
+.nf-svg[data-mode="static"] * { animation: none !important; }
+.nf-svg[data-mode="static"] .nf-eyes-open { opacity: 1; }
+.nf-svg[data-mode="static"] .nf-eyes-closed { opacity: 0; }
+.nf-svg[data-mode="static"] .nf-spark-burst { opacity: 0; }
+
+/* rest (闭眼蓄力) */
+.nf-svg[data-mode="rest"] .nf-eyes-open { opacity: 0; transform: scaleY(0.15); }
+.nf-svg[data-mode="rest"] .nf-eyes-closed { opacity: 1; }
+.nf-svg[data-mode="rest"] .nf-body { animation: nf-rest-breathe 3.8s ease-in-out infinite; transform-origin: 50% 92%; }
+.nf-svg[data-mode="rest"] .nf-halo { animation: nf-halo-rest 3.8s ease-in-out infinite; }
+
+/* ambient (呼吸待机) */
+.nf-svg[data-mode="ambient"] .nf-body { animation: nf-ambient-sway 3.2s ease-in-out infinite; transform-origin: 50% 92%; }
+.nf-svg[data-mode="ambient"] .nf-core { animation: nf-core-pulse 3.2s ease-in-out infinite; transform-origin: 50% 88%; }
+.nf-svg[data-mode="ambient"] .nf-eyes-open { animation: nf-natural-blink 4.8s ease-in-out infinite; }
+.nf-svg[data-mode="ambient"] .nf-halo { animation: nf-halo-breathe 3.2s ease-in-out infinite; }
+
+/* ignite (摘录成功：睁眼 + 火花迸发 -> 回落闭眼) */
+.nf-svg[data-mode="ignite"] .nf-eyes-open { animation: nf-ignite-eyes-open 1.85s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.nf-svg[data-mode="ignite"] .nf-eyes-closed { animation: nf-ignite-eyes-closed 1.85s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.nf-svg[data-mode="ignite"] .nf-body { animation: nf-ignite-body 1.85s cubic-bezier(0.22, 1, 0.36, 1) forwards; transform-origin: 50% 92%; }
+.nf-svg[data-mode="ignite"] .nf-core { animation: nf-ignite-core 1.85s cubic-bezier(0.22, 1, 0.36, 1) forwards; transform-origin: 50% 88%; }
+.nf-svg[data-mode="ignite"] .nf-spark-burst { animation: nf-ignite-burst 1.85s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.nf-svg[data-mode="ignite"] .nf-halo { animation: nf-ignite-halo 1.85s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+
+@keyframes nf-rest-breathe { 0%, 100% { transform: scaleY(1) scaleX(1) translateY(0); } 50% { transform: scaleY(0.975) scaleX(1.015) translateY(1px); } }
+@keyframes nf-halo-rest { 0%, 100% { opacity: 0.45; transform: scale(0.96); } 50% { opacity: 0.72; transform: scale(1.02); } }
+@keyframes nf-ambient-sway { 0%, 100% { transform: scaleY(1) scaleX(1) rotate(0deg); } 35% { transform: scaleY(1.03) scaleX(0.985) rotate(-0.9deg); } 70% { transform: scaleY(0.99) scaleX(1.012) rotate(0.7deg); } }
+@keyframes nf-core-pulse { 0%, 100% { transform: scale(1); opacity: 0.96; } 50% { transform: scale(1.045) translateY(-1px); opacity: 1; } }
+@keyframes nf-natural-blink { 0%, 44%, 50%, 100% { transform: scaleY(1); } 47% { transform: scaleY(0.08); } }
+@keyframes nf-halo-breathe { 0%, 100% { opacity: 0.65; transform: scale(1); } 50% { opacity: 1; transform: scale(1.06); } }
+@keyframes nf-ignite-eyes-closed { 0%, 10% { opacity: 1; transform: scaleY(1); } 15%, 74% { opacity: 0; transform: scaleY(0.2); } 84%, 100% { opacity: 1; transform: scaleY(1); } }
+@keyframes nf-ignite-eyes-open { 0%, 10% { opacity: 0; transform: scaleY(0.15) translateY(2px); } 18% { opacity: 1; transform: scaleY(1.16) scaleX(0.95) translateY(-2px); } 28%, 70% { opacity: 1; transform: scaleY(1) scaleX(1) translateY(-0.5px); } 82%, 100% { opacity: 0; transform: scaleY(0.12) translateY(1px); } }
+@keyframes nf-ignite-body { 0%, 8% { transform: scaleY(0.96) scaleX(1.03) translateY(1.5px); } 18% { transform: scaleY(1.09) scaleX(0.94) translateY(-3.5px); } 30% { transform: scaleY(0.98) scaleX(1.02) translateY(0); } 45%, 68% { transform: scaleY(1.03) scaleX(0.99) translateY(-1.2px); } 86%, 100% { transform: scaleY(1) scaleX(1) translateY(0); } }
+@keyframes nf-ignite-core { 0%, 8% { transform: scale(0.93); opacity: 0.88; } 20% { transform: scale(1.13) translateY(-2px); opacity: 1; } 38%, 68% { transform: scale(1.05) translateY(-1px); opacity: 1; } 90%, 100% { transform: scale(1); opacity: 0.95; } }
+@keyframes nf-ignite-burst { 0%, 12% { opacity: 0; transform: scale(0.35) translateY(5px); } 24% { opacity: 1; transform: scale(1.18) translateY(-2.5px); } 52% { opacity: 0.92; transform: scale(1.28) translateY(-7px); } 78%, 100% { opacity: 0; transform: scale(0.75) translateY(-12px); } }
+@keyframes nf-ignite-halo { 0%, 12% { opacity: 0.45; transform: scale(0.92); } 26% { opacity: 1; transform: scale(1.16); } 60% { opacity: 0.72; transform: scale(1.06); } 90%, 100% { opacity: 0.45; transform: scale(0.98); } }

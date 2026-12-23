@@ -1,0 +1,57 @@
+
+:root,
+[data-theme="ink"] {
+  --paper: #faf9f6;                              
+  --card: #f4f0ea;                               
+  --pale: #f0eee9;                               
+  --panel: #ffffff;                              
+  --glass: rgba(255, 255, 255, 0.86);            
+  --line: #e4e2dc;                               
+  --line-soft: rgba(33, 33, 31, 0.065);          
+
+  --ink: #21211f;                                
+  --accent: #3d3d38;                             
+  --muted: #706f67;                              
+  --faint: #9e9d95;                              
+
+  --point: #a23f2b;                              
+  --point-soft: rgba(162, 63, 43, 0.11);         
+  --point-border: rgba(162, 63, 43, 0.30);
+
+  --note-bg: rgba(151, 98, 56, 0.08);            
+  --note-fg: #755336;                            
+  --ok-bg: #e7f3ec;                              
+  --ok-fg: #266041;                              
+
+  --dot-screen: #a23f2b;                         
+  --dot-ai: #45474e;                             
+  --dot-web: #8a6a4a;                            
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --font-mono: "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+
+  --shadow-pop: 0 16px 42px rgba(21, 26, 50, 0.14), 0 2px 8px rgba(21, 26, 50, 0.06);
+  --shadow-pill: 0 2px 12px rgba(21, 26, 50, 0.055), 0 1px 2px rgba(21, 26, 50, 0.035);
+  --ease-settle: cubic-bezier(.2, .77, .22, 1);
+}
+
+[data-theme="night"] {
+  --paper: #171715;
+  --card: #21201d;
+  --pale: #272622;
+  --panel: #23221f;
+  --glass: rgba(35, 34, 31, 0.90);
+  --line: #31302b;
+  --line-soft: rgba(255, 255, 255, 0.065);
+  --ink: #f2f0ea;
+  --accent: #d2cfc6;
+  --muted: #939188;
+  --faint: #6c6a62;
+  --point: #d4624c;
+  --point-soft: rgba(212, 98, 76, 0.18);
+  --point-border: rgba(212, 98, 76, 0.44);
+  --note-bg: rgba(196, 165, 128, 0.12);
+  --note-fg: #d4b48c;
+  --ok-bg: rgba(74, 163, 118, 0.18);
+  --ok-fg: #7fd4a6;
+}

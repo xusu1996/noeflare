@@ -1,0 +1,247 @@
+import {Context, Service} from 'cordis'
+import {readFile, readdir, rename, unlink, mkdir} from 'node:fs/promises'
+import {join, dirname} from 'node:path'
+import {fail} from '../core/errors.ts'
+import {atomicWrite, exists, sha, uuid, validName, KeyedMutex, now} from '../core/util.ts'
+import {FrontMatter, splitFrontMatter, joinFrontMatter, toBlocks, titleOf, type Block} from './markdown.ts'
+
+declare module 'cordis' {
+  interface Context {
+    works: Works
+  }
+  interface Events {
+    'work/changed'(spaceId: string, workId: string, info: {version: string, reason: string, rel: string}): void
+  }
+}
+
+export type WorkKind = 'article' | 'script' | 'note'
+export type WorkStatus = 'draft' | 'final' | 'archived'
+
+export interface WorkMeta {
+  id: string
+  hasId: boolean
+  rel: string
+  folder: string
+  fileName: string
+  title: string
+  kind: WorkKind
+  status: WorkStatus
+  topic?: string
+  parent?: string
+  version: string
+}
+
+export interface WorkDoc extends WorkMeta {
+  spaceId: string
+  body: string
+  blocks: Block[]
+  mtimeMs?: number
+}
+
+export const derivedId = (rel: string) => 'w-' + sha(rel, 12)
+export const versionOf = (text: string) => sha(text, 16)
+
+/** Parse a document file into catalog metadata. Pure function, shared with the catalog. */
+export function parseWorkFile(rel: string, text: string): WorkMeta & {body: string, front: FrontMatter | null} {
+  const {front, body} = splitFrontMatter(text)
+  const fileName = rel.split('/').pop()!
+  const folder = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
+  const ownId = front?.get('id')
+  const id = ownId && /^[\w-]{4,64}$/.test(ownId) ? ownId : derivedId(rel)
+  const k = front?.get('kind')
+  const kind: WorkKind = k === 'script' || k === 'note' || k === 'article' ? k : /口播|脚本|script/i.test(fileName) ? 'script' : 'article'
+  const s = front?.get('status')
+  const status: WorkStatus = s === 'final' || s === 'archived' ? s : 'draft'
+  return {
+    id, hasId: !!ownId && id === ownId, rel, folder, fileName,
+    title: titleOf(body, front, fileName), kind, status,
+    topic: front?.get('topic'), parent: front?.get('parent'),
+    version: versionOf(text), body, front,
+  }
+}
+
+const sanitize = (title: string) =>
+  title.replace(/[\/\\:\0\n\r\t]/g, ' ').replace(/^\.+/, '').replace(/\s+/g, ' ').trim().slice(0, 80) || '未命名'
+
+/**
+ * Works are Markdown files inside a Space. The file is the single source of
+ * truth for the text; every kernel write is version-checked, atomic, and
+ * preceded by a snapshot under `.noeflare/versions/<id>/`.
+ */
+export class Works extends Service {
+  static inject = ['spaces', 'catalog']
+  private mutex = new KeyedMutex()
+  private keepVersions = 50
+
+  constructor(ctx: Context) {
+    super(ctx, 'works')
+  }
+
+  async readRel(spaceId: string, rel: string): Promise<WorkDoc> {
+    const path = await this.ctx.spaces.resolve(spaceId, rel)
+    let text: string
+    try { text = await readFile(path, 'utf8') } catch { return fail('E_NOT_FOUND', '找不到文稿：' + rel) }
+    const meta = parseWorkFile(rel, text)
+    const {front, ...rest} = meta
+    return {...rest, spaceId, blocks: toBlocks(meta.body)}
+  }
+
+  async read(spaceId: string, workId: string): Promise<WorkDoc> {
+    let row = await this.ctx.catalog.byId(spaceId, workId)
+    if (!row) {
+      await this.ctx.catalog.sync(spaceId, true)
+      row = await this.ctx.catalog.byId(spaceId, workId)
+    }
+    if (!row) fail('E_NOT_FOUND', '找不到文稿：' + workId)
+    const doc = await this.readRel(spaceId, row!.rel).catch(async e => {
+      // File moved externally: resync once and retry by id.
+      await this.ctx.catalog.sync(spaceId, true)
+      const again = await this.ctx.catalog.byId(spaceId, workId)
+      if (!again) throw e
+      return this.readRel(spaceId, again.rel)
+    })
+    if (doc.id !== workId) {
+      await this.ctx.catalog.sync(spaceId, true)
+      const again = await this.ctx.catalog.byId(spaceId, workId)
+      if (!again) fail('E_NOT_FOUND', '文稿已移动或改名：' + workId)
+      return this.readRel(spaceId, again!.rel)
+    }
+    return doc
+  }
+
+  async create(spaceId: string, input: {title: string, kind?: WorkKind, folder?: string, body?: string, parent?: string, topic?: string, status?: WorkStatus}) {
+    const folder = (input.folder || '').replace(/^\/+|\/+$/g, '')
+    if (folder && !folder.split('/').every(validName)) fail('E_INVALID', '文件夹名称无效')
+    const title = (input.title || '').trim() || '未命名'
+    const base = sanitize(title)
+    const id = 'w-' + uuid().replace(/-/g, '').slice(0, 12)
+    const front = new FrontMatter()
+    front.set('id', id)
+    front.set('kind', input.kind || 'article')
+    front.set('status', input.status || 'draft')
+    if (input.topic) front.set('topic', input.topic)
+    if (input.parent) front.set('parent', input.parent)
+    front.set('created', new Date().toISOString())
+    const rawBody = (input.body || '').trim()
+    const body = (/^#\s/.test(rawBody) ? rawBody : `# ${title}\n\n${rawBody}`).trimEnd() + '\n'
+    const text = joinFrontMatter(front, body)
+    return this.mutex.run(spaceId + ':create', async () => {
+      for (let n = 1; n < 500; n++) {
+        const fileName = (n === 1 ? base : `${base} ${n}`) + '.md'
+        const rel = folder ? `${folder}/${fileName}` : fileName
+        const path = await this.ctx.spaces.resolve(spaceId, rel)
+        if (await exists(path)) continue
+        await mkdir(dirname(path), {recursive: true})
+        try { await atomicWrite(path, text, {exclusive: true}) } catch (e: any) { if (e?.code === 'EEXIST') continue; throw e }
+        await this.ctx.catalog.upsert(spaceId, rel)
+        const doc = await this.readRel(spaceId, rel)
+        this.ctx.emit('work/changed', spaceId, doc.id, {version: doc.version, reason: 'create', rel})
+        return doc
+      }
+      return fail('E_CONFLICT', '同名文件过多，请换一个标题')
+    })
+  }
+
+  /**
+   * Replace the body (and optionally owned front-matter keys) of a work.
+   * `expectVersion` must equal the current file version, otherwise E_CONFLICT.
+   */
+  async write(spaceId: string, workId: string, change: {body?: string, meta?: Partial<Record<'kind' | 'status' | 'topic' | 'parent', string | null>>}, opts: {expectVersion: string, reason: string}) {
+    if (!opts?.expectVersion) fail('E_INVALID', '写入必须提供 expectVersion')
+    return this.mutex.run(spaceId + ':' + workId, async () => {
+      const cur = await this.read(spaceId, workId)
+      if (cur.version !== opts.expectVersion) fail('E_CONFLICT', '文稿在此期间被修改过，请重新读取', {current: cur.version, expected: opts.expectVersion})
+      const path = await this.ctx.spaces.resolve(spaceId, cur.rel)
+      const old = await readFile(path, 'utf8')
+      if (versionOf(old) !== cur.version) fail('E_CONFLICT', '文稿刚被外部修改，请重新读取')
+      const parsed = splitFrontMatter(old)
+      let front = parsed.front
+      if (change.meta && Object.keys(change.meta).length) {
+        front = front || new FrontMatter()
+        if (!front.get('id')) front.set('id', cur.id)
+        for (const [k, v] of Object.entries(change.meta)) front.set(k, v ?? null)
+      }
+      const body = change.body !== undefined ? change.body : parsed.body
+      const next = joinFrontMatter(front, body)
+      if (next === old) return cur
+      await this.snapshot(spaceId, cur.id, old, cur.version)
+      await atomicWrite(path, next)
+      await this.ctx.catalog.upsert(spaceId, cur.rel)
+      const doc = await this.readRel(spaceId, cur.rel)
+      this.ctx.emit('work/changed', spaceId, doc.id, {version: doc.version, reason: opts.reason, rel: cur.rel})
+      return doc
+    })
+  }
+
+  /** Give a work a durable identity by writing `id` into its front matter (once). */
+  async ensureId(spaceId: string, workId: string) {
+    return this.mutex.run(spaceId + ':' + workId, async () => {
+      const cur = await this.read(spaceId, workId)
+      if (cur.hasId) return cur
+      const path = await this.ctx.spaces.resolve(spaceId, cur.rel)
+      const old = await readFile(path, 'utf8')
+      const {front, body} = splitFrontMatter(old)
+      const f = front || new FrontMatter()
+      f.set('id', cur.id)
+      await this.snapshot(spaceId, cur.id, old, cur.version)
+      await atomicWrite(path, joinFrontMatter(f, body))
+      await this.ctx.catalog.upsert(spaceId, cur.rel)
+      const doc = await this.readRel(spaceId, cur.rel)
+      this.ctx.emit('work/changed', spaceId, doc.id, {version: doc.version, reason: 'bind-id', rel: cur.rel})
+      return doc
+    })
+  }
+
+  async move(spaceId: string, workId: string, to: {folder?: string, fileName?: string}, opts: {expectVersion: string}) {
+    return this.mutex.run(spaceId + ':' + workId, async () => {
+      const cur = await this.read(spaceId, workId)
+      if (cur.version !== opts.expectVersion) fail('E_CONFLICT', '文稿在此期间被修改过')
+      if (!cur.hasId) fail('E_INVALID', '请先绑定文稿身份（ensureId）再移动，以免丢失会话关联')
+      const folder = to.folder !== undefined ? to.folder.replace(/^\/+|\/+$/g, '') : cur.folder
+      const fileName = to.fileName ? sanitize(to.fileName.replace(/\.md$/i, '')) + '.md' : cur.fileName
+      if (folder && !folder.split('/').every(validName)) fail('E_INVALID', '文件夹名称无效')
+      const rel = folder ? `${folder}/${fileName}` : fileName
+      const src = await this.ctx.spaces.resolve(spaceId, cur.rel)
+      const dst = await this.ctx.spaces.resolve(spaceId, rel)
+      if (await exists(dst)) fail('E_CONFLICT', '目标位置已有同名文件')
+      await mkdir(dirname(dst), {recursive: true})
+      await rename(src, dst)
+      await this.ctx.catalog.sync(spaceId, true)
+      const doc = await this.readRel(spaceId, rel)
+      this.ctx.emit('work/changed', spaceId, doc.id, {version: doc.version, reason: 'move', rel})
+      return doc
+    })
+  }
+
+  private async versionsDir(spaceId: string, workId: string) {
+    return join(await this.ctx.spaces.privateDir(spaceId), 'versions', workId.replace(/[^\w-]/g, '_'))
+  }
+
+  private async snapshot(spaceId: string, workId: string, text: string, version: string) {
+    const dir = await this.versionsDir(spaceId, workId)
+    await atomicWrite(join(dir, `${now()}-${version}.md`), text)
+    const files = (await readdir(dir)).filter(f => f.endsWith('.md')).sort()
+    for (const f of files.slice(0, Math.max(0, files.length - this.keepVersions))) await unlink(join(dir, f)).catch(() => {})
+  }
+
+  async versions(spaceId: string, workId: string) {
+    const dir = await this.versionsDir(spaceId, workId)
+    const files = await readdir(dir).catch(() => [] as string[])
+    return files.filter(f => f.endsWith('.md')).sort().reverse().map(f => {
+      const [ts, version] = f.replace(/\.md$/, '').split('-')
+      return {snapshotId: f, savedAt: Number(ts), version}
+    })
+  }
+
+  async readVersion(spaceId: string, workId: string, snapshotId: string) {
+    if (!/^\d+-[a-f0-9]+\.md$/.test(snapshotId)) fail('E_INVALID', '版本编号无效')
+    const text = await readFile(join(await this.versionsDir(spaceId, workId), snapshotId), 'utf8').catch(() => fail('E_NOT_FOUND', '找不到该版本'))
+    return splitFrontMatter(text as string).body
+  }
+
+  /** Restoring creates a new version; nothing is ever overwritten without a snapshot. */
+  async restore(spaceId: string, workId: string, snapshotId: string, opts: {expectVersion: string}) {
+    const body = await this.readVersion(spaceId, workId, snapshotId)
+    return this.write(spaceId, workId, {body}, {expectVersion: opts.expectVersion, reason: 'restore'})
+  }
+}

@@ -1,0 +1,332 @@
+import {Context, Service} from 'cordis'
+import {join} from 'node:path'
+import {HearthError, fail} from '../core/errors.ts'
+import {readJSON, writeJSON, KeyedMutex} from '../core/util.ts'
+import type {ChatMessage, ToolCall, Usage} from '../session/store.ts'
+
+declare module 'cordis' {
+  interface Context {
+    llm: Llm
+  }
+}
+
+export interface ToolSpec {
+  name: string
+  description: string
+  parameters: any
+}
+
+export interface LlmRequest {
+  model?: string
+  messages: ChatMessage[]
+  tools?: ToolSpec[]
+  temperature?: number
+  maxTokens?: number
+  json?: boolean
+  signal?: AbortSignal
+  onDelta?: (text: string) => void
+}
+
+export interface LlmResponse {
+  text: string
+  toolCalls: ToolCall[]
+  usage: Usage
+  model: string
+  finishReason?: string
+}
+
+export interface Provider {
+  id: string
+  label: string
+  models: string[]
+  defaultModel: string
+  supportsTools: boolean
+  /** Whether this provider sends content off the machine. Shown in the send-scope preview. */
+  remote: boolean
+  chat(req: LlmRequest): Promise<LlmResponse>
+}
+
+export interface Route { provider?: string, model?: string }
+
+const zeroUsage = (): Usage => ({promptTokens: 0, completionTokens: 0, totalTokens: 0})
+
+/**
+ * Provider registry and router. Providers are Cordis-scoped registrations, so a
+ * plugin can add or remove a model backend at runtime without touching the loop.
+ */
+export class Llm extends Service {
+  static inject = ['host']
+  private providers = new Map<string, Provider>()
+  private usageFile: string
+  private usageLock = new KeyedMutex()
+  defaultRoute: Required<Route>
+
+  constructor(ctx: Context, config: {dataDir: string, provider: string, model?: string}) {
+    super(ctx, 'llm')
+    this.usageFile = join(config.dataDir, 'usage.json')
+    this.defaultRoute = {provider: config.provider, model: config.model || ''}
+  }
+
+  register(provider: Provider) {
+    return this.ctx.effect(() => {
+      this.providers.set(provider.id, provider)
+      return () => { this.providers.delete(provider.id) }
+    }, 'llm:' + provider.id)
+  }
+
+  list() {
+    return [...this.providers.values()].map(p => ({id: p.id, label: p.label, models: p.models, defaultModel: p.defaultModel, supportsTools: p.supportsTools, remote: p.remote}))
+  }
+
+  resolve(route: Route = {}) {
+    const id = route.provider || this.defaultRoute.provider
+    const provider = this.providers.get(id)
+    if (!provider) fail('E_UNAVAILABLE', '未配置模型服务：' + id)
+    const model = route.model || (id === this.defaultRoute.provider && this.defaultRoute.model) || provider!.defaultModel
+    return {provider: provider!, model}
+  }
+
+  async chat(route: Route, req: LlmRequest): Promise<LlmResponse & {provider: string}> {
+    const {provider, model} = this.resolve(route)
+    const res = await provider.chat({...req, model, tools: provider.supportsTools ? req.tools : undefined})
+    void this.record(res.usage)
+    return {...res, provider: provider.id}
+  }
+
+  private record(u: Usage) {
+    if (!u.totalTokens) return Promise.resolve()
+    return this.usageLock.run('usage', async () => {
+      const month = new Date().toISOString().slice(0, 7)
+      const data = await readJSON<{schema: number, months: Record<string, Usage & {calls: number}>}>(this.usageFile, {schema: 1, months: {}})
+      const m = data.months[month] || {...zeroUsage(), calls: 0}
+      m.promptTokens += u.promptTokens; m.completionTokens += u.completionTokens; m.totalTokens += u.totalTokens; m.calls++
+      data.months[month] = m
+      await writeJSON(this.usageFile, data)
+    })
+  }
+
+  async usage() {
+    return readJSON(this.usageFile, {schema: 1, months: {}})
+  }
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI-compatible provider (DeepSeek, Ollama /v1, LM Studio, OpenAI, ...)
+// ---------------------------------------------------------------------------
+
+export function openaiCompatible(ctx: Context, opts: {
+  id: string, label: string, baseURL: string | (() => Promise<string> | string),
+  models: string[], defaultModel: string | (() => Promise<string> | string),
+  credential?: string, supportsTools?: boolean, remote?: boolean, timeoutMs?: number,
+}): Provider {
+  const retryable = new Set([408, 409, 429, 500, 502, 503, 504])
+  return {
+    id: opts.id, label: opts.label, models: opts.models,
+    defaultModel: typeof opts.defaultModel === 'string' ? opts.defaultModel : 'custom',
+    supportsTools: opts.supportsTools ?? true, remote: opts.remote ?? true,
+    async chat(req) {
+      let key: string | null = null
+      if (opts.credential) {
+        key = await ctx.host.credential(opts.credential)
+        if (!key) fail('E_UNAVAILABLE', `尚未配置 ${opts.label} 的密钥`)
+      }
+      const resolvedBase = (typeof opts.baseURL === 'function' ? await opts.baseURL() : opts.baseURL || '').trim().replace(/\/+$/, '')
+      if (!resolvedBase) fail('E_UNAVAILABLE', `尚未在设置中配置 ${opts.label} 的接口地址 (Base URL)`)
+      const resolvedDefault = typeof opts.defaultModel === 'function' ? (await opts.defaultModel()) : opts.defaultModel
+      const modelName = (req.model && req.model !== 'custom') ? req.model : resolvedDefault
+      if (!modelName) fail('E_UNAVAILABLE', `尚未配置 ${opts.label} 的模型名称`)
+      const isDeepSeek = opts.id === 'deepseek' || opts.id === 'magpie'
+      if (isDeepSeek && req.model && !opts.models.includes(req.model)) fail('E_INVALID', '请在「模型与服务」选择有效的 DeepSeek 模型。')
+      const stream = !!req.onDelta
+      const body: any = {
+        model: modelName,
+        messages: req.messages,
+        // The conversation store only replays visible text and tool calls.
+        ...(isDeepSeek ? {thinking:{type:'disabled'}} : {}),
+        stream,
+        ...(stream ? {stream_options: {include_usage: true}} : {}),
+        ...(req.temperature !== undefined ? {temperature: req.temperature} : {}),
+        ...(req.maxTokens ? {max_tokens: req.maxTokens} : {}),
+        ...(req.json ? {response_format: {type: 'json_object'}} : {}),
+      }
+      if (req.tools?.length) {
+        body.tools = req.tools.map(t => ({type: 'function', function: {name: t.name, description: t.description, parameters: t.parameters}}))
+        body.tool_choice = 'auto'
+      }
+      const signal = AbortSignal.any([req.signal || new AbortController().signal, AbortSignal.timeout(opts.timeoutMs || 180000)])
+      let res: Response | null = null
+      for (let attempt = 0; ; attempt++) {
+        try {
+          res = await fetch(resolvedBase + '/chat/completions', {
+            method: 'POST', signal, redirect: 'error',
+            headers: {'content-type': 'application/json', ...(key ? {authorization: 'Bearer ' + key} : {})},
+            body: JSON.stringify(body),
+          })
+        } catch (e: any) {
+          if (req.signal?.aborted) throw new HearthError('E_CANCELLED', '已取消')
+          if (opts.id === 'magpie' && ['ECONNREFUSED','ENETUNREACH'].includes(e?.cause?.code)) throw new HearthError('E_PROVIDER','本机 Magpie 未启动或无法访问，请检查端口 3425。')
+          if (attempt >= 2) throw new HearthError('E_PROVIDER', `无法连接 ${opts.label}：${e?.message || e}`)
+          await sleep(800 * 2 ** attempt, req.signal)
+          continue
+        }
+        if (res.ok) break
+        const detail = (await res.text().catch(() => '')).slice(0, 400)
+        if (res.status === 402 && isDeepSeek) throw new HearthError('E_PROVIDER', opts.label+' 的可用余额不足。')
+        if (opts.id === 'magpie' && (res.status === 401 || res.status === 403)) throw new HearthError('E_UNAVAILABLE','Magpie 网关或其上游服务拒绝了请求，请检查 Magpie 中的 DeepSeek 授权。')
+        if (res.status === 401 || res.status === 403) throw new HearthError('E_UNAVAILABLE', `${opts.label} 拒绝了密钥（${res.status}）`)
+        if (isDeepSeek && (!retryable.has(res.status) || attempt >= 2)) throw new HearthError('E_PROVIDER', opts.label+' 请求失败（HTTP '+res.status+'），请检查模型和服务配置。')
+        if (!retryable.has(res.status) || attempt >= 2) throw new HearthError('E_PROVIDER', `${opts.label} 返回 ${res.status}：${detail}`)
+        await sleep(800 * 2 ** attempt, req.signal)
+      }
+      key = null
+      return stream ? readStream(res!, req) : readJson(res!)
+    },
+  }
+}
+
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  const t = setTimeout(resolve, ms)
+  signal?.addEventListener('abort', () => { clearTimeout(t); reject(new HearthError('E_CANCELLED', '已取消')) }, {once: true})
+})
+
+const usageOf = (u: any): Usage => ({
+  promptTokens: u?.prompt_tokens || 0, completionTokens: u?.completion_tokens || 0, totalTokens: u?.total_tokens || ((u?.prompt_tokens || 0) + (u?.completion_tokens || 0)),
+})
+
+function parseArgs(raw: string) {
+  if (!raw?.trim()) return {}
+  try { return JSON.parse(raw) } catch { return {__invalid_json: raw} }
+}
+
+async function readJson(res: Response): Promise<LlmResponse> {
+  const data: any = await res.json()
+  const msg = data.choices?.[0]?.message || {}
+  return {
+    text: msg.content || '',
+    toolCalls: (msg.tool_calls || []).map((c: any) => ({id: c.id, name: c.function?.name, args: parseArgs(c.function?.arguments)})),
+    usage: usageOf(data.usage), model: data.model, finishReason: data.choices?.[0]?.finish_reason,
+  }
+}
+
+async function readStream(res: Response, req: LlmRequest): Promise<LlmResponse> {
+  const reader = res.body!.getReader()
+  const decoder = new TextDecoder()
+  let buf = '', text = '', model = '', finish: string | undefined
+  let usage = zeroUsage()
+  const calls: {id: string, name: string, args: string}[] = []
+  for (;;) {
+    const {value, done} = await reader.read()
+    if (done) break
+    buf += decoder.decode(value, {stream: true})
+    let nl: number
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim()
+      buf = buf.slice(nl + 1)
+      if (!line.startsWith('data:')) continue
+      const payload = line.slice(5).trim()
+      if (payload === '[DONE]') continue
+      let chunk: any
+      try { chunk = JSON.parse(payload) } catch { continue }
+      model = chunk.model || model
+      if (chunk.usage) usage = usageOf(chunk.usage)
+      const choice = chunk.choices?.[0]
+      if (!choice) continue
+      if (choice.finish_reason) finish = choice.finish_reason
+      const d = choice.delta || {}
+      if (d.content) { text += d.content; req.onDelta?.(d.content) }
+      for (const tc of d.tool_calls || []) {
+        const i = tc.index ?? calls.length
+        calls[i] = calls[i] || {id: '', name: '', args: ''}
+        if (tc.id) calls[i].id = tc.id
+        if (tc.function?.name) calls[i].name += tc.function.name
+        if (tc.function?.arguments) calls[i].args += tc.function.arguments
+      }
+    }
+  }
+  return {text, toolCalls: calls.filter(Boolean).map((c, i) => ({id: c.id || 'call_' + i, name: c.name, args: parseArgs(c.args)})), usage, model, finishReason: finish}
+}
+
+// ---------------------------------------------------------------------------
+// Human provider: the clipboard workflow, kept as a first-class, offline fallback.
+// ---------------------------------------------------------------------------
+
+export function manualProvider(ctx: Context): Provider {
+  return {
+    id: 'clipboard', label: '剪贴板（自己粘贴给任意 AI）', models: ['manual'], defaultModel: 'manual', supportsTools: false, remote: false,
+    async chat(req) {
+      const prompt = req.messages.map(m => m.role === 'system' ? `【说明】\n${m.content}` : m.role === 'user' ? `【我】\n${m.content}` : m.role === 'assistant' ? `【AI】\n${m.content}` : '').filter(Boolean).join('\n\n')
+      const answer = await ctx.host.ask('manual', {title: '复制给 AI，再粘贴回复', prompt, json: !!req.json}, req.signal)
+      if (!answer || typeof answer.text !== 'string') throw new HearthError('E_CANCELLED', '没有收到粘贴的回复')
+      return {text: answer.text, toolCalls: [], usage: zeroUsage(), model: 'manual'}
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic offline provider for tests, CI and demos. Never claims to be a model.
+// ---------------------------------------------------------------------------
+
+export type ScriptStep = Partial<LlmResponse> | ((req: LlmRequest) => Partial<LlmResponse>)
+
+export function scriptedProvider(opts: {id?: string, label?: string, script?: ScriptStep[], fallback?: (req: LlmRequest) => Partial<LlmResponse>} = {}): Provider & {script: ScriptStep[], calls: LlmRequest[]} {
+  const script = [...(opts.script || [])]
+  const calls: LlmRequest[] = []
+  return {
+    id: opts.id || 'offline', label: opts.label || '离线演示（不联网，固定规则）', models: ['rules-v1'], defaultModel: 'rules-v1', supportsTools: true, remote: false,
+    script, calls,
+    async chat(req) {
+      calls.push(req)
+      if (req.signal?.aborted) throw new HearthError('E_CANCELLED', '已取消')
+      const step = script.length ? script.shift()! : opts.fallback || demoBrain
+      const out = typeof step === 'function' ? step(req) : step
+      const text = out.text || ''
+      if (text && req.onDelta) for (const piece of text.match(/.{1,12}/gs) || []) req.onDelta(piece)
+      return {text, toolCalls: out.toolCalls || [], usage: out.usage || {promptTokens: 10, completionTokens: 10, totalTokens: 20}, model: 'rules-v1'}
+    },
+  }
+}
+
+/** A tiny rule-based "agent" that exercises the real tool loop end to end. */
+export function demoBrain(req: LlmRequest): Partial<LlmResponse> {
+  const msgs = req.messages
+  const lastUserIdx = msgs.map(m => m.role).lastIndexOf('user')
+  const turn = msgs.slice(lastUserIdx + 1)
+  const userText = msgs[lastUserIdx]?.content || ''
+  const system = msgs.find(m => m.role === 'system')?.content || ''
+  // Model-facing tool names use `_` (e.g. work_read); accept either spelling.
+  const key = (n: string) => n.replace(/\./g, '_')
+  const toolNames = new Set((req.tools || []).map(t => key(t.name)))
+  const used = new Set(turn.filter(m => m.role === 'assistant').flatMap(m => (m.tool_calls || []).map(c => key(c.function.name))))
+  const results = turn.filter(m => m.role === 'tool').map(m => { try { return JSON.parse(m.content) } catch { return {} } })
+  const call = (name: string, args: any) => ({toolCalls: [{id: 'call_' + key(name) + '_' + turn.length, name: key(name), args}]})
+  const has = (n: string) => toolNames.has(key(n))
+  const did = (n: string) => used.has(key(n))
+
+  if (req.json) {
+    const blocks = [...userText.matchAll(/\[(b\d+)\]\s*([^\n]+)/g)].map(m => ({id: m[1], text: m[2]}))
+    return {text: JSON.stringify({edits: blocks.map(b => ({blockId: b.id, after: rewrite(b.text)})), note: '离线规则改写：删去空泛铺垫，保留原话。'})}
+  }
+  if (has('work.read') && !did('work.read') && /当前稿件/.test(system)) return call('work.read', {})
+  const doc = results.find(r => r?.result?.blocks)?.result
+  if (/口播|脚本/.test(userText) && has('script.time') && !did('script.time') && doc) {
+    const text = doc.blocks.filter((b: any) => b.kind === 'paragraph').map((b: any) => b.text).join('\n')
+    return call('script.time', {text})
+  }
+  const selected = (/选中段落：([b\d, ]+)/.exec(system)?.[1] || '').split(/[,\s]+/).filter(Boolean)
+  if (doc && selected.length && has('work.propose') && !did('work.propose')) {
+    const edits = selected.map(id => doc.blocks.find((b: any) => b.id === id)).filter(Boolean).map((b: any) => ({blockId: b.id, after: rewrite(b.text)}))
+    return call('work.propose', {edits, rationale: '删去空泛的时代铺垫，从动作写起，原话逐字保留。'})
+  }
+  const timing = results.find(r => r?.result?.seconds !== undefined)?.result
+  if (timing) return {text: `按每分钟 ${timing.rate} 字估算，正文约 ${timing.chars} 字、${timing.seconds} 秒。建议保留开头的提问钩子和两处原话，把中段说明压到两句以内。`}
+  const proposal = results.find(r => r?.result?.proposalId)?.result
+  if (proposal) return {text: '对照建议已放在正文旁：删掉了空泛的铺垫，原话没有改动。你可以采纳、修改后再采纳，或者直接忽略。'}
+  return {text: '（离线演示）我读了当前稿件。选中一段并告诉我想怎么改，我会给出对照建议。'}
+}
+
+function rewrite(text: string) {
+  const quote = /([「“"『][^」”"』]+[」”"』]\s*(\[@q-[0-9a-z]+\])?)/.exec(text)
+  if (quote) return '推门进来的人，身上还带着夜里的凉气。' + quote[1]
+  const first = text.split(/(?<=[。！？])/)[0]
+  return first.replace(/^(在|当|随着)[^，,]{2,20}[，,]/, '').trim() || text
+}

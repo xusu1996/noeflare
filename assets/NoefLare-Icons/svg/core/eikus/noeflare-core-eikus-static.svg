@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="512" height="512"><style>.nf-eyes-closed{opacity:0}.nf-spark-burst{opacity:0}</style>
+  <defs>
+    <clipPath id="clip-nf-core-eikus"><path d="M 60,0 C 96,0 106,0 113,7 C 120,14 120,24 120,60 C 120,96 120,106 113,113 C 106,120 96,120 60,120 C 24,120 14,120 7,113 C 0,106 0,96 0,60 C 0,24 0,14 7,7 C 14,0 24,0 60,0 Z"/></clipPath>
+    <linearGradient id="bg-nf-core-eikus" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FCF2E0"/>
+      <stop offset="100%" stop-color="#F3E0C2"/>
+    </linearGradient>
+    <radialGradient id="aura-nf-core-eikus" cx="50%" cy="56%" r="48%">
+      <stop offset="0%" stop-color="#1B2956" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#1B2956" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="outer-nf-core-eikus" x1="25%" y1="10%" x2="75%" y2="95%">
+      <stop offset="0%" stop-color="#F0602E"/>
+      <stop offset="100%" stop-color="#D64317"/>
+    </linearGradient>
+    <linearGradient id="inner-nf-core-eikus" x1="50%" y1="10%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#FCF3E2"/>
+      <stop offset="100%" stop-color="#F5E4C8"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#clip-nf-core-eikus)">
+    <rect width="120" height="120" fill="url(#bg-nf-core-eikus)"/>
+    <circle class="nf-halo" cx="60" cy="64" r="52" fill="url(#aura-nf-core-eikus)"/>
+    <g class="nf-body">
+      <path d="M 63.5,16.5 C 65.8,15.5 68,17.4 68.4,21 C 70.5,37 94,50 94,72.5 C 94,91.5 79,103.5 60,103.5 C 41,103.5 26,91.5 26,72.5 C 26,57 33,46.5 39,42.5 C 41.4,41 44.2,42.2 44.6,44.8 C 45,47.5 47.2,48.5 49.4,46.6 C 54,42.5 55.2,27.5 60.5,18.8 C 61.5,17.2 62.5,16.9 63.5,16.5 Z" fill="url(#outer-nf-core-eikus)"/>
+      <g class="nf-core">
+        <path d="M 60,46.5 C 61.8,46.5 63.2,48 64.5,51 C 69.5,61.5 81,67.5 81,79.8 C 81,91.2 71.8,98.5 60,98.5 C 48.2,98.5 39,91.2 39,79.8 C 39,67.5 50.5,61.5 55.5,51 C 56.8,48 58.2,46.5 60,46.5 Z" fill="url(#inner-nf-core-eikus)"/>
+        <g class="nf-eyes-open">
+          <rect x="49" y="72" width="6" height="11.2" rx="3" fill="#1B2956"/>
+          <rect x="65" y="72" width="6" height="11.2" rx="3" fill="#1B2956"/>
+        </g>
+        <g class="nf-eyes-closed" fill="none" stroke="#1B2956" stroke-width="3.1" stroke-linecap="round">
+          <path d="M 48,77.5 Q 52,81 56,77.5"/>
+          <path d="M 64,77.5 Q 68,81 72,77.5"/>
+        </g>
+      </g>
+    </g>
+    <g class="nf-spark-burst">
+      <circle cx="80" cy="24" r="3.4" fill="#1B2956"/>
+      <circle cx="42" cy="26" r="2.4" fill="#FFB938"/>
+    </g>
+  </g>
+</svg>

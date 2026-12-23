@@ -1,0 +1,14 @@
+{
+  "name": "noeflare",
+  "version": "0.7.0",
+  "description": "NoefLare AI-Native Writing Studio (Cross-Platform Electron + Hearth Cordis Kernel + Native Fuel Capture + Built-in Browser)",
+  "type": "module",
+  "main": "electron/main.mjs",
+  "private": true,
+  "scripts": {
+    "build:web": "./hearth/runtime/bin/node scripts/build-web.mjs",
+    "build:mac-helper": "./scripts/build-mac-helper.sh",
+    "build:mac-app": "./scripts/build-mac-app.sh",
+    "start": "./scripts/launch-electron.sh"
+  }
+}

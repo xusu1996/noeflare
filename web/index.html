@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="ink">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* https://*; frame-src 'self' https: http:;">
+<title>NoefLare · 思维燃烧</title>
+<!--CSS-->
+</head>
+<body>
+<div id="app">
+  <!-- Column 1: Cindy-style Unified Sidebar -->
+  <aside id="sidebarHost" aria-label="导航与创作空间"></aside>
+  <div id="sideResizer" class="col-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" tabindex="0"></div>
+
+  <!-- Main Right Container: Codex-style Unified Top Tabs + Fluid Stage -->
+  <div id="mainArea">
+    <header id="topTabs" aria-label="标签与导航栏"></header>
+
+    <div id="stageBody">
+      <!-- Full Gallery Slot (Works Library / Corpus Master) -->
+      <section id="gallerySlot" aria-label="作品库与语料总库"></section>
+
+      <!-- AI Chat Pane (Drag left < 210px to squeeze into Codex-style pill in #topTabs!) -->
+      <section id="centerHost" aria-label="Noe 主对话区"></section>
+      <div id="chatResizer" class="col-resizer" role="separator" aria-orientation="vertical" aria-label="拖动挤压对话区或工作区" tabindex="0"></div>
+
+      <!-- Right Area: Strict order [正文 (LEFT) | 语料 (RIGHT)] OR Multi-Tab Browser -->
+      <section id="rightArea" aria-label="创作与浏览画布">
+        <!-- Editor Pane (Always LEFT of Corpus!) -->
+        <section id="studio" aria-label="文章编辑区">
+          <div id="mini">
+            <button id="switch" hidden title="切换稿件"><span>未命名</span></button>
+            <button id="stats" title="切换字数或口播时长">0 字</button>
+            <button id="saved" aria-label="保存状态" title="本地保存状态">已保存</button>
+            <button id="refs" title="查看并标出正文中的引用">引用 0</button>
+            <button id="undo" title="撤销 ⌘Z" aria-label="撤销">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4 3 10l6 6M3 10h11a7 7 0 0 1 7 7v2"/></svg>
+            </button>
+            <button id="redo" title="重做 ⇧⌘Z" aria-label="重做">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path transform="translate(24,0) scale(-1,1)" d="M9 4 3 10l6 6M3 10h11a7 7 0 0 1 7 7v2"/></svg>
+            </button>
+            <button id="md" title="Markdown 源码" aria-label="Markdown 源码">&lt;&gt;</button>
+            <button id="editOptions" title="格式、大纲、查找与历史版本" aria-label="稿件工具">•••</button>
+            <button id="output" class="primary">导出 <span>⌄</span></button>
+          </div>
+          <div id="findbar" hidden>
+            <input placeholder="查找正文" aria-label="查找正文" id="needle">
+            <span id="found"></span>
+            <button id="prevHit" title="上一个">↑</button>
+            <button id="nextHit" title="下一个">↓</button>
+            <input id="replacement" aria-label="替换内容" placeholder="替换为">
+            <button id="replace">替换</button>
+            <button id="allHits">全部</button>
+            <button id="hideFind" title="收起">×</button>
+          </div>
+          <div id="canvas">
+            <article>
+              <textarea id="title" rows="1" aria-label="标题" placeholder="无标题"></textarea>
+              <div id="body"></div>
+              <textarea id="raw" hidden spellcheck="false" aria-label="Markdown 正文" placeholder="输入 Markdown…"></textarea>
+              <button id="grip" draggable="true" hidden aria-label="段落操作" title="拖动排序，点击编辑段落">⠿</button>
+              <div id="tail"></div>
+            </article>
+          </div>
+        </section>
+
+        <!-- Resizer between Editor (LEFT) and Corpus (RIGHT): drag right < 210px to squeeze Corpus back to tab! -->
+        <div id="corpusResizer" class="col-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整正文与语料宽度" tabindex="0"></div>
+
+        <!-- Corpus Pane (Always RIGHT of Editor!) -->
+        <section id="library" aria-label="语料"></section>
+
+        <!-- Persistent Multi-Tab Built-in Browser Slot (All <webview> instances stay alive!) -->
+        <section id="browserSlot" aria-label="内置浏览器"></section>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- Brand mark templates for flame ignition -->
+<div id="brandTemplates" hidden><!--MARK--></div>
+<div id="modalRoot"></div>
+<div id="menu" hidden></div>
+<div id="bubble" hidden></div>
+<div id="caret" hidden></div>
+<dialog id="dialog"></dialog>
+<div id="toast" role="status"></div>
+<div id="fatal" hidden></div>
+<!--SCRIPT-->
+</body>
+</html>
