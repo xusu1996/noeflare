@@ -87,7 +87,7 @@ function writeAtomic(filePath, obj) {
       return
     } catch (err) {
       if (i < delays.length && (err?.code === 'EPERM' || err?.code === 'EACCES' || err?.code === 'EBUSY')) {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delays[i])
+        try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delays[i]) } catch {}
         continue
       }
       if (process.platform === 'win32') {

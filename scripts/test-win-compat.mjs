@@ -169,6 +169,26 @@ test('All Electron & capture JS/MJS/CJS files pass syntax check', () => {
   }
 })
 
+test('ocr-worker.ps1 has UTF-8 BOM and required WinRT type preloads', () => {
+  const psPath = join(ROOT, 'native', 'win', 'ocr-worker.ps1')
+  const raw = readFileSync(psPath)
+  assert.equal(raw[0], 0xef, 'Missing UTF-8 BOM byte 0')
+  assert.equal(raw[1], 0xbb, 'Missing UTF-8 BOM byte 1')
+  assert.equal(raw[2], 0xbf, 'Missing UTF-8 BOM byte 2')
+  const txt = raw.toString('utf8')
+  assert.ok(txt.includes('Windows.Storage.Streams.IRandomAccessStream'), 'Missing IRandomAccessStream preload')
+  assert.ok(txt.includes('Windows.Media.Ocr.OcrResult'), 'Missing OcrResult preload')
+  assert.ok(txt.includes('System.Collections.ArrayList'), 'Missing ArrayList serialization guard')
+})
+
+test('dist-web/capture-overlay.html is bundled without file:// ES module script', () => {
+  const overlayPath = join(ROOT, 'dist-web', 'capture-overlay.html')
+  assert.ok(existsSync(overlayPath), 'dist-web/capture-overlay.html missing')
+  const html = readFileSync(overlayPath, 'utf8')
+  assert.ok(!html.includes('type="module"'), 'Bundled overlay must not use type="module"')
+  assert.ok(html.includes('noeflareCapture'), 'Bundled overlay missing bridge reference')
+})
+
 test('Atlas data has zero unowned files', () => {
   const atlasPath = join(ROOT, 'web', 'atlas-data.js')
   if (!existsSync(atlasPath)) return

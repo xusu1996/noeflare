@@ -366,7 +366,8 @@ export class WinCaptureController {
 
   async _openOverlayWithPayload(display, payload, ocrPromise) {
     const win = this._createOverlayWindow(display)
-    const htmlFile = join(__dirname, 'capture-overlay.html')
+    const bundledOverlay = join(this.rootDir, 'dist-web', 'capture-overlay.html')
+    const htmlFile = existsSync(bundledOverlay) ? bundledOverlay : join(__dirname, 'capture-overlay.html')
     await win.loadFile(htmlFile)
     if (win.isDestroyed() || this.overlay !== win) return
     win.webContents.send('win-capture:init', payload)

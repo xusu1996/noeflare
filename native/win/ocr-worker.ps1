@@ -19,6 +19,7 @@ try {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
   [void][Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
   [void][Windows.Storage.FileAccessMode, Windows.Storage, ContentType = WindowsRuntime]
+  [void][Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
   [void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
   [void][Windows.Graphics.Imaging.BitmapTransform, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
   [void][Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
@@ -28,6 +29,7 @@ try {
   [void][Windows.Graphics.Imaging.BitmapPixelFormat, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
   [void][Windows.Graphics.Imaging.BitmapAlphaMode, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
   [void][Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType = WindowsRuntime]
+  [void][Windows.Media.Ocr.OcrResult, Windows.Media.Ocr, ContentType = WindowsRuntime]
   [void][Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
 } catch {
   Emit-Json @{ ok = $false; event = 'fatal'; code = 'NO_WINRT'; error = $_.Exception.Message }
@@ -135,7 +137,7 @@ function Select-OcrEngine {
   return @{
     engine = $engine
     language = if ($null -ne $engine) { $engine.RecognizerLanguage.LanguageTag } else { '' }
-    available = $available
+    available = [object[]]@($available)
   }
 }
 
@@ -258,23 +260,23 @@ while ($true) {
 
       $inv = 1.0 / $scale
       $result = Await-WinRT ($ocrState.engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-      $outLines = @()
+      $outLines = New-Object System.Collections.ArrayList
       foreach ($ol in $result.Lines) {
-        $words = @()
+        $words = New-Object System.Collections.ArrayList
         foreach ($w in $ol.Words) {
           $r = $w.BoundingRect
-          $words += @{
+          [void]$words.Add(@{
             text = [string]$w.Text
             x = [Math]::Round([double]$r.X * $inv, 2)
             y = [Math]::Round([double]$r.Y * $inv, 2)
             w = [Math]::Round([double]$r.Width * $inv, 2)
             h = [Math]::Round([double]$r.Height * $inv, 2)
-          }
+          })
         }
-        $outLines += @{
+        [void]$outLines.Add(@{
           text = [string]$ol.Text
-          words = $words
-        }
+          words = [object[]]@($words)
+        })
       }
 
       Emit-Json @{
@@ -283,7 +285,7 @@ while ($true) {
         width = [int]$origW
         height = [int]$origH
         language = $ocrState.language
-        lines = $outLines
+        lines = [object[]]@($outLines)
       }
     } catch {
       Emit-Json @{ id = $id; ok = $false; error = $_.Exception.Message }

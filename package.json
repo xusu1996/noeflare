@@ -10,6 +10,7 @@
     "build:atlas": "./hearth/runtime/bin/node scripts/build-atlas.mjs",
     "build:web": "./hearth/runtime/bin/node scripts/build-web.mjs",
     "build:win-icons": "./hearth/runtime/bin/node scripts/build-win-icons.mjs",
+    "build:win-portable": "./scripts/build-win-portable-on-mac.sh",
     "build:mac-helper": "./scripts/build-mac-helper.sh",
     "build:mac-app": "./scripts/build-mac-app.sh",
     "test:win-compat": "./hearth/runtime/bin/node scripts/test-win-compat.mjs",

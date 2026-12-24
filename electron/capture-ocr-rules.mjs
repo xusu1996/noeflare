@@ -92,8 +92,10 @@ function needsSpaceBetween(prevText, nextText, prevRect, nextRect) {
   return isAscii(a) && isAscii(b)
 }
 
+const toArr = v => Array.isArray(v) ? v : (v ? [v] : [])
+
 function convertWinLine(line, imgWidth, imgHeight) {
-  const words = Array.isArray(line?.words) ? line.words.filter(w => w?.text && w.w > 0 && w.h > 0) : []
+  const words = toArr(line?.words).filter(w => w?.text && w.w > 0 && w.h > 0)
   if (!words.length) return null
   const chars = []
   const boxes = []
@@ -278,7 +280,7 @@ export function assembleLines(lines) {
  * Convert raw WinRT OCR lines ({ text, words: [{ text, x, y, w, h }] }) into PickSentence[].
  */
 export function winOcrLinesToSentences(ocrLines, imgWidth = 0, imgHeight = 0) {
-  const lines = (Array.isArray(ocrLines) ? ocrLines : [])
+  const lines = toArr(ocrLines)
     .map(l => convertWinLine(l, imgWidth, imgHeight))
     .filter(Boolean)
   return assembleLines(lines)

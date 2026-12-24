@@ -55,3 +55,19 @@ const html = read('web/index.html')
 mkdirSync(join(ROOT, 'dist-web'), { recursive: true })
 writeFileSync(join(ROOT, 'dist-web/index.html'), html, 'utf8')
 console.log('Built NoefLare Electron web bundle:', html.length, 'bytes -> dist-web/index.html')
+
+// Bundle Windows capture overlay as a single file (no file:// ES module CORS block in Chromium)
+const overlayBundle = await build({
+  entryPoints: [join(ROOT, 'electron/capture-overlay.js')],
+  bundle: true,
+  minify: true,
+  write: false,
+  format: 'iife',
+  target: ['chrome130'],
+  charset: 'utf8'
+})
+const overlayJs = overlayBundle.outputFiles[0].text
+const overlayHtml = read('electron/capture-overlay.html')
+  .replace('<script type="module" src="./capture-overlay.js"></script>', () => `<script>${overlayJs.replace(/<\/script/gi, '<\\/script')}</script>`)
+writeFileSync(join(ROOT, 'dist-web/capture-overlay.html'), overlayHtml, 'utf8')
+console.log('Built capture overlay bundle:', overlayHtml.length, 'bytes -> dist-web/capture-overlay.html')

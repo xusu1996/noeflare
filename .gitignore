@@ -3,8 +3,10 @@ hearth/node_modules/
 hearth/runtime/
 dist/
 dist-web/
+dist-win/
 dist-release/
 *.dmg
+*.zip
 runtime/
 .backups/
 .DS_Store

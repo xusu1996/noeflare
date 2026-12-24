@@ -6,13 +6,12 @@
 
 前往 [GitHub Releases](https://github.com/xusu1996/noeflare/releases/latest) 下载最新版本：
 
-- **macOS（Apple Silicon / arm64）**：下载 `NoefLare-0.9.7-mac-arm64.dmg`，拖入「应用程序」即可使用（当前已发布抢先体验版）。
-- **Windows（x64）**：源代码已完成 Windows 兼容适配与内置 WinRT OCR 屏幕捕捉实现，安装包将在后续补传至 Release，也可在 Windows 机器本地运行 `.\scripts\build-win-app.ps1` 构建。
+- **macOS（Apple Silicon / arm64）**：下载 `NoefLare-0.9.7-mac-arm64.dmg`，拖入「应用程序」即可使用。
+- **Windows（x64 免安装便携版）**：下载 `NoefLare-0.9.7-win-x64-portable.zip`，**完整解压**到任意文件夹后双击 `NoefLare.exe` 即可使用（内置 WinRT OCR 屏幕捕捉）。
 
-> **macOS 首次打开提示**：当前抢先体验版使用 ad-hoc 签名、暂未经过 Apple 公证。若首次打开提示“无法验证开发者”或“已损坏”，请右键应用选择「打开」，或在终端执行：
-> ```bash
-> xattr -cr /Applications/NoefLare.app
-> ```
+> **首次打开提示**：当前抢先体验版暂未进行商业代码签名。
+> - **macOS**：若提示“无法验证开发者”或“已损坏”，请右键应用选择「打开」，或在终端执行 `xattr -cr /Applications/NoefLare.app`。
+> - **Windows**：若 SmartScreen 提示“Windows 已保护你的电脑”，请点击「更多信息」→「仍要运行」。
 
 ## 核心特性
 
