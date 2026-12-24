@@ -49,7 +49,7 @@ function ensurePill() {
         background: rgba(33, 33, 31, 0.94);
         color: #faf9f6;
         box-shadow: 0 10px 28px rgba(0,0,0,0.22), 0 1px 3px rgba(0,0,0,0.12);
-        font: 500 12px/1 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+        font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
         pointer-events: auto;
         user-select: none;
         backdrop-filter: blur(10px);

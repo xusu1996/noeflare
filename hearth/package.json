@@ -1,6 +1,6 @@
 {
   "name": "@noeflare/hearth",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "description": "Hearth (炉心): the agent kernel of NoefLare, built on Cordis. Hosts Noe, the writing agent.",
   "private": true,
   "type": "module",
@@ -16,7 +16,8 @@
     "bundle": "node Tools/bundle.mjs"
   },
   "dependencies": {
-    "cordis": "4.0.0-rc.16",
+    "cordis": "npm:@deepseek-ai/cordis@4.2.1",
+    "@deepseek-ai/cosmokit": "1.10.1",
     "cosmokit": "1.8.1",
     "schemastery": "3.18.0",
     "@standard-schema/spec": "1.1.0"

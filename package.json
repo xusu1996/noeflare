@@ -1,14 +1,35 @@
 {
   "name": "noeflare",
-  "version": "0.7.0",
+  "version": "0.9.7",
   "description": "NoefLare AI-Native Writing Studio (Cross-Platform Electron + Hearth Cordis Kernel + Native Fuel Capture + Built-in Browser)",
   "type": "module",
   "main": "electron/main.mjs",
   "private": true,
   "scripts": {
+    "build:hearth": "node hearth/Tools/bundle.mjs",
+    "build:atlas": "./hearth/runtime/bin/node scripts/build-atlas.mjs",
     "build:web": "./hearth/runtime/bin/node scripts/build-web.mjs",
+    "build:win-icons": "./hearth/runtime/bin/node scripts/build-win-icons.mjs",
     "build:mac-helper": "./scripts/build-mac-helper.sh",
     "build:mac-app": "./scripts/build-mac-app.sh",
+    "test:win-compat": "./hearth/runtime/bin/node scripts/test-win-compat.mjs",
+    "dist:win": "npx electron-builder --win --config electron-builder.yml",
     "start": "./scripts/launch-electron.sh"
+  },
+  "devDependencies": {
+    "@tiptap/core": "3.35.3",
+    "@tiptap/extension-highlight": "3.35.3",
+    "@tiptap/extension-list": "3.35.3",
+    "@tiptap/extension-placeholder": "3.35.3",
+    "@tiptap/pm": "3.35.3",
+    "@tiptap/starter-kit": "3.35.3",
+    "diff": "8.0.4",
+    "electron": "36.9.5",
+    "electron-builder": "^26.0.12",
+    "esbuild": "0.27.7",
+    "lucide-react": "0.562.0",
+    "markdown-it": "14.3.4",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
   }
 }

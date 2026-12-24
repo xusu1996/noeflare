@@ -38,10 +38,12 @@ await build({
   banner: {js: `// Hearth ${pkg.version} — WebView client for noe/1.`},
 })
 writeFileSync(join(out, 'package.json'), JSON.stringify({name: pkg.name, version: pkg.version, type: 'module', private: true}, null, 2) + '\n')
-const licenses = ['cordis', 'cosmokit', 'schemastery', '@standard-schema/spec'].map(n => {
-  const p = JSON.parse(readFileSync(join(root, 'node_modules', n, 'package.json'), 'utf8'))
-  return `${p.name} ${p.version} — ${p.license}`
-})
+const licenses = ['cordis', '@deepseek-ai/cosmokit', 'cosmokit', 'schemastery', '@standard-schema/spec']
+  .filter(n => existsSync(join(root, 'node_modules', n, 'package.json')))
+  .map(n => {
+    const p = JSON.parse(readFileSync(join(root, 'node_modules', n, 'package.json'), 'utf8'))
+    return `${p.name} ${p.version} — ${p.license}`
+  })
 writeFileSync(join(out, 'THIRD_PARTY.txt'), licenses.join('\n') + '\n')
 const bytes = Object.values(result.metafile.outputs).reduce((n, o) => n + o.bytes, 0)
 console.log(`dist/hearth.mjs ${(bytes / 1024).toFixed(0)} KB · ${Object.keys(result.metafile.inputs).length} modules · v${pkg.version}`)

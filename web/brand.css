@@ -5,20 +5,20 @@
 #modePicker{display:flex;align-items:center;gap:8px;border-radius:9px;padding:6px 8px}
 #modePicker:hover,#modePicker[aria-expanded=true]{background:var(--pale)}
 #brandMark,.mark .nf-svg{width:26px;height:26px;flex:none}
-#modePicker b{font-size:16px;font-weight:640;letter-spacing:-.025em}
+#modePicker b{font-size:16px;font-weight: 600;letter-spacing:-.025em}
 #modeName,#modePicker>svg{color:var(--muted)}
 #modeName{font-size:12px;margin-left:3px;padding-left:10px;border-left:1px solid var(--line)}
 #modes{position:absolute;top:calc(100% + 5px);left:0;min-width:min(238px,92vw);padding:5px;z-index:900;border:1px solid var(--line);border-radius:15px;background:var(--panel);box-shadow:var(--shadow-pop)}
 .native #modes{left:57px}
-#modes button{display:flex;align-items:center;justify-content:space-between;gap:24px;width:100%;text-align:left;padding:9px 12px;border-radius:9px;font-size:14px;font-weight:520}
+#modes button{display:flex;align-items:center;justify-content:space-between;gap:24px;width:100%;text-align:left;padding:9px 12px;border-radius:9px;font-size:14px;font-weight: 500}
 #modes small,.settingsBody small{display:block;color:var(--muted);font-weight:400;font-size:12px}
 #modes button:hover{background:var(--pale)}
 #modes hr{border:none;height:1px;background:var(--line);margin:4px 7px}
 #modes i{font-style:normal;color:var(--ink)}
 #modes [aria-checked=false] i{visibility:hidden}
-.settingsBody strong{font-size:13px;font-weight:530}
+.settingsBody strong{font-size:13px;font-weight: 500}
 .prefOptions{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:7px 0 17px}
-.prefOptions button{border:1px solid var(--line);display:flex;align-items:center;gap:10px;padding:12px;text-align:left;background:var(--panel);border-radius:12px;font-weight:560;font-size:13px}
+.prefOptions button{border:1px solid var(--line);display:flex;align-items:center;gap:10px;padding:12px;text-align:left;background:var(--panel);border-radius:12px;font-weight: 500;font-size:13px}
 .prefOptions button:hover{background:var(--pale)}
 .prefOptions button[aria-pressed=true]{border-color:var(--point);box-shadow:inset 0 0 0 .5px var(--point);background:var(--point-soft)}
 .prefOptions button[aria-pressed=true] small{color:var(--point)}

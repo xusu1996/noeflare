@@ -9,33 +9,38 @@ import {Settings, type KernelSettings} from './settings.ts'
 import {Spaces} from '../domain/spaces.ts'
 import {Catalog} from '../domain/catalog.ts'
 import {Works} from '../domain/works.ts'
-import {FuelStore} from '../domain/fuel.ts'
+import {CorpusStore} from '../domain/corpus.ts'
 import {Cite} from '../domain/cite.ts'
 import {Sessions} from '../session/store.ts'
-import {Llm, openaiCompatible, manualProvider, scriptedProvider, type Provider} from '../agent/llm.ts'
+import {Llm, openaiCompatible, scriptedProvider, type Provider} from '../agent/llm.ts'
 import {Tools} from '../agent/tools.ts'
 import {Policy} from '../agent/policy.ts'
 import {Proposals} from '../agent/proposals.ts'
 import {Memory, Skills} from '../agent/memory.ts'
 import {Prompt} from '../agent/prompt.ts'
-import {magpieURL, flash, models, magpieModels, magpieFlash} from '../agent/deepseek.ts'
+import {magpieURL, flash, models, geminiModels, magpieModels, magpieFlash} from '../agent/deepseek.ts'
 import {Agent} from '../agent/loop.ts'
-import {builtinTools, builtinSections} from '../agent/builtin.ts'
-import {apiMethods} from '../api/methods.ts'
+import {McpHub, subagentMcpPlugin} from '../plugins/subagent-mcp.ts'
+import {coreRuntimePlugin} from '../plugins/core-runtime.ts'
+import {workspaceWorksPlugin} from '../plugins/workspace-works.ts'
+import {corpusCitePlugin} from '../plugins/corpus-cite.ts'
+import {memorySkillsPlugin} from '../plugins/memory-skills.ts'
+import {researchEnvPlugin} from '../plugins/research-env.ts'
 
 export interface KernelOptions {
-  /** Kernel-owned state: spaces registry, settings, usage, own fuel, global skills, profile. */
+  /** Kernel-owned state: spaces registry, settings, usage, mcp config, global skills, profile. */
   dataDir: string
-  /** Native app data dir holding `clips.json` (read-only to Hearth). */
+  /** Shared host data dir holding canonical `corpus.json` (and legacy `clips.json`). */
+  hostDir?: string
+  /** Deprecated alias for `hostDir`. */
   legacyDir?: string
   credentials?: 'host' | 'env'
   transport?: Transport
   builtinSkillsDir?: string
   interactionTimeoutMs?: number
   defaults?: Partial<KernelSettings>
-  /** Extra providers (tests, plugins). The offline provider is always available. */
+  /** Extra providers (tests, custom plugins). */
   providers?: ((ctx: Context) => Provider)[]
-  ollamaURL?: string
 }
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -54,28 +59,109 @@ export function defaultSkillsDir() {
   return join(here, '../../skills')
 }
 
+const FIBER_STATE_NAMES: Record<number, string> = {
+  0: 'pending',
+  1: 'loading',
+  2: 'active',
+  3: 'failed',
+  4: 'disposed',
+  5: 'unloading',
+}
+
+export interface FiberSnapshot {
+  uid: number | null
+  name: string
+  state: number
+  stateName: string
+  effects: {label: string, childCount: number}[]
+  effectCount: number
+}
+
+function countEffects(nodes: any[]): number {
+  let n = 0
+  for (const node of nodes || []) {
+    n += 1 + countEffects(node?.children || [])
+  }
+  return n
+}
+
 /**
- * Composition root. Every capability is a Cordis service or plugin, so any of
- * them can be replaced, scoped per agent, or unloaded without touching the rest.
+ * Introspect live Cordis 4.2 plugin fibers and their reversible EffectMeta trees.
+ */
+export function inspectKernelFibers(ctx: Context): {
+  cordisVersion: string
+  totalFibers: number
+  activeFibers: number
+  activeEffects: number
+  fibers: FiberSnapshot[]
+} {
+  const fibers: FiberSnapshot[] = []
+  const seen = new Set<any>()
+  const visit = (fiber: any) => {
+    if (!fiber || seen.has(fiber)) return
+    seen.add(fiber)
+    let rawEffects: any[] = []
+    try { rawEffects = typeof fiber.getEffects === 'function' ? fiber.getEffects() : [] } catch {}
+    const st = typeof fiber.state === 'number' ? fiber.state : 2
+    fibers.push({
+      uid: fiber.uid ?? null,
+      name: String(fiber.name || 'anonymous'),
+      state: st,
+      stateName: FIBER_STATE_NAMES[st] || 'unknown',
+      effects: rawEffects.map(e => ({label: String(e?.label || ''), childCount: Array.isArray(e?.children) ? e.children.length : 0})),
+      effectCount: countEffects(rawEffects),
+    })
+  }
+  try { visit((ctx as any).fiber) } catch {}
+  try {
+    for (const runtime of (ctx as any).registry?.values?.() || []) {
+      for (const f of runtime?.fibers || []) visit(f)
+    }
+  } catch {}
+  fibers.sort((a, b) => (a.uid ?? 9999) - (b.uid ?? 9999))
+  return {
+    cordisVersion: '4.2.1',
+    totalFibers: fibers.length,
+    activeFibers: fibers.filter(f => f.state === 2).length,
+    activeEffects: fibers.reduce((sum, f) => sum + f.effectCount, 0),
+    fibers,
+  }
+}
+
+/**
+ * Cordis Composition Root ("Everything is a Plugin"):
+ * 1. Thin infrastructure & domain services mounted on `ctx` with reversible `ctx.effect()` lifecycles.
+ * 2. Self-contained vertical feature plugins (`core-runtime`, `workspace-works`, `corpus-cite`,
+ *    `memory-skills`, `research-env`, `subagent-mcp`) that each own their RPCs, Agent Tools, and Prompt Sections.
  */
 export async function createKernel(opts: KernelOptions) {
   await mkdir(opts.dataDir, {recursive: true})
   const ctx = new Context()
   const version = kernelVersion()
+  const sharedHostDir = opts.hostDir || opts.legacyDir
 
+  // 1. Foundation & Domain Service Plugins
   await ctx.plugin(Rpc)
   await ctx.plugin(Host, {credentials: opts.credentials || 'host', interactionTimeoutMs: opts.interactionTimeoutMs ?? 10 * 60 * 1000})
   await ctx.plugin(Settings, {dataDir: opts.dataDir, defaults: opts.defaults})
   await ctx.plugin(Spaces, {dataDir: opts.dataDir})
   await ctx.plugin(Catalog)
   await ctx.plugin(Works)
-  await ctx.plugin(FuelStore, {dataDir: opts.dataDir, legacyDir: opts.legacyDir})
+  await ctx.plugin(CorpusStore, {dataDir: opts.dataDir, hostDir: sharedHostDir})
   await ctx.plugin(Cite)
   await ctx.plugin(Sessions)
+
+  const allowOfflineTest = opts.defaults?.provider === 'offline'
   let settings = await ctx.settings.get()
-  if (settings.provider === 'deepseek' && ['deepseek-chat','deepseek-reasoner'].includes(settings.model)) {
-    settings = await ctx.settings.update({model:flash})
+  const validProviders = new Set(['magpie', 'deepseek', 'gemini', ...(allowOfflineTest ? ['offline'] : [])])
+  if (!validProviders.has(settings.provider)) {
+    settings = await ctx.settings.update({provider: 'magpie', model: magpieFlash})
+  } else if (settings.provider === 'deepseek' && ['deepseek-chat', 'deepseek-reasoner'].includes(settings.model)) {
+    settings = await ctx.settings.update({model: flash})
+  } else if (settings.provider === 'magpie' && !magpieModels.includes(settings.model)) {
+    settings = await ctx.settings.update({model: magpieFlash})
   }
+
   await ctx.plugin(Llm, {dataDir: opts.dataDir, provider: settings.provider, model: settings.model})
   await ctx.plugin(Policy)
   await ctx.plugin(Tools)
@@ -84,13 +170,15 @@ export async function createKernel(opts: KernelOptions) {
   await ctx.plugin(Proposals)
   await ctx.plugin(Prompt)
   await ctx.plugin(Agent)
+  await ctx.plugin(McpHub, {dataDir: opts.dataDir})
 
-  // Model providers are plain plugins: add a backend by registering another.
+  // 2. Model Provider Plugin (Magpie 128K/1M Gateway + DeepSeek Official + Gemini 1M Official)
   await ctx.plugin({
-    name: 'providers', inject: ['llm', 'host'],
+    name: 'plugin-model-providers',
+    inject: ['llm', 'host'],
     apply(c: Context) {
       c.llm.register(openaiCompatible(c, {
-        id: 'magpie', label: 'DeepSeek · Magpie', baseURL: magpieURL,
+        id: 'magpie', label: '本机网关（DeepSeek · Gemini）', baseURL: magpieURL,
         models: magpieModels, defaultModel: magpieFlash, remote: true,
       }))
       c.llm.register(openaiCompatible(c, {
@@ -98,28 +186,22 @@ export async function createKernel(opts: KernelOptions) {
         models, defaultModel: flash, credential: 'deepseek',
       }))
       c.llm.register(openaiCompatible(c, {
-        id: 'openai', label: 'OpenAI 官方直连', baseURL: 'https://api.openai.com/v1',
-        models: ['gpt-4.1', 'gpt-4.1-mini', 'o4-mini'], defaultModel: 'gpt-4.1-mini', credential: 'openai',
+        id: 'gemini', label: 'Google Gemini 官方直连', baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        models: geminiModels, defaultModel: geminiModels[0], credential: 'gemini',
       }))
-      c.llm.register(openaiCompatible(c, {
-        id: 'custom', label: '自定义云端 API (OpenAI 兼容)',
-        baseURL: async () => (await c.settings.get()).customBaseUrl,
-        models: [],
-        defaultModel: async () => (await c.settings.get()).customModel,
-        credential: 'custom',
-      }))
-      c.llm.register(openaiCompatible(c, {
-        id: 'ollama', label: '本地 Ollama', baseURL: opts.ollamaURL || 'http://127.0.0.1:11434/v1',
-        models: ['qwen3:14b', 'qwen2.5:7b'], defaultModel: 'qwen3:14b', remote: false, timeoutMs: 600000,
-      }))
-      c.llm.register(manualProvider(c))
-      c.llm.register(scriptedProvider())
+      if (allowOfflineTest) c.llm.register(scriptedProvider())
       for (const make of opts.providers || []) c.llm.register(make(c))
     },
   })
-  await ctx.plugin({name: 'builtin-tools', inject: ['tools', 'works', 'catalog', 'proposals', 'fuel', 'cite', 'skills', 'memory', 'spaces', 'sessions', 'settings', 'host'], apply: builtinTools})
-  await ctx.plugin({name: 'builtin-prompt', inject: ['prompt', 'skills', 'memory'], apply: builtinSections})
-  await ctx.plugin({name: 'api', inject: ['rpc', 'spaces', 'catalog', 'works', 'fuel', 'cite', 'sessions', 'agent', 'proposals', 'host', 'llm', 'skills', 'memory', 'settings', 'tools'], apply: (c: Context) => apiMethods(c, {version})})
+
+  // 3. Vertical Feature Plugins (each owns its RPC methods + Agent Tools + Prompt Sections)
+  await ctx.plugin(workspaceWorksPlugin)
+  await ctx.plugin(corpusCitePlugin)
+  await ctx.plugin(memorySkillsPlugin)
+  await ctx.plugin(researchEnvPlugin)
+  await ctx.plugin(subagentMcpPlugin)
+  await ctx.plugin(coreRuntimePlugin, {version})
+
   if (opts.transport) ctx.rpc.attach(opts.transport)
 
   return {

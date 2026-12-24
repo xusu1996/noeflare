@@ -2,6 +2,7 @@ import {Context, Service} from 'cordis'
 import {join} from 'node:path'
 import {HearthError, fail} from '../core/errors.ts'
 import {readJSON, writeJSON, KeyedMutex} from '../core/util.ts'
+import {resolveModelProfile} from './deepseek.ts'
 import type {ChatMessage, ToolCall, Usage} from '../session/store.ts'
 
 declare module 'cordis' {
@@ -22,13 +23,16 @@ export interface LlmRequest {
   tools?: ToolSpec[]
   temperature?: number
   maxTokens?: number
+  reasoningEffort?: 'off' | 'low' | 'medium' | 'high'
   json?: boolean
   signal?: AbortSignal
   onDelta?: (text: string) => void
+  onReasoningDelta?: (text: string) => void
 }
 
 export interface LlmResponse {
   text: string
+  reasoning?: string
   toolCalls: ToolCall[]
   usage: Usage
   model: string
@@ -75,7 +79,15 @@ export class Llm extends Service {
   }
 
   list() {
-    return [...this.providers.values()].map(p => ({id: p.id, label: p.label, models: p.models, defaultModel: p.defaultModel, supportsTools: p.supportsTools, remote: p.remote}))
+    return [...this.providers.values()].map(p => ({
+      id: p.id,
+      label: p.label,
+      models: p.models,
+      modelProfiles: p.models.map(m => resolveModelProfile(m, p.id)),
+      defaultModel: p.defaultModel,
+      supportsTools: p.supportsTools,
+      remote: p.remote,
+    }))
   }
 
   resolve(route: Route = {}) {
@@ -135,46 +147,73 @@ export function openaiCompatible(ctx: Context, opts: {
       const resolvedDefault = typeof opts.defaultModel === 'function' ? (await opts.defaultModel()) : opts.defaultModel
       const modelName = (req.model && req.model !== 'custom') ? req.model : resolvedDefault
       if (!modelName) fail('E_UNAVAILABLE', `尚未配置 ${opts.label} 的模型名称`)
-      const isDeepSeek = opts.id === 'deepseek' || opts.id === 'magpie'
-      if (isDeepSeek && req.model && !opts.models.includes(req.model)) fail('E_INVALID', '请在「模型与服务」选择有效的 DeepSeek 模型。')
+      const isDeepSeek = opts.id === 'deepseek'
+      const isMagpie = opts.id === 'magpie'
+      const isGemini = opts.id === 'gemini' || (isMagpie && modelName.startsWith('google/'))
+      const effort = req.reasoningEffort || 'medium'
       const stream = !!req.onDelta
-      const body: any = {
-        model: modelName,
-        messages: req.messages,
-        // The conversation store only replays visible text and tool calls.
-        ...(isDeepSeek ? {thinking:{type:'disabled'}} : {}),
-        stream,
-        ...(stream ? {stream_options: {include_usage: true}} : {}),
-        ...(req.temperature !== undefined ? {temperature: req.temperature} : {}),
-        ...(req.maxTokens ? {max_tokens: req.maxTokens} : {}),
-        ...(req.json ? {response_format: {type: 'json_object'}} : {}),
-      }
-      if (req.tools?.length) {
-        body.tools = req.tools.map(t => ({type: 'function', function: {name: t.name, description: t.description, parameters: t.parameters}}))
-        body.tool_choice = 'auto'
+      const buildBody = (includeReasoning: boolean) => {
+        const cleanMessages = req.messages.map(m => {
+          if (includeReasoning && (isDeepSeek || (isMagpie && modelName.startsWith('deepseek/'))) && m.reasoning_content) {
+            return m
+          }
+          const {reasoning_content: _rc, ...rest} = m
+          return rest
+        })
+        const b: any = {
+          model: modelName,
+          messages: cleanMessages,
+          stream,
+          ...(stream ? {stream_options: {include_usage: true}} : {}),
+          ...(req.temperature !== undefined && !isGemini ? {temperature: req.temperature} : {}),
+          ...(req.maxTokens ? {max_tokens: req.maxTokens} : {}),
+          ...(req.json ? {response_format: {type: 'json_object'}} : {}),
+        }
+        if (includeReasoning && !req.json) {
+          if (effort === 'off') {
+            if (isDeepSeek || (isMagpie && modelName.startsWith('deepseek/'))) {
+              b.thinking = {type: 'disabled'}
+            }
+          } else {
+            // Enable native reasoning / thinking for both DeepSeek V4 and Gemini 4 / 3.x
+            b.reasoning_effort = effort
+          }
+        }
+        if (req.tools?.length) {
+          b.tools = req.tools.map(t => ({type: 'function', function: {name: t.name, description: t.description, parameters: t.parameters}}))
+          b.tool_choice = 'auto'
+        }
+        return b
       }
       const signal = AbortSignal.any([req.signal || new AbortController().signal, AbortSignal.timeout(opts.timeoutMs || 180000)])
       let res: Response | null = null
+      let includeReasoning = true
       for (let attempt = 0; ; attempt++) {
         try {
           res = await fetch(resolvedBase + '/chat/completions', {
             method: 'POST', signal, redirect: 'error',
             headers: {'content-type': 'application/json', ...(key ? {authorization: 'Bearer ' + key} : {})},
-            body: JSON.stringify(body),
+            body: JSON.stringify(buildBody(includeReasoning)),
           })
         } catch (e: any) {
           if (req.signal?.aborted) throw new HearthError('E_CANCELLED', '已取消')
-          if (opts.id === 'magpie' && ['ECONNREFUSED','ENETUNREACH'].includes(e?.cause?.code)) throw new HearthError('E_PROVIDER','本机 Magpie 未启动或无法访问，请检查端口 3425。')
+          if (isMagpie && ['ECONNREFUSED', 'ENETUNREACH'].includes(e?.cause?.code)) {
+            throw new HearthError('E_PROVIDER', '本机 Magpie 网关未启动或无法访问，请检查端口 3425 或切换到官方直连。')
+          }
           if (attempt >= 2) throw new HearthError('E_PROVIDER', `无法连接 ${opts.label}：${e?.message || e}`)
           await sleep(800 * 2 ** attempt, req.signal)
           continue
         }
         if (res.ok) break
         const detail = (await res.text().catch(() => '')).slice(0, 400)
-        if (res.status === 402 && isDeepSeek) throw new HearthError('E_PROVIDER', opts.label+' 的可用余额不足。')
-        if (opts.id === 'magpie' && (res.status === 401 || res.status === 403)) throw new HearthError('E_UNAVAILABLE','Magpie 网关或其上游服务拒绝了请求，请检查 Magpie 中的 DeepSeek 授权。')
+        // Gracefully fall back if a specific model/gateway rejects reasoning_effort or thinking fields.
+        if (res.status === 400 && includeReasoning && /reasoning|thinking|unsupported|unknown/i.test(detail)) {
+          includeReasoning = false
+          continue
+        }
+        if (res.status === 402 && (isDeepSeek || isMagpie)) throw new HearthError('E_PROVIDER', opts.label + ' 的可用余额不足。')
+        if (isMagpie && (res.status === 401 || res.status === 403)) throw new HearthError('E_UNAVAILABLE', 'Magpie 网关或其上游服务拒绝了请求，请检查 Magpie 授权。')
         if (res.status === 401 || res.status === 403) throw new HearthError('E_UNAVAILABLE', `${opts.label} 拒绝了密钥（${res.status}）`)
-        if (isDeepSeek && (!retryable.has(res.status) || attempt >= 2)) throw new HearthError('E_PROVIDER', opts.label+' 请求失败（HTTP '+res.status+'），请检查模型和服务配置。')
         if (!retryable.has(res.status) || attempt >= 2) throw new HearthError('E_PROVIDER', `${opts.label} 返回 ${res.status}：${detail}`)
         await sleep(800 * 2 ** attempt, req.signal)
       }
@@ -201,8 +240,10 @@ function parseArgs(raw: string) {
 async function readJson(res: Response): Promise<LlmResponse> {
   const data: any = await res.json()
   const msg = data.choices?.[0]?.message || {}
+  const reasoning = typeof msg.reasoning_content === 'string' ? msg.reasoning_content : (typeof msg.reasoning === 'string' ? msg.reasoning : '')
   return {
     text: msg.content || '',
+    ...(reasoning ? {reasoning} : {}),
     toolCalls: (msg.tool_calls || []).map((c: any) => ({id: c.id, name: c.function?.name, args: parseArgs(c.function?.arguments)})),
     usage: usageOf(data.usage), model: data.model, finishReason: data.choices?.[0]?.finish_reason,
   }
@@ -211,7 +252,7 @@ async function readJson(res: Response): Promise<LlmResponse> {
 async function readStream(res: Response, req: LlmRequest): Promise<LlmResponse> {
   const reader = res.body!.getReader()
   const decoder = new TextDecoder()
-  let buf = '', text = '', model = '', finish: string | undefined
+  let buf = '', text = '', reasoning = '', model = '', finish: string | undefined
   let usage = zeroUsage()
   const calls: {id: string, name: string, args: string}[] = []
   for (;;) {
@@ -233,6 +274,8 @@ async function readStream(res: Response, req: LlmRequest): Promise<LlmResponse> 
       if (!choice) continue
       if (choice.finish_reason) finish = choice.finish_reason
       const d = choice.delta || {}
+      const rChunk = typeof d.reasoning_content === 'string' ? d.reasoning_content : (typeof d.reasoning === 'string' ? d.reasoning : '')
+      if (rChunk) { reasoning += rChunk; req.onReasoningDelta?.(rChunk) }
       if (d.content) { text += d.content; req.onDelta?.(d.content) }
       for (const tc of d.tool_calls || []) {
         const i = tc.index ?? calls.length
@@ -243,7 +286,7 @@ async function readStream(res: Response, req: LlmRequest): Promise<LlmResponse> 
       }
     }
   }
-  return {text, toolCalls: calls.filter(Boolean).map((c, i) => ({id: c.id || 'call_' + i, name: c.name, args: parseArgs(c.args)})), usage, model, finishReason: finish}
+  return {text, ...(reasoning ? {reasoning} : {}), toolCalls: calls.filter(Boolean).map((c, i) => ({id: c.id || 'call_' + i, name: c.name, args: parseArgs(c.args)})), usage, model, finishReason: finish}
 }
 
 // ---------------------------------------------------------------------------
@@ -291,8 +334,10 @@ export function demoBrain(req: LlmRequest): Partial<LlmResponse> {
   const msgs = req.messages
   const lastUserIdx = msgs.map(m => m.role).lastIndexOf('user')
   const turn = msgs.slice(lastUserIdx + 1)
-  const userText = msgs[lastUserIdx]?.content || ''
-  const system = msgs.find(m => m.role === 'system')?.content || ''
+  const rawUserContent = msgs[lastUserIdx]?.content || ''
+  const userText = typeof rawUserContent === 'string' ? rawUserContent : rawUserContent.map(p => p.type === 'text' ? p.text : '').join('\n')
+  const rawSysContent = msgs.find(m => m.role === 'system')?.content || ''
+  const system = typeof rawSysContent === 'string' ? rawSysContent : ''
   // Model-facing tool names use `_` (e.g. work_read); accept either spelling.
   const key = (n: string) => n.replace(/\./g, '_')
   const toolNames = new Set((req.tools || []).map(t => key(t.name)))
@@ -306,7 +351,7 @@ export function demoBrain(req: LlmRequest): Partial<LlmResponse> {
     const blocks = [...userText.matchAll(/\[(b\d+)\]\s*([^\n]+)/g)].map(m => ({id: m[1], text: m[2]}))
     return {text: JSON.stringify({edits: blocks.map(b => ({blockId: b.id, after: rewrite(b.text)})), note: '离线规则改写：删去空泛铺垫，保留原话。'})}
   }
-  if (has('work.read') && !did('work.read') && /当前稿件/.test(system)) return call('work.read', {})
+  if (has('work.read') && !did('work.read') && /当前(?:打开)?稿件/.test(system)) return call('work.read', {})
   const doc = results.find(r => r?.result?.blocks)?.result
   if (/口播|脚本/.test(userText) && has('script.time') && !did('script.time') && doc) {
     const text = doc.blocks.filter((b: any) => b.kind === 'paragraph').map((b: any) => b.text).join('\n')

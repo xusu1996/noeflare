@@ -1,771 +1,768 @@
-import React, { useEffect, useLayoutEffect, useState, useCallback } from 'react'
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import {
-  PanelLeft, Plus, Search, Flame, ChevronDown, ChevronRight, Folder,
-  FileText, Clapperboard, MessagesSquare, Compass, Ellipsis, Settings2,
-  Sun, Moon, Maximize2, Minimize2, X, BookOpen, Globe, PenLine,
-  FolderPlus, FolderOpen, LayoutGrid, Library, ArrowLeft
-} from 'lucide-react'
 import { desk as d } from './main.js'
-import { noe as n } from './hearth.js'
-import { openMenu, dialog, toast, run, report } from './ui.js'
+import { noe } from './hearth.js'
+import { $, run, dialog, toast } from './ui.js'
+import './plugins/index.js'
+import { ErrorBoundary } from './Primitives.jsx'
+import { Sidebar } from './Sidebar.jsx'
+import { CanvasHeader } from './CanvasHeader.jsx'
 import { NoeCenter } from './NoeCenter.jsx'
-import { BrowserPane, normalizeUrl } from './BrowserPane.jsx'
-import { SettingsModal } from './SettingsModal.jsx'
-import { GalleryView } from './GalleryView.jsx'
+import { SpaceFloatComposer } from './SpaceFloatComposer.jsx'
+import { SettingsView } from './SettingsModal.jsx'
+import { BrowserPane } from './BrowserPane.jsx'
+import { NewTabPanel } from './NewTabPanel.jsx'
+import { OnboardingGate, getActiveAccount } from './OnboardingGate.jsx'
+import { getFullView } from './workbench/registry.js'
+import {
+  DEFAULT_SIDEBAR,
+  DEFAULT_CHAT,
+  DEFAULT_CORPUS,
+  computeLayoutWidths,
+  applyLayoutCssVars,
+  createSplitLayoutController
+} from './workbench/layout-engine.js'
+import { fork as forkSession, group, create as createSession, record, send as sendChat, update as updateHub } from './noe-store.js'
+import {
+  loadPinned,
+  savePinned,
+  readWorkspaceWorkbench,
+  saveWorkspaceWorkbench,
+  buildArticleTabMenu,
+  buildSessionHeaderMenu
+} from './workbench-state.js'
 
-const $ = id => document.getElementById(id)
-
-function attachColResizer(resizerEl, onDrag, onEnd, onReset) {
-  if (!resizerEl) return () => {}
-  resizerEl.title = '拖动调整宽度（拖过阈值自动收缩），双击复位'
-  const onDown = e => {
-    if (e.button !== 0) return
-    e.preventDefault()
-    resizerEl.setPointerCapture(e.pointerId)
-    resizerEl.classList.add('sliding')
-  }
-  const onUp = () => {
-    resizerEl.classList.remove('sliding')
-    onEnd?.()
-  }
-  const onMove = e => {
-    if (!resizerEl.hasPointerCapture(e.pointerId)) return
-    onDrag(e)
-  }
-  const onDbl = () => onReset?.()
-  resizerEl.addEventListener('pointerdown', onDown)
-  resizerEl.addEventListener('lostpointercapture', onUp)
-  resizerEl.addEventListener('pointermove', onMove)
-  resizerEl.addEventListener('dblclick', onDbl)
-  return () => {
-    resizerEl.removeEventListener('pointerdown', onDown)
-    resizerEl.removeEventListener('lostpointercapture', onUp)
-    resizerEl.removeEventListener('pointermove', onMove)
-    resizerEl.removeEventListener('dblclick', onDbl)
-  }
-}
-
-function makeBrowserTab(url = 'https://sspai.com', title = '') {
-  let label = title
-  if (!label) {
-    try { label = new URL(url).hostname.replace(/^www\./, '') } catch { label = '新标签页' }
-  }
-  return { id: 'bt-' + crypto.randomUUID().slice(0, 8), url: normalizeUrl(url), title: label, loading: false }
-}
-
-function Sidebar({ mode, onSetMode, sidebarOpen, onToggleSidebar, onOpenSettings, onSelectWork }) {
-  const [tab, setTab] = useState('desk')
-  const [searching, setSearching] = useState(false)
-  const [query, setQuery] = useState('')
-  const [hits, setHits] = useState(null)
-  const [collapsed, setCollapsed] = useState([])
-
-  const shown = x => x.rel !== 'NOEFLARE.md' && x.status !== 'archived'
-  const allRows = n.connected ? n.rows.filter(shown) : d.recent()
-  const pinned = n.connected ? n.desk.pinned.filter(shown) : []
-  const activeDesk = n.connected ? n.desk.items.filter(shown) : allRows
-  const ideas = n.connected ? n.ideas : []
-  const currentWorkId = !n.idea ? (n.connected ? n.work?.id : d.current?.id) : null
-  const spaceId = n.space?.id
-
+const useForceTick = () => {
+  const [, setTick] = useState(0)
   useEffect(() => {
-    const onKey = e => {
-      if (e.isComposing || document.querySelector('dialog[open]')) return
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !e.target.closest?.('.ProseMirror')) {
-        e.preventDefault()
-        if (!sidebarOpen) onToggleSidebar()
-        setSearching(true)
-        requestAnimationFrame(() => $('nf-side-search')?.focus())
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [sidebarOpen, onToggleSidebar])
-
-  useEffect(() => {
-    if (!query.trim() || !n.connected) { setHits(null); return }
-    let live = true
-    const t = setTimeout(() => {
-      n.query(query).then(rows => { if (live) setHits(rows.filter(shown)) }).catch(report)
-    }, 130)
-    return () => { live = false; clearTimeout(t) }
-  }, [query, spaceId])
-
-  const openNewMenu = (e, dir = '') => {
-    openMenu(e.currentTarget, [
-      ['新建文章', () => { onSetMode('stage'); onSelectWork(); return n.connected ? n.createWork('', '', 'article', dir) : d.draft({ kind: 'article', folder: dir }) }, '⌘N'],
-      ['新建口播脚本', () => { onSetMode('stage'); onSelectWork(); return n.connected ? n.createWork('', '', 'script', dir) : d.draft({ kind: 'script', folder: dir }) }],
-      ['新建空间构思（纯聊天）', () => { onSetMode('stage'); return n.connected ? n.newIdea() : toast('Hearth 连接后可用') }],
-      null,
-      ['新建文件夹…', async () => {
-        const name = await dialog('新建文件夹', `将在空间「${n.space?.name || '日常散稿'}」中创建`, '创建', '')
-        if (name?.trim()) {
-          await d.addFolder([dir, name.trim()].filter(Boolean).join('/'))
-          toast('文件夹已创建')
-          setTab('all')
-        }
-      }],
-      ['导入 Markdown / 文本副本…', () => d.files.pick()]
-    ])
-  }
-
-  const openCaptureMenu = e => {
-    openMenu(e.currentTarget, [
-      ['全屏燃料捕捉（原生 OCR）', () => d.call('scan'), '⌥⇧S'],
-      ['选择窗口或屏幕捕捉…', () => d.call('pickScreen')],
-      ['试用原生连摘（练习画面）', () => d.call('practice')],
-      ['打开图片识字…', () => d.call('image'), '⌘O'],
-      null,
-      ['手动录入一条语料…', () => d.newClip()],
-      ['从原有 NoefLare 只读导入语料', async () => {
-        const res = await d.call('importLegacyClips')
-        toast(res?.imported > 0 ? `✓ 已导入 ${res.imported} 条原有语料` : (res?.message || '暂无新增语料'))
-      }]
-    ])
-  }
-
-  const openSpaceMenu = e => {
-    if (!n.connected) return
-    openMenu(e.currentTarget, [
-      '切换创作空间',
-      ...n.spaces.map(s => [(s.id === n.space?.id ? '✓ ' : '') + s.name, () => n.openSpace(s.id), s.available ? `${s.stats?.total || 0} 篇` : '离线']),
-      null,
-      ['打开空间创作约定', () => { onSetMode('stage'); onSelectWork(); return n.convention() }, 'NOEFLARE.md'],
-      ['新建创作空间…', () => n.mountSpace(true)],
-      ['挂载已有本地文件夹…', () => n.mountSpace(false)]
-    ])
-  }
-
-  const openRowMenu = (e, x) => {
-    if (!n.connected) return d.workMenu(x, e.currentTarget)
-    const isPin = n.desk.pinned.some(y => y.id === x.id)
-    const inDesk = isPin || n.desk.items.some(y => y.id === x.id)
-    openMenu(e.currentTarget, [
-      x.rel || x.title,
-      ['打开到正文区', () => { onSetMode('stage'); onSelectWork(); return n.openWork(x.id) }],
-      [isPin ? '取消置顶' : '置顶到在案', () => n.deskChange('pin', x.id, !isPin)],
-      [inDesk ? '移出在案' : '加入在案', () => n.deskChange(inDesk ? 'remove' : 'add', x.id)],
-      null,
-      ['移动或重命名…', async () => { if (await d.flush()) await n.move(await n.call('work.read', { workId: x.id })) }],
-      ['更多稿件操作…', async () => { const w = await n.call('work.read', { workId: x.id }); d.workMenu(n.localDoc(w), e.currentTarget) }]
-    ], true)
-  }
-
-  const openItem = x => {
-    run(async () => {
-      onSetMode('stage')
-      if (x.kind === 'exploration') {
-        await n.openIdea(x.id)
-      } else {
-        onSelectWork()
-        if (n.connected) await n.openWork(x.id)
-        else d.openWork(x)
-      }
-    })
-  }
-
-  const renderRow = x => {
-    const isIdea = x.kind === 'exploration'
-    const active = mode === 'stage' && (isIdea ? n.idea === x.id : currentWorkId === x.id)
-    const title = (!isIdea && x.id === n.work?.id ? d.current.title : x.title) || '未命名'
-    const Icon = isIdea ? MessagesSquare : x.kind === 'script' ? Clapperboard : FileText
-    return (
-      <div key={x.id} className={'nf-side-row' + (active ? ' active' : '')}>
-        <button type="button" title={x.rel || title} onClick={() => openItem(x)}>
-          <Icon />
-          <span className="nf-row-meta">
-            <span className="nf-row-title">{title}</span>
-            {x.excerpt && <span className="nf-row-sub">{x.excerpt.slice(0, 32)}</span>}
-          </span>
-        </button>
-        {!isIdea && (
-          <button className="nf-row-more" type="button" aria-label="更多操作" onClick={e => openRowMenu(e, x)}>
-            <Ellipsis size={14} />
-          </button>
-        )}
-      </div>
-    )
-  }
-
-  const renderTree = (parent = '', depth = 0) => {
-    const dirs = (n.folders || []).filter(v => v.split('/').slice(0, -1).join('/') === parent)
-    return (
-      <>
-        {dirs.map(v => {
-          const isFold = collapsed.includes(v)
-          return (
-            <div key={v}>
-              <div className="nf-folder-head" style={{ '--pad': Math.min(36, depth * 10) + 'px' }}>
-                <button type="button" onClick={() => setCollapsed(a => isFold ? a.filter(f => f !== v) : [...a, v])}>
-                  {isFold ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                  <Folder size={14} />
-                  <span>{v.split('/').at(-1)}</span>
-                </button>
-                <button className="nf-icon-btn" style={{ width: 22, height: 22 }} onClick={e => openNewMenu(e, v)}>
-                  <Plus size={13} />
-                </button>
-              </div>
-              {!isFold && renderTree(v, depth + 1)}
-            </div>
-          )
-        })}
-        {allRows.filter(x => (x.folder || '') === parent).map(renderRow)}
-      </>
-    )
-  }
-
-  const userName = d.prefs.displayName || '本地用户'
-  const isNight = d.db.theme === 'night'
-  const sideLogoSrc = document.getElementById('appLogo')?.dataset[d.prefs.icon || 'core']
-
-  return (
-    <>
-      <div className="nf-side-top">
-        <button
-          type="button"
-          className="nf-side-brand"
-          title="重播启动动画 / 返回创作台"
-          onClick={() => {
-            if (mode !== 'stage') onSetMode('stage')
-            else window.__replayNoefLareSplash?.()
-          }}
-        >
-          {sideLogoSrc && <img src={sideLogoSrc} alt="NoefLare" />}
-          <span>NoefLare</span>
-        </button>
-        <button className="nf-icon-btn" title="收起侧边栏 ⌘\" aria-label="收起侧边栏" onClick={onToggleSidebar}>
-          <PanelLeft size={16} />
-        </button>
-      </div>
-
-      {/* Clean Cindy-style Navigation (Single Source of Truth) */}
-      <div className="nf-quick-actions">
-        <button className="nf-nav-item" type="button" onClick={e => openNewMenu(e)}>
-          <Plus /><span>新建创作</span><small>⌘N</small>
-        </button>
-        <button className="nf-nav-item" type="button" onClick={() => { setSearching(v => !v); setQuery(''); requestAnimationFrame(() => $('nf-side-search')?.focus()) }}>
-          <Search /><span>搜索稿件</span><small>⌘K</small>
-        </button>
-        <div className="nf-nav-split">
-          <button className="nf-nav-item capture-row" type="button" onClick={() => d.call('scan')}>
-            <Flame className="flame-ico" /><span>燃料捕捉</span><small>⌥⇧S</small>
-          </button>
-          <button className="nf-split-caret" type="button" aria-label="更多捕捉方式" onClick={openCaptureMenu}>
-            <ChevronDown size={13} />
-          </button>
-        </div>
-        <button
-          className={'nf-nav-item' + (mode === 'works' ? ' active' : '')}
-          type="button"
-          onClick={() => onSetMode(mode === 'works' ? 'stage' : 'works')}
-        >
-          <LayoutGrid /><span>作品库</span><span className="nf-nav-count">{allRows.length}</span>
-        </button>
-        <button
-          className={'nf-nav-item' + (mode === 'corpus' ? ' active' : '')}
-          type="button"
-          onClick={() => onSetMode(mode === 'corpus' ? 'stage' : 'corpus')}
-        >
-          <Library /><span>语料总库</span><span className="nf-nav-count">{d.quotes.length}</span>
-        </button>
-      </div>
-
-      {searching && (
-        <div className="nf-search-inline">
-          <Search />
-          <input
-            id="nf-side-search"
-            type="search"
-            autoFocus
-            placeholder="搜索标题或正文…"
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Escape') { setQuery(''); setSearching(false) } }}
-          />
-          <button className="nf-icon-btn" style={{ width: 20, height: 20 }} onClick={() => { setQuery(''); setSearching(false) }}><X size={13} /></button>
-        </div>
-      )}
-
-      <div className="nf-space-bar">
-        <button className="nf-space-btn" type="button" onClick={openSpaceMenu}>
-          <FolderOpen size={14} />
-          <span>{n.space?.name || '日常散稿'}</span>
-          <ChevronDown size={12} />
-        </button>
-        <div className="nf-space-tabs" role="group">
-          <button type="button" aria-pressed={tab === 'desk'} onClick={() => setTab('desk')}>在案</button>
-          <button type="button" aria-pressed={tab === 'all'} onClick={() => setTab('all')}>目录</button>
-        </div>
-      </div>
-
-      <div className="nf-side-scroll">
-        {query.trim() ? (
-          <>
-            <div className="nf-side-section">搜索结果</div>
-            {(hits || allRows.filter(x => (x.title || '').includes(query))).map(renderRow)}
-            {ideas.filter(x => (x.title || '').includes(query)).map(renderRow)}
-          </>
-        ) : (
-          <>
-            {n.connected && (
-              <div className="nf-side-row">
-                <button type="button" onClick={() => run(() => { onSetMode('stage'); onSelectWork(); return n.convention() })}>
-                  <Compass />
-                  <span className="nf-row-meta"><span className="nf-row-title">空间创作约定</span></span>
-                </button>
-              </div>
-            )}
-
-            {tab === 'desk' ? (
-              <>
-                {pinned.length > 0 && <><div className="nf-side-section">已置顶</div>{pinned.map(renderRow)}</>}
-                <div className="nf-side-section"><span>正在创作</span><span>{activeDesk.length}</span></div>
-                {activeDesk.map(renderRow)}
-              </>
-            ) : (
-              <>
-                <div className="nf-side-section">
-                  <span>全部本地文件 ({allRows.length})</span>
-                  <button className="nf-icon-btn" style={{ width: 22, height: 22 }} onClick={async () => {
-                    const name = await dialog('新建文件夹', `位置：${n.space?.name || '日常散稿'}`, '创建', '')
-                    if (name?.trim()) { await d.addFolder(name.trim()); toast('文件夹已创建') }
-                  }}><FolderPlus size={13} /></button>
-                </div>
-                {renderTree()}
-              </>
-            )}
-
-            {ideas.length > 0 && (
-              <>
-                <div className="nf-side-section"><span>空间构思</span><span>{ideas.length}</span></div>
-                {ideas.map(renderRow)}
-              </>
-            )}
-          </>
-        )}
-      </div>
-
-      <div className="nf-side-foot">
-        <button className="nf-user-pill" type="button" onClick={() => onOpenSettings('general')} title="打开设置 ⌘,">
-          <span className="nf-avatar">{Array.from(userName)[0].toUpperCase()}</span>
-          <span className="nf-user-meta">
-            <strong>{userName}</strong>
-            <small>{d.db.bio || 'NoefLare 0.7'}</small>
-          </span>
-        </button>
-        <button
-          className="nf-icon-btn"
-          type="button"
-          title={isNight ? '切换宣纸浅色' : '切换墨夜深色'}
-          onClick={() => { d.db.theme = isNight ? 'ink' : 'night'; d.theme(d.db.theme); d.dirty() }}
-        >
-          {isNight ? <Sun size={15} /> : <Moon size={15} />}
-        </button>
-        <button className="nf-icon-btn" type="button" title="设置 ⌘," onClick={() => onOpenSettings('general')}>
-          <Settings2 size={15} />
-        </button>
-      </div>
-    </>
-  )
+    const bump = () => setTick(t => t + 1)
+    window.addEventListener('workspace', bump)
+    return () => window.removeEventListener('workspace', bump)
+  }, [])
 }
 
 export function AppShell() {
-  const [, tick] = useState(0)
-  const [mode, setMode] = useState('stage') // 'stage' | 'works' | 'corpus'
-  const [sidebarOpen, setSidebarOpen] = useState(d.layout.sidebarOpen !== false)
-  const [chatCollapsed, setChatCollapsed] = useState(d.layout.chatCollapsed === true)
-  const [rightCollapsed, setRightCollapsed] = useState(d.layout.rightCollapsed === true)
-  const [rightView, setRightView] = useState(d.layout.rightView || 'editor') // 'editor' | 'browser'
-  const [corpusOpen, setCorpusOpen] = useState(d.layout.corpusOpen !== false) // Default ON: [正文 (LEFT) | 语料 (RIGHT)]
-  const [canvasFull, setCanvasFull] = useState(false)
-  const [settingsTab, setSettingsTab] = useState(null)
-  const [activeThreadTitle, setActiveThreadTitle] = useState('新对话')
+  useForceTick()
+  const [sidebarOpen, setSidebarOpen] = useState(d.layout?.sidebarOpen !== false)
+  const [mode, setMode] = useState('chat') // 'chat' | 'works' | 'corpus' | 'atlas' | 'settings'
+  const [settingsTab, setSettingsTab] = useState('general')
+  const [pinnedKeys, setPinnedKeys] = useState(loadPinned)
 
-  const [browserTabs, setBrowserTabs] = useState(() => [makeBrowserTab('https://sspai.com', '少数派')])
-  const [activeBrowserId, setActiveBrowserId] = useState(() => null)
+  const [sideW, setSideW] = useState(d.layout?.sideW || DEFAULT_SIDEBAR)
+  const [chatW, setChatW] = useState(d.layout?.chatW || DEFAULT_CHAT)
+  const [corpusW, setCorpusW] = useState(d.layout?.corpusW || DEFAULT_CORPUS)
+  const [vw, setVw] = useState(typeof window !== 'undefined' ? window.innerWidth : 1360)
 
-  const [sideW, setSideW] = useState(d.layout.sideW || 236)
-  const [chatW, setChatW] = useState(d.layout.chatW || 336)
-  const [corpusW, setCorpusW] = useState(d.layout.corpusW || 292)
-  const [vw, setVw] = useState(window.innerWidth || 1280)
+  // Unified Per-Workspace Workbench Surface (4 independent columns: Sidebar | Chat | Right Canvas | Corpus)
+  const [tabs, setTabs] = useState([])
+  const [activeKey, setActiveKey] = useState('')
+  const [rightPaneOpen, setRightPaneOpen] = useState(false)
+  const [chatOpen, setChatOpen] = useState(true)
+  const [corpusOpen, setCorpusOpen] = useState(false)
+  const [floatMode, setFloatMode] = useState('floating')
+  const [lastWorkId, setLastWorkId] = useState('')
+
+  const [activeThreadTitle, setActiveThreadTitle] = useState('新会话')
+  const [activeSessionObj, setActiveSessionObj] = useState(null)
+
+  const currentSpaceId = noe.space?.id || 'local'
+  const hydratedSpaceRef = useRef('')
+  const isColdBootRef = useRef(true)
+  const prevNonSettingsModeRef = useRef('chat')
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+
+  const wbStateRef = useRef({})
+  wbStateRef.current = { tabs, activeKey, rightOpen: rightPaneOpen, chatOpen, corpusOpen, floatMode, lastWorkId }
+
+  const openSettings = useCallback((tab = 'general') => {
+    if (modeRef.current !== 'settings') prevNonSettingsModeRef.current = modeRef.current
+    setSettingsTab(typeof tab === 'string' ? tab : 'general')
+    setMode('settings')
+  }, [])
+
+  const closeSettings = useCallback(() => {
+    setMode(prevNonSettingsModeRef.current || 'chat')
+  }, [])
+
+  const togglePin = useCallback((sid, sessionId) => {
+    const k = `${sid}:${sessionId}`
+    setPinnedKeys(prev => {
+      const next = prev.includes(k) ? prev.filter(x => x !== k) : [k, ...prev]
+      savePinned(next)
+      return next
+    })
+  }, [])
+
+  const isChatMode = mode === 'chat'
+  const activeTab = tabs.find(t => t.key === activeKey) || null
+  const isWorkActive = activeTab?.type === 'work'
+  const rightOpen = isChatMode && rightPaneOpen && tabs.length > 0
+  // At least one of Chat or Right Canvas stays visible in chat mode
+  const effectiveChatOpen = chatOpen || !rightOpen
+  const corpusVisible = rightOpen && corpusOpen && isWorkActive
+  const rightView = activeTab?.type || 'none'
+  const articleTabs = useMemo(() => tabs.filter(t => t.type === 'work'), [tabs])
+  const browserTabs = useMemo(() => tabs.filter(t => t.type === 'web').map(t => ({ id: t.key, url: t.url, title: t.title })), [tabs])
+  const activeBrowserId = activeTab?.type === 'web' ? activeTab.key : null
+  const openWorkIds = useMemo(() => articleTabs.map(t => t.workId).filter(Boolean), [articleTabs])
+
+  const targetArticleTab = useMemo(() => {
+    if (isWorkActive) return activeTab
+    if (lastWorkId) {
+      const hit = articleTabs.find(t => t.workId === lastWorkId)
+      if (hit) return hit
+    }
+    return articleTabs[0] || null
+  }, [isWorkActive, activeTab, lastWorkId, articleTabs])
 
   useEffect(() => {
-    const onResize = () => setVw(window.innerWidth || 1280)
+    const onResize = () => setVw(window.innerWidth || 1360)
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
-  // Keep activeBrowserId valid
-  useEffect(() => {
-    if (browserTabs.length && !browserTabs.some(t => t.id === activeBrowserId)) {
-      setActiveBrowserId(browserTabs[0].id)
-    }
-  }, [browserTabs, activeBrowserId])
+  const hasRealSpace = !!(noe.connected && noe.space?.id)
 
-  // Apply layout CSS vars & body classes cleanly so NOTHING clips horizontally
+  // Hydrate unified workspace workbench once per REAL mounted space.
+  // Guarding with hasRealSpace prevents Render 1 ('local' placeholder before Hearth connects)
+  // from prematurely consuming isColdBootRef. On cold boot, always land on centered Home while preserving saved tabs.
+  useEffect(() => {
+    if (!hasRealSpace) return
+    if (hydratedSpaceRef.current === currentSpaceId) return
+    hydratedSpaceRef.current = currentSpaceId
+    const saved = readWorkspaceWorkbench(currentSpaceId)
+    setTabs(saved.tabs || [])
+    setActiveKey(saved.activeKey || '')
+    if (isColdBootRef.current) {
+      isColdBootRef.current = false
+      setRightPaneOpen(false)
+      setChatOpen(true)
+    } else {
+      setRightPaneOpen(!!saved.rightOpen && (saved.tabs || []).length > 0)
+      setChatOpen(saved.chatOpen !== false)
+    }
+    setCorpusOpen(!!saved.corpusOpen)
+    setFloatMode(saved.floatMode === 'bubble' ? 'bubble' : 'floating')
+    setLastWorkId(saved.lastWorkId || '')
+  }, [hasRealSpace, currentSpaceId])
+
+  useEffect(() => {
+    if (!hasRealSpace || hydratedSpaceRef.current !== currentSpaceId) return
+    saveWorkspaceWorkbench(currentSpaceId, {
+      tabs, activeKey, rightOpen: rightPaneOpen, chatOpen, corpusOpen, floatMode, lastWorkId
+    })
+  }, [hasRealSpace, currentSpaceId, tabs, activeKey, rightPaneOpen, chatOpen, corpusOpen, floatMode, lastWorkId])
+
+  useEffect(() => {
+    noe.activeArticleId = targetArticleTab?.workId || null
+  }, [targetArticleTab])
+
+  const lastLoadedWorkRef = useRef('')
+  useEffect(() => {
+    if (!rightOpen || !isWorkActive || !activeTab?.workId) return
+    const sig = `${activeTab.spaceId || currentSpaceId}:${activeTab.workId}`
+    if (lastLoadedWorkRef.current === sig && d.current?.hlink?.id === activeTab.workId) return
+    lastLoadedWorkRef.current = sig
+    if (noe.connected && !String(activeTab.workId).startsWith('local:')) {
+      if (d.current?.hlink?.id !== activeTab.workId) {
+        noe.openWork(activeTab.workId, activeTab.spaceId || currentSpaceId).catch(() => {})
+      }
+    } else {
+      const localWork = d.db?.works?.find(w => w.id === activeTab.workId || w.hlink?.id === activeTab.workId)
+      if (localWork && d.current !== localWork) d.openBound(localWork)
+    }
+  }, [rightOpen, isWorkActive, activeTab?.workId, activeTab?.spaceId, currentSpaceId])
+
+  useEffect(() => {
+    if (isWorkActive && activeTab?.workId && activeTab.workId !== lastWorkId) {
+      setLastWorkId(activeTab.workId)
+    }
+  }, [isWorkActive, activeTab?.workId, lastWorkId])
+
+  useEffect(() => {
+    d.remember({ sidebarOpen, sideW, chatW, corpusW })
+  }, [sidebarOpen, sideW, chatW, corpusW])
+
+  const layoutStateRef = useRef({})
+  layoutStateRef.current = {
+    sidebarOpen,
+    isChatMode,
+    chatOpen: effectiveChatOpen,
+    rightOpen,
+    isWorkActive,
+    corpusVisible,
+    sideW,
+    chatW,
+    corpusW,
+  }
+
   useLayoutEffect(() => {
+    const isGallery = mode === 'works' || mode === 'corpus' || mode === 'atlas'
+    const isSettings = mode === 'settings'
     document.body.classList.toggle('sidebar-closed', !sidebarOpen)
-    document.body.classList.toggle('chat-collapsed', chatCollapsed)
-    document.body.classList.toggle('right-collapsed', rightCollapsed)
-    document.body.classList.toggle('canvas-full', canvasFull)
-    document.body.classList.toggle('mode-gallery', mode !== 'stage')
-    document.body.classList.toggle('platform-darwin', (window.noeflareElectron?.platform || 'darwin') === 'darwin')
+    document.body.classList.toggle('sidebar-collapsed', !sidebarOpen && !isSettings)
+    const platform = window.noeflareElectron?.platform || 'darwin'
+    document.body.classList.toggle('platform-darwin', platform === 'darwin')
+    document.body.classList.toggle('platform-win32', platform === 'win32')
+    document.body.classList.toggle('mode-gallery', isGallery)
+    document.body.classList.toggle('mode-settings', isSettings)
+    document.body.classList.toggle('mode-chat', isChatMode)
+    document.body.classList.toggle('chat-collapsed', isChatMode && rightOpen && !effectiveChatOpen)
+    document.body.classList.toggle('right-collapsed', isChatMode && !rightOpen)
+    document.body.classList.toggle('corpus-open', corpusVisible)
+    document.body.dataset.right = rightView
 
-    const effSide = (sidebarOpen && !canvasFull) ? sideW : 0
-    const avail = Math.max(400, vw - effSide)
-    let effChat = (!chatCollapsed && !canvasFull) ? chatW : 0
-    let effCorpus = (rightView === 'editor' && corpusOpen && !rightCollapsed) ? corpusW : 0
-    if (mode === 'stage' && !rightCollapsed && !canvasFull) {
-      // Guarantee editor (#studio) always has at least 300px without ever clipping right edge!
-      const minEditor = 300
-      if (effChat + effCorpus + minEditor > avail) {
-        if (effCorpus > 0) effCorpus = Math.max(210, Math.min(effCorpus, avail - effChat - minEditor))
-        if (effChat + effCorpus + minEditor > avail && effChat > 0) {
-          effChat = Math.max(210, avail - effCorpus - minEditor)
-        }
-      }
-    }
-
-    document.documentElement.style.setProperty('--sidebar-w', sideW + 'px')
-    document.documentElement.style.setProperty('--chat-w', effChat + 'px')
-    document.documentElement.style.setProperty('--corpus-w', effCorpus + 'px')
-
-    const ra = $('rightArea')
-    if (ra) {
-      ra.dataset.view = rightView
-      ra.dataset.corpus = corpusOpen ? 'on' : 'off'
-    }
-    d.studio?.resize()
-  }, [mode, sidebarOpen, chatCollapsed, rightCollapsed, rightView, corpusOpen, canvasFull, sideW, chatW, corpusW, vw])
+    const widths = computeLayoutWidths({
+      vw,
+      sidebarOpen: sidebarOpen && !isSettings,
+      isChatMode,
+      chatOpen: effectiveChatOpen,
+      rightOpen,
+      isWorkActive,
+      corpusVisible,
+      sideW,
+      chatW,
+      corpusW,
+    })
+    applyLayoutCssVars($('#app'), widths, { sideW, chatW, corpusW })
+    requestAnimationFrame(() => d.studio?.resize())
+  }, [sidebarOpen, mode, isChatMode, effectiveChatOpen, rightOpen, corpusVisible, rightView, isWorkActive, sideW, chatW, corpusW, vw])
 
   useEffect(() => {
-    d.remember({ sidebarOpen, chatCollapsed, rightCollapsed, rightView, corpusOpen, sideW, chatW, corpusW })
-  }, [sidebarOpen, chatCollapsed, rightCollapsed, rightView, corpusOpen, sideW, chatW, corpusW])
-
-  // Fluid Drag-Squeeze Resizers!
-  useEffect(() => {
-    const off1 = attachColResizer(
-      $('sideResizer'),
-      e => setSideW(Math.max(196, Math.min(330, Math.round(e.clientX)))),
-      null,
-      () => setSideW(236)
-    )
-    const off2 = attachColResizer(
-      $('chatResizer'),
-      e => {
-        const stage = $('stageBody')?.getBoundingClientRect()
-        if (!stage) return
-        const x = e.clientX - stage.left
-        // Drag LEFT past 185px -> squeeze AI Chat into Codex nav pill!
-        if (x < 185) {
-          setChatCollapsed(true)
-          return
-        }
-        // Drag RIGHT past stage.width - 220 -> squeeze right workspace away!
-        if (stage.width - x < 220) {
-          setRightCollapsed(true)
-          return
-        }
-        setChatCollapsed(false)
-        setRightCollapsed(false)
-        setChatW(Math.max(210, Math.min(stage.width - 280, Math.round(x))))
+    return createSplitLayoutController({
+      getAppEl: () => $('#app'),
+      getStageEl: () => $('#stageBody'),
+      getRightBodyEl: () => $('#rightBody'),
+      getResizers: () => ({
+        sideResizer: $('#sideResizer'),
+        chatResizer: $('#chatResizer'),
+        corpusResizer: $('#corpusResizer'),
+      }),
+      getState: () => layoutStateRef.current,
+      onCommitWidths(patch) {
+        if (patch.sideW != null) setSideW(patch.sideW)
+        if (patch.chatW != null) setChatW(patch.chatW)
+        if (patch.corpusW != null) setCorpusW(patch.corpusW)
       },
-      null,
-      () => { setChatCollapsed(false); setRightCollapsed(false); setChatW(336) }
-    )
-    const off3 = attachColResizer(
-      $('corpusResizer'),
-      e => {
-        const ra = $('rightArea')?.getBoundingClientRect()
-        if (!ra) return
-        const w = ra.right - e.clientX
-        // Drag RIGHT past 180px -> squeeze right Corpus drawer back into top 语料 tab!
-        if (w < 180) {
+      onToggleSidebar: open => setSidebarOpen(!!open),
+      onCollapseChat: () => setChatOpen(false),
+      onExpandChat: () => setChatOpen(true),
+      onCollapseRightPane: () => setRightPaneOpen(false),
+      onExpandRightPane: () => {
+        if (wbStateRef.current.tabs.length > 0) setRightPaneOpen(true)
+        else {
+          const key = 'newtab'
+          setTabs([{ key, type: 'newtab', title: '新标签页', tool: '' }])
+          setActiveKey(key)
+          setRightPaneOpen(true)
+        }
+      },
+      onCollapseCorpus: () => setCorpusOpen(false),
+      onExpandCorpus: () => setCorpusOpen(true),
+      onResizeEnd: () => requestAnimationFrame(() => d.studio?.resize()),
+    })
+  }, [])
+
+  const openArticleTab = useCallback((workId, title = '未命名文章', spaceId = noe.space?.id, opts = {}) => {
+    if (!workId) return
+    const key = 'work:' + workId
+    setTabs(prev => {
+      const exists = prev.find(t => t.key === key)
+      if (exists) return prev.map(t => t.key === key ? { ...t, title: title || t.title } : t)
+      return [...prev.filter(t => t.type !== 'newtab'), { key, type: 'work', workId, spaceId, title: title || '未命名文章' }]
+    })
+    setActiveKey(key)
+    setRightPaneOpen(true)
+    setLastWorkId(workId)
+    if (opts.openCorpus !== undefined) setCorpusOpen(opts.openCorpus)
+    if (opts.chatOpen !== undefined) setChatOpen(opts.chatOpen)
+    setMode('chat')
+    lastLoadedWorkRef.current = `${spaceId}:${workId}`
+    if (opts.skipOpenWork !== true && noe.connected && !String(workId).startsWith('local:')) {
+      noe.openWork(workId, spaceId).catch(() => {})
+    }
+  }, [])
+
+  const createArticleTab = useCallback(async (kind = 'article', opts = {}) => {
+    if (noe.connected) {
+      const w = await noe.createWork('', '', kind)
+      if (w?.hlink?.id) {
+        openArticleTab(w.hlink.id, w.title || (kind === 'script' ? '未命名脚本' : '未命名文章'), w.hlink.spaceId, { skipOpenWork: true, ...opts })
+      }
+      return w
+    }
+    d.create(kind)
+    const localDoc = d.current
+    if (localDoc?.id) {
+      openArticleTab(localDoc.id, localDoc.title || '未命名文章', noe.space?.id || 'local', { skipOpenWork: true, ...opts })
+    }
+    return localDoc
+  }, [openArticleTab])
+
+  const openNewTabLauncher = useCallback((tool = '') => {
+    const key = 'newtab'
+    setTabs(prev => {
+      const has = prev.some(t => t.key === key)
+      if (has) return prev.map(t => t.key === key ? { ...t, tool } : t)
+      return [...prev, { key, type: 'newtab', title: '新标签页', tool }]
+    })
+    setActiveKey(key)
+    setRightPaneOpen(true)
+    setMode('chat')
+  }, [])
+
+  const openNewBrowserTab = useCallback((url = 'https://www.bing.com', title = '') => {
+    const id = 'web:' + Math.random().toString(36).slice(2, 8)
+    let label = title
+    if (!label) { try { label = new URL(url).hostname.replace(/^www\./, '') } catch { label = '网页' } }
+    setTabs(prev => [
+      ...prev.filter(t => t.type !== 'newtab'),
+      { key: id, type: 'web', url, title: label }
+    ])
+    setActiveKey(id)
+    setRightPaneOpen(true)
+    setMode('chat')
+  }, [])
+
+  const closeTab = useCallback(key => {
+    setTabs(prev => {
+      const next = prev.filter(t => t.key !== key)
+      if (wbStateRef.current.activeKey === key) {
+        const last = next[next.length - 1]
+        setActiveKey(last?.key || '')
+        if (!last) {
+          setRightPaneOpen(false)
           setCorpusOpen(false)
-          return
+          setChatOpen(true)
         }
-        setCorpusOpen(true)
-        setCorpusW(Math.max(210, Math.min(ra.width - 260, Math.round(w))))
-      },
-      null,
-      () => { setCorpusOpen(true); setCorpusW(292) }
-    )
-    return () => { off1(); off2(); off3() }
-  }, [])
-
-  const openNewBrowserTab = useCallback((url = 'https://sspai.com', title = '') => {
-    const t = makeBrowserTab(url, title)
-    setBrowserTabs(prev => [...prev, t])
-    setActiveBrowserId(t.id)
-    setMode('stage')
-    setRightCollapsed(false)
-    setRightView('browser')
-  }, [])
-
-  const closeBrowserTab = useCallback((id, e) => {
-    e?.stopPropagation()
-    setBrowserTabs(prev => {
-      const next = prev.filter(t => t.id !== id)
-      if (!next.length) {
-        setRightView('editor')
-        return prev
       }
-      if (id === activeBrowserId) setActiveBrowserId(next[next.length - 1].id)
       return next
     })
-  }, [activeBrowserId])
-
-  const updateBrowserTab = useCallback((id, patch) => {
-    setBrowserTabs(prev => prev.map(t => t.id === id ? { ...t, ...patch } : t))
   }, [])
 
-  // Wire global events & keyboard shortcuts
-  useEffect(() => {
-    const onWorkspace = () => tick(v => v + 1)
-    const onOpenSettings = e => setSettingsTab(typeof e.detail === 'string' ? e.detail : 'general')
-    const onOpenBrowserTab = e => {
-      const url = e.detail?.url || 'https://sspai.com'
-      openNewBrowserTab(url, e.detail?.title || '')
+  const updateBrowserTab = useCallback((id, patch) => {
+    setTabs(prev => prev.map(t => t.key === id ? { ...t, ...patch } : t))
+  }, [])
+
+  const goHome = useCallback(() => {
+    setMode('chat')
+    setChatOpen(true)
+    setRightPaneOpen(false)
+    noe.goHome()
+    window.dispatchEvent(new CustomEvent('focus-composer', { detail: { pulse: true } }))
+  }, [])
+
+  const createNewSession = useCallback(async (targetSpaceId) => {
+    const sid = targetSpaceId || noe.space?.id || noe.spaces?.[0]?.id
+    if (!noe.connected || !sid) {
+      goHome()
+      return null
     }
-    const onSwitchToEditor = e => {
-      setMode('stage')
-      setRightCollapsed(false)
-      setRightView('editor')
-      if (e.detail?.openCorpus === true) setCorpusOpen(true)
+    if (sid !== noe.space?.id) {
+      await noe.selectSpace(sid)
+    }
+    window.dispatchEvent(new CustomEvent('expand-workspace', { detail: { spaceId: sid } }))
+    const g = group(sid, null)
+    const r = await createSession(g, '新会话')
+    noe.idea = r.id
+    await noe.refreshSessions(sid)
+    setMode('chat')
+    setChatOpen(true)
+    setRightPaneOpen(false)
+    window.dispatchEvent(new CustomEvent('focus-composer', { detail: { pulse: true } }))
+    return r
+  }, [goHome])
+
+  const openSession = useCallback((sid, sessionId) => run(async () => {
+    setMode('chat')
+    setChatOpen(true)
+    if (noe.connected && sid && sid !== noe.space?.id) {
+      await noe.selectSpace(sid)
+    }
+    await noe.openIdea(sessionId)
+  }), [])
+
+  const newChatInSpace = useCallback(sid => run(() => createNewSession(sid)), [createNewSession])
+
+  // Submitting from the floating bar inside a collapsed-chat canvas opens Chat in-place without cloning tabs!
+  const handleFloatSubmit = useCallback(async payload => {
+    if (!noe.connected || !noe.space?.id) throw Error('Hearth 内核未就绪')
+    const sid = noe.space.id
+    const g = group(sid, null)
+    const isExisting = noe.idea && noe.idea !== '__home__'
+    const r = isExisting ? record(g, noe.idea) : await createSession(g)
+
+    r.draft.text = payload.text || ''
+    r.draft.clips = payload.clips || []
+    r.draft.images = payload.images || []
+    r.draft.selection = payload.selection || null
+    r.draft.provider = payload.provider || ''
+    r.draft.model = payload.model || ''
+    r.draft.reasoningEffort = payload.reasoningEffort || ''
+
+    noe.idea = r.id
+    setMode('chat')
+    setChatOpen(true)
+    updateHub()
+    noe.refresh().catch(() => {})
+    await sendChat(g, r)
+  }, [])
+
+  const openArticleTabMenu = useCallback((e, tab) => {
+    e.stopPropagation()
+    buildArticleTabMenu(e.currentTarget, tab, { createArticleTab, closeTab })
+  }, [createArticleTab, closeTab])
+
+  const openSessionHeaderMenu = useCallback((e, rObj) => {
+    buildSessionHeaderMenu(e.currentTarget, rObj || activeSessionObj, {
+      activeThreadTitle,
+      pinnedKeys,
+      togglePin,
+      goHome,
+      setMode,
+      createArticleTab,
+      openNewTabLauncher
+    })
+  }, [activeSessionObj, activeThreadTitle, pinnedKeys, togglePin, goHome, createArticleTab, openNewTabLauncher])
+
+  useEffect(() => {
+    const onOpenSettings = e => openSettings(typeof e.detail === 'string' ? e.detail : 'general')
+    const onOpenBrowserTab = e => {
+      const { url, title } = e.detail || {}
+      if (url) openNewBrowserTab(url, title)
+    }
+    const onArticleOpened = e => {
+      const { workId, title, spaceId } = e.detail || {}
+      if (!workId) return
+      const key = 'work:' + workId
+      setTabs(prev => {
+        if (prev.some(t => t.key === key)) return prev.map(t => t.key === key ? { ...t, title: title || t.title } : t)
+        return [...prev.filter(t => t.type !== 'newtab'), { key, type: 'work', workId, spaceId, title: title || '未命名文章' }]
+      })
+      setActiveKey(key)
+      setRightPaneOpen(true)
+      setLastWorkId(workId)
+    }
+    const onTitleChanged = e => {
+      const { workId, localId, title } = e.detail || {}
+      const label = (title || '').trim() || '未命名文章'
+      const match = t => t.type === 'work' && (t.workId === workId || (localId && t.workId === localId))
+      setTabs(prev => prev.some(match) ? prev.map(t => match(t) ? { ...t, title: label } : t) : prev)
+    }
+    const onArticleDeleted = e => {
+      const { workId, localId } = e.detail || {}
+      setTabs(prev => {
+        const next = prev.filter(t => !(t.type === 'work' && ((workId && t.workId === workId) || (localId && t.workId === localId))))
+        if (next.length !== prev.length && !next.some(t => t.key === wbStateRef.current.activeKey)) {
+          const last = next[next.length - 1]
+          setActiveKey(last?.key || '')
+          if (!last) {
+            setRightPaneOpen(false)
+            setCorpusOpen(false)
+            setChatOpen(true)
+          }
+        }
+        return next
+      })
     }
     const onRevealCitation = () => {
-      setMode('stage')
-      setRightCollapsed(false)
-      setRightView('editor')
+      setMode('chat')
+      setRightPaneOpen(true)
       setCorpusOpen(true)
-    }
-    const onEnsureChatOpen = () => {
-      setMode('stage')
-      setCanvasFull(false)
-      setChatCollapsed(false)
     }
     const onFocusCorpus = () => {
-      setMode('stage')
-      setRightCollapsed(false)
-      setRightView('editor')
-      setCorpusOpen(true)
-      requestAnimationFrame(() => requestAnimationFrame(() => window.shiju?.focusLibrarySearch?.()))
+      const wb = wbStateRef.current
+      const hasWorkTab = wb.rightOpen && wb.tabs.some(t => t.key === wb.activeKey && t.type === 'work')
+      if (hasWorkTab) {
+        setCorpusOpen(true)
+        setTimeout(() => window.noeflareApp?.focusLibrarySearch?.(), 80)
+      } else {
+        setMode('corpus')
+      }
+    }
+    const onSwitchToEditor = e => {
+      const curWid = d.current?.hlink?.id || d.current?.id
+      if (e.detail?.openCorpus && isWorkActive) {
+        setRightPaneOpen(true)
+        setCorpusOpen(true)
+      } else if (curWid) {
+        openArticleTab(curWid, d.current.title || '未命名文章', d.current.hlink?.spaceId || currentSpaceId, { openCorpus: !!e.detail?.openCorpus })
+      } else {
+        setMode('works')
+      }
+    }
+    const onEnsureChatOpen = () => {
+      setMode('chat')
+      setChatOpen(true)
     }
     const onKey = e => {
-      if (e.isComposing || document.querySelector('dialog[open]')) return
-      if (e.key === 'Escape' && canvasFull) { setCanvasFull(false); return }
-      if ((e.metaKey || e.ctrlKey) && e.code === 'Backslash') {
+      if (e.isComposing) return
+      if (e.key === 'Escape' && modeRef.current === 'settings') { closeSettings(); return }
+      if (e.key === 'Escape' && !wbStateRef.current.chatOpen && wbStateRef.current.rightOpen) setChatOpen(true)
+      if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); setSidebarOpen(v => !v) }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); run(() => createNewSession()) }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'n') {
         e.preventDefault()
-        if (e.altKey) {
-          setMode('stage'); setRightCollapsed(false); setRightView('editor'); setCorpusOpen(v => !v)
-        } else {
-          if (canvasFull) setCanvasFull(false)
-          setSidebarOpen(v => !v)
+        run(() => createArticleTab('article'))
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 't') { e.preventDefault(); openNewTabLauncher('') }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'p') { e.preventDefault(); openNewTabLauncher('files') }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        if (modeRef.current === 'chat') {
+          if (wbStateRef.current.tabs.length > 0) setRightPaneOpen(v => !v)
+          else openNewTabLauncher('')
         }
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 't') {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault()
-        openNewBrowserTab('https://www.bing.com', '新标签页')
+        if (modeRef.current === 'chat' && wbStateRef.current.rightOpen) {
+          setChatOpen(v => !v)
+        }
       }
-      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+      if ((e.metaKey || e.ctrlKey) && e.key === ',') { e.preventDefault(); openSettings('general') }
+      if ((e.metaKey || e.ctrlKey) && e.altKey && e.key.toLowerCase() === 'g' && activeSessionObj) {
         e.preventDefault()
-        setSettingsTab('general')
+        run(async () => {
+          const next = await dialog('重命名会话', null, '确定', activeSessionObj.summary?.title || activeThreadTitle)
+          if (next?.trim()) {
+            await noe.request('session.rename', { spaceId: activeSessionObj.g.spaceId, sessionId: activeSessionObj.id, title: next.trim() })
+            await noe.refresh()
+          }
+        })
+      }
+      if ((e.metaKey || e.ctrlKey) && e.altKey && e.key.toLowerCase() === 'f' && activeSessionObj) {
+        e.preventDefault()
+        run(() => forkSession(activeSessionObj))
+      }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'a' && activeSessionObj && !e.target.closest?.('.ProseMirror,input,textarea')) {
+        e.preventDefault()
+        run(async () => {
+          if (!await dialog('归档此会话？', `「${activeThreadTitle}」将移入已归档，随时可恢复。`, '归档')) return
+          await noe.request('session.archive', { spaceId: activeSessionObj.g.spaceId, sessionId: activeSessionObj.id })
+          goHome()
+          await noe.refresh()
+          toast('已归档会话')
+        })
       }
     }
-    window.addEventListener('workspace', onWorkspace)
     window.addEventListener('open-settings', onOpenSettings)
     window.addEventListener('open-browser-tab', onOpenBrowserTab)
-    window.addEventListener('switch-to-editor', onSwitchToEditor)
+    window.addEventListener('article-opened', onArticleOpened)
+    window.addEventListener('article-title-changed', onTitleChanged)
+    window.addEventListener('article-deleted', onArticleDeleted)
     window.addEventListener('workbench-reveal-citation', onRevealCitation)
-    window.addEventListener('ensure-chat-open', onEnsureChatOpen)
     window.addEventListener('focus-corpus-search', onFocusCorpus)
+    window.addEventListener('switch-to-editor', onSwitchToEditor)
+    window.addEventListener('ensure-chat-open', onEnsureChatOpen)
     window.addEventListener('keydown', onKey)
     return () => {
-      window.removeEventListener('workspace', onWorkspace)
       window.removeEventListener('open-settings', onOpenSettings)
       window.removeEventListener('open-browser-tab', onOpenBrowserTab)
-      window.removeEventListener('switch-to-editor', onSwitchToEditor)
+      window.removeEventListener('article-opened', onArticleOpened)
+      window.removeEventListener('article-title-changed', onTitleChanged)
+      window.removeEventListener('article-deleted', onArticleDeleted)
       window.removeEventListener('workbench-reveal-citation', onRevealCitation)
-      window.removeEventListener('ensure-chat-open', onEnsureChatOpen)
       window.removeEventListener('focus-corpus-search', onFocusCorpus)
+      window.removeEventListener('switch-to-editor', onSwitchToEditor)
+      window.removeEventListener('ensure-chat-open', onEnsureChatOpen)
       window.removeEventListener('keydown', onKey)
     }
-  }, [canvasFull, openNewBrowserTab])
+  }, [goHome, createNewSession, isWorkActive, activeSessionObj, activeThreadTitle, openArticleTab, createArticleTab, openNewTabLauncher, openNewBrowserTab, openSettings, closeSettings, currentSpaceId])
 
-  const logoSrc = document.getElementById('appLogo')?.dataset[d.prefs.icon || 'core']
+  const handleToggleRightPane = useCallback(() => {
+    if (wbStateRef.current.tabs.length > 0) setRightPaneOpen(v => !v)
+    else openNewTabLauncher('')
+  }, [openNewTabLauncher])
 
-  // Codex-style Unified Top Tabs Bar!
-  const topTabsUI = (
-    <>
-      {(!sidebarOpen || canvasFull) && (
-        <button
-          className="nf-icon-btn"
-          type="button"
-          title="展开左侧导航栏 ⌘\"
-          onClick={() => { setCanvasFull(false); setSidebarOpen(true) }}
-        >
-          <PanelLeft size={16} />
-        </button>
-      )}
-
-      {/* Codex-style Collapsed Chat Pill */}
-      {(mode === 'stage' && (chatCollapsed || canvasFull)) && (
-        <button
-          type="button"
-          className="nf-pill-chat"
-          onClick={() => { setCanvasFull(false); setChatCollapsed(false) }}
-          title="展开 Noe 对话框"
-        >
-          {logoSrc && <img src={logoSrc} alt="" />}
-          <span className="nf-pill-title">{activeThreadTitle || 'Noe 对话'}</span>
-          <ChevronRight />
-        </button>
-      )}
-
-      {mode !== 'stage' ? (
-        <button type="button" className="nf-back-btn" onClick={() => setMode('stage')}>
-          <ArrowLeft size={14} />
-          <span>返回创作台</span>
-        </button>
-      ) : (
-        <div className="nf-tabs-scroll" role="tablist" aria-label="画布与浏览器标签">
-          <button
-            type="button"
-            role="tab"
-            className={'nf-tab' + (rightView === 'editor' && !rightCollapsed ? ' active' : '')}
-            onClick={() => { setRightCollapsed(false); setRightView('editor') }}
-          >
-            <PenLine /><span className="nf-tab-label">正文</span>
-          </button>
-
-          <button
-            type="button"
-            className={'nf-tab' + (rightView === 'editor' && !rightCollapsed && corpusOpen ? ' corpus-open' : '')}
-            onClick={() => {
-              if (rightView !== 'editor' || rightCollapsed) {
-                setRightCollapsed(false)
-                setRightView('editor')
-                setCorpusOpen(true)
-              } else {
-                setCorpusOpen(v => !v)
-              }
-            }}
-            title="在正文右侧展开或收起语料栏（也可向右拖动分隔线挤掉）"
-          >
-            <BookOpen /><span className="nf-tab-label">语料</span><span className="nf-cnt">{d.quotes.length}</span>
-          </button>
-
-          <span className="nf-tab-sep" />
-
-          {browserTabs.map(t => (
-            <div
-              key={t.id}
-              role="tab"
-              tabIndex={0}
-              className={'nf-tab' + (rightView === 'browser' && !rightCollapsed && activeBrowserId === t.id ? ' active' : '')}
-              onClick={() => { setRightCollapsed(false); setActiveBrowserId(t.id); setRightView('browser') }}
-              title={t.url}
-            >
-              <Globe />
-              <span className="nf-tab-label">{(t.title || '网页').slice(0, 18)}</span>
-              {browserTabs.length > 1 && (
-                <button
-                  type="button"
-                  className="nf-tab-close"
-                  aria-label="关闭标签页"
-                  onClick={e => closeBrowserTab(t.id, e)}
-                >
-                  <X />
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {mode === 'stage' && (
-        <button
-          type="button"
-          className="nf-tab-add"
-          title="新标签页 ⌘T"
-          aria-label="新标签页"
-          onClick={() => openNewBrowserTab('https://www.bing.com', '新标签页')}
-        >
-          <Plus size={15} />
-        </button>
-      )}
-
-      <span className="nf-spacer" />
-
-      {mode === 'stage' && (
-        <button
-          type="button"
-          className={'nf-full-btn' + (canvasFull ? ' on' : '')}
-          onClick={() => {
-            if (!canvasFull) { setRightCollapsed(false); setCanvasFull(true) }
-            else setCanvasFull(false)
-          }}
-          title={canvasFull ? '退出全屏视图 (Esc)' : '全屏专注右侧画布/浏览器'}
-        >
-          {canvasFull ? <Minimize2 /> : <Maximize2 />}
-          <span>{canvasFull ? '退出全屏视图' : '全屏视图'}</span>
-        </button>
-      )}
-    </>
-  )
+  const canvasHeadEl = typeof document !== 'undefined' ? document.getElementById('canvasHead') : null
+  const showCanvasHead = rightOpen && !!canvasHeadEl
+  const showFloatComposer = isChatMode && rightOpen && !effectiveChatOpen && isWorkActive
 
   return (
     <>
+      {mode !== 'settings' && createPortal(
+        <ErrorBoundary name="侧边栏">
+          <Sidebar
+            mode={mode}
+            onSetMode={setMode}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen(v => !v)}
+            onOpenSettings={openSettings}
+            onGoHome={goHome}
+            onNewSession={() => run(() => createNewSession())}
+            onOpenSession={openSession}
+            onNewChatInSpace={newChatInSpace}
+            pinnedKeys={pinnedKeys}
+            onTogglePin={togglePin}
+          />
+        </ErrorBoundary>,
+        $('#sidebarHost')
+      )}
+
+      {showCanvasHead && createPortal(
+        <ErrorBoundary name="画布标签栏">
+          <CanvasHeader
+            sidebarOpen={sidebarOpen}
+            onOpenSidebar={() => setSidebarOpen(true)}
+            onBackToWorks={() => setMode('works')}
+            chatOpen={effectiveChatOpen}
+            onToggleChatOpen={setChatOpen}
+            activeThreadTitle={activeThreadTitle}
+            activeTabs={tabs}
+            activeTabKey={activeKey}
+            onSelectTab={setActiveKey}
+            onCloseTab={closeTab}
+            onOpenArticleTabMenu={openArticleTabMenu}
+            onOpenNewTab={openNewTabLauncher}
+            isWorkActive={isWorkActive}
+            corpusVisible={corpusVisible}
+            onToggleCorpus={() => setCorpusOpen(v => !v)}
+            onCollapseRightPane={() => setRightPaneOpen(false)}
+            currentSpaceId={currentSpaceId}
+          />
+        </ErrorBoundary>,
+        canvasHeadEl
+      )}
+
       {createPortal(
-        <Sidebar
-          mode={mode}
-          onSetMode={setMode}
-          sidebarOpen={sidebarOpen}
-          onToggleSidebar={() => setSidebarOpen(v => !v)}
-          onOpenSettings={t => setSettingsTab(t)}
-          onSelectWork={() => { setRightCollapsed(false); setRightView('editor') }}
-        />,
-        $('sidebarHost')
+        <ErrorBoundary name="Noe 对话区">
+          <NoeCenter
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen(v => !v)}
+            rightOpen={rightOpen}
+            onToggleRightPane={handleToggleRightPane}
+            onOpenSessionMenu={openSessionHeaderMenu}
+            activeArticleTab={targetArticleTab}
+            openArticleTabs={articleTabs}
+            onSelectTargetArticle={key => {
+              const tab = articleTabs.find(t => t.key === key)
+              if (tab) {
+                setActiveKey(tab.key)
+                setLastWorkId(tab.workId)
+                if (noe.connected && tab.workId && !String(tab.workId).startsWith('local:')) {
+                  noe.openWork(tab.workId, tab.spaceId || currentSpaceId).catch(() => {})
+                }
+              }
+            }}
+            onActiveTitleChange={setActiveThreadTitle}
+            onActiveSessionChange={setActiveSessionObj}
+            isChatMode={isChatMode && effectiveChatOpen}
+          />
+        </ErrorBoundary>,
+        $('#centerHost')
       )}
 
-      {createPortal(topTabsUI, $('topTabs'))}
+      {showFloatComposer && (
+        <ErrorBoundary name="浮动协作条">
+          <SpaceFloatComposer
+            floatMode={floatMode}
+            onSetFloatMode={setFloatMode}
+            activeTitle={activeTab?.title || '未命名文章'}
+            onHandoffToChat={handleFloatSubmit}
+          />
+        </ErrorBoundary>
+      )}
 
       {createPortal(
-        <NoeCenter
-          onCollapseToPill={() => setChatCollapsed(true)}
-          onActiveTitleChange={setActiveThreadTitle}
-        />,
-        $('centerHost')
+        <ErrorBoundary name="内置浏览器">
+          <BrowserPane
+            tabs={browserTabs}
+            activeTabId={activeBrowserId}
+            onUpdateTab={updateBrowserTab}
+          />
+        </ErrorBoundary>,
+        $('#browserSlot')
       )}
 
-      {createPortal(
-        <BrowserPane
-          tabs={browserTabs}
-          activeTabId={activeBrowserId}
-          onUpdateTab={updateBrowserTab}
-        />,
-        $('browserSlot')
+      {rightOpen && activeTab?.type === 'newtab' && $('#newTabSlot') && createPortal(
+        <ErrorBoundary name="新标签面板">
+          <NewTabPanel
+            initialTool={activeTab.tool || ''}
+            openWorkIds={openWorkIds}
+            onCreateArticle={kind => run(() => createArticleTab(kind))}
+            onOpenArticle={row => {
+              const wid = row.hlink?.id || row.id
+              const title = row.title || '未命名文章'
+              const sid = row.hlink?.spaceId || currentSpaceId
+              openArticleTab(wid, title, sid)
+            }}
+            onOpenUrl={url => openNewBrowserTab(url, '')}
+          />
+        </ErrorBoundary>,
+        $('#newTabSlot')
       )}
 
-      {mode !== 'stage' && createPortal(
-        <GalleryView
-          mode={mode}
-          onLeaveGallery={() => setMode('stage')}
-          onOpenWork={x => {
-            setMode('stage')
-            setRightCollapsed(false)
-            setRightView('editor')
-            d.openWork(x)
-          }}
-        />,
-        $('gallerySlot')
+      {(() => {
+        const fv = getFullView(mode)
+        if (!fv) return null
+        const ViewComp = fv.component
+        if (mode === 'works' || mode === 'corpus') {
+          return createPortal(
+            <ErrorBoundary name="作品与语料总库">
+              <ViewComp
+                mode={mode}
+                sidebarOpen={sidebarOpen}
+                onToggleSidebar={() => setSidebarOpen(v => !v)}
+                openSpaceCount={articleTabs.length}
+                onResumeSpaceEditor={() => {
+                  if (tabs.length) setRightPaneOpen(true)
+                  setMode('chat')
+                }}
+                onCreateWork={kind => run(() => createArticleTab(kind))}
+                onLeaveGallery={() => setMode('chat')}
+                onOpenWork={x => {
+                  if (x.remote) {
+                    openArticleTab(x.hlink.id, x.title || '未命名文章', x.hlink.spaceId)
+                  } else {
+                    d.openWork(x)
+                    openArticleTab(x.hlink?.id || x.id, x.title || '未命名文章', x.hlink?.spaceId || currentSpaceId, { skipOpenWork: true })
+                  }
+                }}
+              />
+            </ErrorBoundary>,
+            $('#gallerySlot')
+          )
+        }
+        return createPortal(
+          <ErrorBoundary name={fv.pluginId || mode}>
+            <ViewComp
+              sidebarOpen={sidebarOpen}
+              onToggleSidebar={() => setSidebarOpen(v => !v)}
+            />
+          </ErrorBoundary>,
+          $('#gallerySlot')
+        )
+      })()}
+
+      {mode === 'settings' && createPortal(
+        <ErrorBoundary name="设置">
+          <SettingsView initialTab={settingsTab} onClose={closeSettings} />
+        </ErrorBoundary>,
+        $('#modalRoot')
       )}
 
-      {settingsTab && createPortal(
-        <SettingsModal initialTab={settingsTab} onClose={() => setSettingsTab(null)} />,
-        $('modalRoot')
-      )}
+      {(() => {
+        const activeAccount = getActiveAccount(d.prefs)
+        const needAccount = !activeAccount
+        const needWorkspace = !needAccount && noe.connected && noe.spaces.length === 0
+        if (!needAccount && !needWorkspace) return null
+        return createPortal(
+          <ErrorBoundary name="新手引导与登录">
+            <OnboardingGate
+              step={needAccount ? 'account' : 'workspace'}
+              account={activeAccount}
+              onWorkspaceMounted={() => {
+                setMode('chat')
+                setChatOpen(true)
+                setRightPaneOpen(false)
+              }}
+            />
+          </ErrorBoundary>,
+          $('#modalRoot')
+        )
+      })()}
     </>
   )
 }

@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>NoefLare 燃料捕捉</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: #212121;
+      font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+      color: #fff;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; }
+
+    /* Passive Hint Pill */
+    #hint {
+      position: fixed; left: 50%; transform: translateX(-50%);
+      bottom: 66px; height: 27px; line-height: 27px; padding: 0 12px;
+      border-radius: 999px; background: rgba(33,33,31,0.94);
+      color: #fff; font-size: 12px; font-weight: 500;
+      white-space: nowrap; max-width: calc(100vw - 24px); overflow: hidden; text-overflow: ellipsis;
+      pointer-events: none; z-index: 20; display: none;
+      border: 1px solid rgba(255,255,255,0.08);
+    }
+    #hint.show { display: block; }
+    #hint.top { bottom: auto; top: 58px; }
+
+    /* Floating Toolbar */
+    #toolbar {
+      position: fixed; left: 50%; transform: translateX(-50%);
+      bottom: 18px; height: 40px; padding: 0 6px;
+      display: flex; align-items: center; gap: 4px;
+      border-radius: 12px; background: rgba(33,33,31,0.97);
+      border: 1px solid rgba(255,255,255,0.16);
+      box-shadow: 0 10px 30px rgba(0,0,0,0.35);
+      z-index: 30;
+    }
+    #toolbar.top { bottom: auto; top: 12px; }
+    #toolbar button {
+      border: 0; background: transparent; color: #fff;
+      height: 28px; padding: 0 8px; border-radius: 7px;
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      font: 500 13px/1 inherit; cursor: pointer; white-space: nowrap;
+    }
+    #toolbar button:hover:not(:disabled) { background: rgba(255,255,255,0.1); }
+    #toolbar button:disabled { opacity: 0.35; cursor: default; }
+    #toolbar button.active { background: #a23f2b; }
+    #toolbar .kbd { font-size: 10px; opacity: 0.65; }
+    #toolbar .sep { width: 1px; height: 16px; background: rgba(255,255,255,0.18); margin: 0 2px; }
+    #toolbar .ico { width: 28px; padding: 0; font-size: 14px; }
+
+    /* Source Picker Grid (pick mode) */
+    #pickerGrid {
+      position: fixed; inset: 0; z-index: 40;
+      background: rgba(20,20,19,0.96);
+      display: none; flex-direction: column; padding: 36px 48px 80px;
+      overflow: auto;
+    }
+    #pickerGrid.show { display: flex; }
+    #pickerGrid h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
+    #pickerGrid p { margin: 0 0 24px; color: rgba(255,255,255,0.62); font-size: 13px; }
+    .src-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 18px; }
+    .src-card {
+      background: #2b2a27; border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 12px; overflow: hidden; cursor: pointer; padding: 0;
+      color: #fff; text-align: left; transition: transform .12s, border-color .12s;
+    }
+    .src-card:hover { transform: translateY(-2px); border-color: #a23f2b; }
+    .src-card img { width: 100%; height: 145px; object-fit: cover; display: block; background: #141413; }
+    .src-card div { padding: 9px 11px; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .src-badge { color: #e2836e; font-size: 11px; margin-right: 6px; }
+
+    /* WordPicker Popover (PaperInk Big-Bang Word Selection) */
+    #wordPicker {
+      position: fixed; z-index: 50; display: none; flex-direction: column; gap: 12px;
+      width: 520px; max-width: calc(100vw - 28px); max-height: calc(100vh - 72px);
+      padding: 18px 20px; border-radius: 16px;
+      background: #faf9f6; color: #21211f; border: 1px solid #e4e2dc;
+      box-shadow: 0 20px 54px rgba(0,0,0,0.42);
+    }
+    #wordPicker.show { display: flex; }
+    .wp-head { display: flex; align-items: center; gap: 10px; }
+    .wp-brand { font-size: 15px; font-weight: 600; display: inline-flex; align-items: baseline; gap: 3px; }
+    .wp-dot { width: 5px; height: 5px; border-radius: 50%; background: #a23f2b; display: inline-block; }
+    .wp-tag { font-size: 12px; font-weight: 500; color: #a23f2b; background: rgba(162,63,43,0.11); padding: 2px 7px; border-radius: 5px; }
+    .wp-spacer { flex: 1; }
+    .wp-seg { display: inline-flex; background: #edeae4; padding: 2px; border-radius: 7px; }
+    .wp-seg button { border: 0; background: transparent; color: #706f67; padding: 3px 10px; border-radius: 5px; font-size: 12px; cursor: pointer; }
+    .wp-seg button.on { background: #fff; color: #21211f; font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
+    .wp-close { border: 0; background: transparent; color: #706f67; font-size: 12.5px; cursor: pointer; }
+    .wp-line { height: 1px; background: #e4e2dc; flex: none; }
+    .wp-grid { display: flex; flex-wrap: wrap; gap: 7px; overflow: auto; max-height: 185px; padding: 2px 0; }
+    .wp-unit {
+      padding: 5px 10px; border-radius: 999px; font-size: 14px; font-weight: 500;
+      background: #fff; border: 1px solid #e4e2dc; color: #21211f; cursor: pointer;
+    }
+    .wp-unit:hover { border-color: #706f67; }
+    .wp-unit.on { background: rgba(162,63,43,0.11); border-color: rgba(162,63,43,0.35); color: #a23f2b; }
+    .wp-preview {
+      padding: 9px 12px; border-radius: 10px; background: #f4f0ea;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .wp-preview-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #706f67; }
+    .wp-preview-head button { border: 0; background: transparent; color: #706f67; cursor: pointer; }
+    .wp-preview-text { font-size: 15px; font-weight: 500; color: #21211f; max-height: 66px; overflow: auto; user-select: text; -webkit-user-select: text; }
+    .wp-preview-text.empty { color: #9a988f; font-weight: 400; }
+    .wp-note {
+      display: flex; align-items: center; gap: 7px; height: 35px; padding: 0 12px;
+      border-radius: 8px; background: rgba(117,83,54,0.075); border: 1px solid transparent;
+    }
+    .wp-note:focus-within { border-color: rgba(117,83,54,0.35); }
+    .wp-note input {
+      flex: 1; border: 0; background: transparent; outline: none;
+      color: #755336; font-size: 13px; user-select: text; -webkit-user-select: text;
+    }
+    .wp-foot { display: flex; align-items: center; gap: 12px; }
+    .wp-src { font-size: 12px; color: #706f67; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .wp-err { font-size: 12px; color: #a23f2b; flex: 1; }
+    .wp-copy { border: 0; background: transparent; color: #21211f; font-size: 13px; cursor: pointer; }
+    .wp-save {
+      border: 0; background: #21211f; color: #fff; padding: 0 14px; height: 32px;
+      border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer;
+    }
+    .wp-save:disabled { opacity: 0.4; cursor: default; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+  <div id="hint"></div>
+  <div id="toolbar"></div>
+  <div id="pickerGrid">
+    <h2>选择要识别的窗口或屏幕</h2>
+    <p>点击任意画面开始 OCR 连续摘录，按 Esc 取消</p>
+    <div class="src-grid" id="srcGrid"></div>
+  </div>
+  <div id="wordPicker" role="dialog" aria-label="大爆炸取词"></div>
+  <script type="module" src="./capture-overlay.js"></script>
+</body>
+</html>

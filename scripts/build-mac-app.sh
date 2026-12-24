@@ -17,7 +17,8 @@ OUT_DIR="$ROOT/dist"
 APP_BUNDLE="$OUT_DIR/NoefLare.app"
 APP_PAYLOAD="$APP_BUNDLE/Contents/Resources/app"
 
-echo "==> [1/6] Building web bundle..."
+echo "==> [1/6] Building Hearth kernel and web bundle..."
+"$NODE_BIN" "$ROOT/hearth/Tools/bundle.mjs"
 "$NODE_BIN" "$ROOT/scripts/build-web.mjs"
 
 echo "==> [2/6] Checking native macOS Fuel Capture helper..."
@@ -63,16 +64,16 @@ with open(path, 'rb') as f:
 plist['CFBundleDevelopmentRegion'] = 'zh_CN'
 plist['CFBundleDisplayName'] = 'NoefLare'
 plist['CFBundleName'] = 'NoefLare'
-plist['CFBundleIdentifier'] = 'com.xusulabs.shiju.localdesk'
+plist['CFBundleIdentifier'] = 'com.xusulabs.noeflare'
 plist['CFBundleIconFile'] = 'NoefLare.icns'
 plist['CFBundleExecutable'] = 'NoefLare'
-plist['CFBundleShortVersionString'] = '0.7.0'
-plist['CFBundleVersion'] = '20'
+plist['CFBundleShortVersionString'] = '0.9.7'
+plist['CFBundleVersion'] = '30'
 plist['CFBundlePackageType'] = 'APPL'
 plist['LSMinimumSystemVersion'] = '14.0'
 plist['LSMultipleInstancesProhibited'] = True
 plist['NSHighResolutionCapable'] = True
-plist['NSScreenCaptureUsageDescription'] = '仅在你触发燃料捕捉时截取一帧画面，在本机识字。'
+plist['NSScreenCaptureUsageDescription'] = '仅在你触发语料捕捉时截取一帧画面，在本机识字。'
 plist['CFBundleDocumentTypes'] = [{
     'CFBundleTypeRole': 'Viewer',
     'LSHandlerRank': 'Alternate',
@@ -95,6 +96,7 @@ if [ "$INSTALL" -eq 1 ]; then
   pkill -f "$ROOT/hearth/dist/hearth.mjs" 2>/dev/null || true
   pkill -f "/Applications/NoefLare.app/Contents/MacOS/ShijuLocal" 2>/dev/null || true
   pkill -f "/Applications/NoefLare.app/Contents/MacOS/NoefLare" 2>/dev/null || true
+  pkill -f "/Applications/NoefLare.app/Contents/Resources/app/hearth/dist/hearth.mjs" 2>/dev/null || true
   pkill -f "/Applications/NoefLare.app/Contents/Resources/Hearth" 2>/dev/null || true
   sleep 0.6
 

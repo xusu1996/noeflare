@@ -1,8 +1,4 @@
-// WebView side of the Hearth bridge. Import from the NoefLare page:
-//   import {connectHearth} from '../Hearth/dist/hearth-web.js'
-//   const noe = await connectHearth()
-//   noe.on('run/delta', p => ...)
-//   await noe.request('agent.run', {...})
+// WebView side of the Hearth bridge.
 import {HearthClient} from '../src/protocol/client.ts'
 
 declare global {
@@ -17,13 +13,13 @@ export interface HearthConnection extends HearthClient {
 }
 
 /**
- * Connect over the existing `shiju` WKScriptMessageHandler. Messages go out as
+ * Connect over the `noeflare` message handler. Messages go out as
  * `{op: 'hearth', message}`; the native bridge pushes kernel messages back with
  * `window.hearth.receive(json)`. Re-initializes automatically after a kernel restart.
  */
 export function connectHearth(opts: {client?: {name: string, version: string}, handler?: any} = {}): HearthConnection {
-  const bridge = opts.handler || window.webkit?.messageHandlers?.shiju
-  if (!bridge) throw new Error('Noe 只能在 NoefLare Mac 应用中使用')
+  const bridge = opts.handler || window.webkit?.messageHandlers?.noeflare
+  if (!bridge) throw new Error('Noe 只能在 NoefLare 桌面应用中使用')
   let deliver: (m: any) => void = () => {}
   window.hearth = {receive: (m: any) => deliver(typeof m === 'string' ? JSON.parse(m) : m)}
   const client = new HearthClient({

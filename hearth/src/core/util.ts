@@ -20,7 +20,12 @@ export async function readJSON<T>(path: string, fallback: T): Promise<T> {
   }
 }
 
-/** Write via temp file + fsync + rename so readers never observe a torn file. */
+const WIN_RETRYABLE_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const WIN_RENAME_BACKOFF_MS = [25, 50, 80, 120, 180]
+const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i
+const sleep = (ms: number) => new Promise(res => setTimeout(res, ms))
+
+/** Write via temp file + fsync + rename (with transient Windows lock retries) so readers never observe a torn file. */
 export async function atomicWrite(path: string, data: string | Buffer, opts: {exclusive?: boolean} = {}) {
   await mkdir(dirname(path), {recursive: true})
   if (opts.exclusive) {
@@ -31,7 +36,22 @@ export async function atomicWrite(path: string, data: string | Buffer, opts: {ex
   const tmp = join(dirname(path), '.' + Math.random().toString(36).slice(2) + '.hearth-tmp')
   const fh = await open(tmp, 'w')
   try { await fh.writeFile(data); await fh.sync() } finally { await fh.close() }
-  try { await rename(tmp, path) } catch (e) { await rm(tmp, {force: true}); throw e }
+  let lastErr: any
+  for (let attempt = 0; attempt <= WIN_RENAME_BACKOFF_MS.length; attempt++) {
+    try {
+      await rename(tmp, path)
+      return
+    } catch (e: any) {
+      lastErr = e
+      if (attempt < WIN_RENAME_BACKOFF_MS.length && WIN_RETRYABLE_CODES.has(e?.code)) {
+        await sleep(WIN_RENAME_BACKOFF_MS[attempt])
+        continue
+      }
+      break
+    }
+  }
+  await rm(tmp, {force: true}).catch(() => {})
+  throw lastErr
 }
 
 export const writeJSON = (path: string, value: unknown) => atomicWrite(path, JSON.stringify(value, null, 2) + '\n')
@@ -75,7 +95,28 @@ export async function safeResolve(root: string, rel: string, opts: {allowPrivate
 }
 
 export const validName = (name: string) =>
-  typeof name === 'string' && name.length > 0 && name.length <= 120 && !/[\/\\:\0]/.test(name) && !name.startsWith('.')
+  typeof name === 'string' &&
+  name.length > 0 &&
+  name.length <= 120 &&
+  !/[<>:"/\\|?*\0]/.test(name) &&
+  !/[. ]$/.test(name) &&
+  !name.startsWith('.') &&
+  !WIN_RESERVED_RE.test(name)
+
+/** Sanitize a file stem for macOS, Windows and Linux (forbidden chars, trailing dots/spaces, reserved names). */
+export function sanitizeFileStem(raw: string, fallback = '未命名', maxLen = 80): string {
+  let s = String(raw || '')
+    .replace(/[<>:"/\\|?*\0-\x1f]/g, ' ')
+    .replace(/^\.+/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/, '')
+    .slice(0, maxLen)
+    .replace(/[. ]+$/, '')
+  if (!s) return fallback
+  if (WIN_RESERVED_RE.test(s)) s = '_' + s
+  return s
+}
 
 export function truncate(text: string, max: number) {
   return text.length <= max ? text : text.slice(0, max) + `\n…（已截断，共 ${text.length} 字）`

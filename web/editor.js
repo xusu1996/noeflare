@@ -1,48 +1,262 @@
-import {Editor,Mark,mergeAttributes} from '@tiptap/core'
+import {Editor,Mark,Node,mergeAttributes} from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import {TaskItem, TaskList} from '@tiptap/extension-list'
 import Highlight from '@tiptap/extension-highlight'
 import Placeholder from '@tiptap/extension-placeholder'
-import {TextSelection,Selection} from '@tiptap/pm/state'
+import {Selection,Plugin,PluginKey} from '@tiptap/pm/state'
+import {Decoration,DecorationSet} from '@tiptap/pm/view'
 import {closeHistory} from '@tiptap/pm/history'
+import { fmtShortcut } from './platform.js'
 import {toMarkdown,fromMarkdown,plainText} from './markdown.js'
-import {$,all,el,button,action,toast,report,openMenu,closeMenu,place,dialog} from './ui.js'
+import {$,all,el,button,action,toast,report,openMenu,closeMenu,dialog} from './ui.js'
+
+const fmtTimecode = sec => {
+ const s = Math.max(0, Math.floor(sec || 0))
+ return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0')
+}
+
+const scriptTimecodeKey = new PluginKey('nf-script-timecodes')
+
+const makeScriptTimecodePlugin = (getWork, getRate) => new Plugin({
+ key: scriptTimecodeKey,
+ props: {
+  decorations(state) {
+   const w = getWork()
+   if (w?.kind !== 'script') return DecorationSet.empty
+   const rate = Math.max(120, Number(getRate?.()) || 240)
+   const decos = []
+   let chars = 0
+   state.doc.forEach((node, pos) => {
+    const txt = node.textContent.replace(/\s/g, '')
+    if (!txt.length) return
+    const sec = (chars * 60) / rate
+    const label = fmtTimecode(sec)
+    // Use Decoration.node (attribute only) instead of Decoration.widget so ProseMirror
+    // NEVER inserts foreign DOM nodes at cursor/IME boundaries (fixes Chinese Pinyin typing).
+    decos.push(Decoration.node(pos, pos + node.nodeSize, { 'data-tc': label }))
+    chars += Array.from(txt).length
+   })
+   return decos.length ? DecorationSet.create(state.doc, decos) : DecorationSet.empty
+  }
+ }
+})
 
 const Citation=Mark.create({
- name:'shijuMark',excludes:'shijuMark',inclusive:false,
+ name:'corpusMark',excludes:'corpusMark',inclusive:false,
  addAttributes:()=>({qid:{default:null,parseHTML:node=>node.getAttribute('data-qid'),renderHTML:a=>({'data-qid':a.qid})}}),
  addMarkView:()=>({mark})=>{
-  const dom=el('span',null,'shiju-mark');dom.dataset.qid=mark.attrs.qid
+  const dom=el('span',null,'nf-corpus-mark');dom.dataset.qid=mark.attrs.qid
   return {dom,contentDOM:dom,ignoreMutation:m=>m.type==='attributes'&&m.target===dom&&m.attributeName==='class'}
  },
- parseHTML:()=>[{tag:'span.shiju-mark[data-qid]'}],
- renderHTML:({HTMLAttributes})=>['span',mergeAttributes({class:'shiju-mark'},HTMLAttributes),0]
+ parseHTML:()=>[{tag:'span.nf-corpus-mark[data-qid]'},{tag:'span.shiju-mark[data-qid]'}],
+ renderHTML:({HTMLAttributes})=>['span',mergeAttributes({class:'nf-corpus-mark'},HTMLAttributes),0]
+})
+
+const ImageBlock=Node.create({
+ name:'image',group:'block',atom:true,draggable:true,selectable:true,
+ addAttributes:()=>({
+  src:{default:''},
+  alt:{default:''}
+ }),
+ parseHTML:()=>[{
+  tag:'img[src]',
+  getAttrs:el=>({src:el.getAttribute('src')||'',alt:el.getAttribute('alt')||''})
+ }],
+ renderHTML:({HTMLAttributes})=>['figure',{class:'nf-ed-img'},['img',mergeAttributes({loading:'lazy'},HTMLAttributes)]],
+ addNodeView(){
+  return ({node,getPos,editor})=>{
+   const fig=document.createElement('figure')
+   fig.className='nf-ed-img'
+   fig.contentEditable='false'
+   const img=document.createElement('img')
+   img.src=node.attrs.src||''
+   img.alt=node.attrs.alt||''
+   img.loading='lazy'
+   const bar=document.createElement('div')
+   bar.className='nf-ed-img-bar'
+   const cap=document.createElement('input')
+   cap.type='text'
+   cap.placeholder='添加图片说明…'
+   cap.value=node.attrs.alt||''
+   cap.className='nf-ed-img-cap'
+   cap.addEventListener('change',()=>{
+    const pos=typeof getPos==='function'?getPos():null
+    if(pos==null)return
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(pos,undefined,{...node.attrs,alt:cap.value}))
+   })
+   cap.addEventListener('keydown',e=>e.stopPropagation())
+   const del=document.createElement('button')
+   del.type='button'
+   del.className='nf-ed-img-del'
+   del.textContent='删除'
+   del.addEventListener('click',e=>{
+    e.preventDefault();e.stopPropagation()
+    const pos=typeof getPos==='function'?getPos():null
+    if(pos==null)return
+    editor.view.dispatch(editor.state.tr.delete(pos,pos+node.nodeSize))
+    editor.view.focus()
+   })
+   bar.append(cap,del)
+   fig.append(img,bar)
+   return {
+    dom:fig,
+    stopEvent:e=>e.target===cap||e.target===del,
+    ignoreMutation:()=>true,
+    update:next=>{
+     if(next.type.name!=='image')return false
+     img.src=next.attrs.src||''
+     img.alt=next.attrs.alt||''
+     if(document.activeElement!==cap)cap.value=next.attrs.alt||''
+     node=next
+     return true
+    }
+   }
+  }
+ }
+})
+
+const Callout=Node.create({
+ name:'callout',group:'block',content:'block+',defining:true,
+ parseHTML:()=>[{tag:'div.nf-ed-callout'}],
+ renderHTML:()=>['div',{class:'nf-ed-callout'},0]
+})
+
+const SimpleTable=Node.create({
+ name:'table',group:'block',content:'tableRow+',isolating:true,
+ parseHTML:()=>[{tag:'table'}],
+ renderHTML:()=>['div',{class:'nf-ed-table-wrap'},['table',{class:'nf-ed-table'},['tbody',0]]],
+ addNodeView(){
+  return ({getPos,editor})=>{
+   const wrap=document.createElement('div')
+   wrap.className='nf-ed-table-wrap'
+   const table=document.createElement('table')
+   table.className='nf-ed-table'
+   const tbody=document.createElement('tbody')
+   table.append(tbody)
+   const tools=document.createElement('div')
+   tools.className='nf-ed-table-tools'
+   tools.contentEditable='false'
+   const mk=(label,fn,cls='')=>{
+    const b=document.createElement('button')
+    b.type='button';b.textContent=label;if(cls)b.className=cls
+    b.addEventListener('mousedown',e=>e.preventDefault())
+    b.addEventListener('click',e=>{
+     e.preventDefault();e.stopPropagation()
+     const pos=typeof getPos==='function'?getPos():null
+     if(pos==null)return
+     const tbl=editor.state.doc.nodeAt(pos)
+     if(!tbl||tbl.type.name!=='table')return
+     fn(pos,tbl)
+    })
+    return b
+   }
+   tools.append(
+    mk('+ 行',(pos,tbl)=>{
+     const schema=editor.state.schema
+     const cols=tbl.firstChild?.childCount||2
+     const row=schema.nodes.tableRow.create(null,Array.from({length:cols},()=>schema.nodes.tableCell.create(null,schema.nodes.paragraph.create())))
+     editor.view.dispatch(editor.state.tr.insert(pos+tbl.nodeSize-1,row))
+    }),
+    mk('+ 列',(pos,tbl)=>{
+     const schema=editor.state.schema
+     const tr=editor.state.tr
+     let offset=pos+1
+     for(let i=0;i<tbl.childCount;i++){
+      const row=tbl.child(i)
+      const cellType=i===0?schema.nodes.tableHeader:schema.nodes.tableCell
+      const cell=cellType.create(null,schema.nodes.paragraph.create())
+      tr.insert(tr.mapping.map(offset+row.nodeSize-1),cell)
+      offset+=row.nodeSize
+     }
+     editor.view.dispatch(tr)
+    }),
+    mk('删表',(pos,tbl)=>{
+     editor.view.dispatch(editor.state.tr.delete(pos,pos+tbl.nodeSize))
+     editor.view.focus()
+    },'danger')
+   )
+   wrap.append(table,tools)
+   return {dom:wrap,contentDOM:tbody,stopEvent:e=>tools.contains(e.target)}
+  }
+ }
+})
+
+const SimpleTableRow=Node.create({
+ name:'tableRow',content:'(tableCell | tableHeader)+',
+ parseHTML:()=>[{tag:'tr'}],
+ renderHTML:()=>['tr',0]
+})
+
+const SimpleTableHeader=Node.create({
+ name:'tableHeader',content:'block+',isolating:true,
+ parseHTML:()=>[{tag:'th'}],
+ renderHTML:()=>['th',0]
+})
+
+const SimpleTableCell=Node.create({
+ name:'tableCell',content:'block+',isolating:true,
+ parseHTML:()=>[{tag:'td'}],
+ renderHTML:()=>['td',0]
 })
 
 export function used(doc) {
  const ids=new Set()
  function walk(node){
-  if(node.text?.trim())for(const mark of node.marks||[])if(mark.type==='shijuMark' && mark.attrs?.qid)ids.add(mark.attrs.qid)
+  if(node.text?.trim())for(const mark of node.marks||[])if((mark.type==='corpusMark'||mark.type==='shijuMark') && mark.attrs?.qid)ids.add(mark.attrs.qid)
   node.content?.forEach(walk)
  }
  walk(doc)
  return ids
 }
 export const blank=()=>({type:'doc',content:[{type:'paragraph'}]})
+
+function readBlobAsDataUrl(file){
+ return new Promise((resolve,reject)=>{
+  const fr=new FileReader()
+  fr.onload=()=>resolve(String(fr.result||''))
+  fr.onerror=reject
+  fr.readAsDataURL(file)
+ })
+}
+
 export function createStudio(api){
  const canvas=$('#canvas'),body=$('#body'),title=$('#title'),raw=$('#raw'),bubble=$('#bubble'),menu=$('#menu')
  const grip=$('#grip'),caret=$('#caret'),tail=$('#tail')
  let editor,editingMD=false,mdBase,dragging=null,block=null,flash,suggestion=null,sourceTimer
- let peek=false,showTime=false,count=0,fromBlock=null,hitIndex=0,matches=[]
+ let peek=false,showTime=false,count=0,fromBlock=null,hitIndex=0,matches=[],inlinePluginKey=null,typingTimer=null
  const work=()=>api.current()
  const setHeight=t=>{t.style.height='auto';t.style.height=(t.scrollHeight+2)+'px'}
+ const markTyping=()=>{
+  $('#studio')?.classList.add('is-typing')
+  clearTimeout(typingTimer)
+  typingTimer=setTimeout(()=>$('#studio')?.classList.remove('is-typing'),1400)
+ }
  const updateStats=()=>{
-  $('#stats').textContent=showTime? Math.floor(count/(api.rate?.()||240))+'分'+String(Math.floor(count*60/(api.rate?.()||240))%60).padStart(2,'0')+'秒' : count+' 字'
-  $('#stats').title=showTime?'按 '+(api.rate?.()||240)+' 字/分钟估算，点击查看字数':'点击估算口播时长'
-  $('#switch span').textContent=work().title||'未命名'+(work().kind==='script'?'脚本':'文章')
-  $('#switch').title='切换稿件 · '+api.stageName(work())
-  $('#undo').disabled=editingMD||!editor.can().undo()
-  $('#redo').disabled=editingMD||!editor.can().redo()
+  const w=work()
+  const isScript=w.kind==='script'
+  const rate=Math.max(120,Number(api.rate?.())||240)
+  const totalSec=(count*60)/rate
+  $('#studio')?.classList.toggle('is-script',isScript)
+  $('#stats').textContent=count+' 字'
+  $('#stats').title='按 '+rate+' 字/分钟约 '+fmtTimecode(totalSec)+'（右侧可切至口播计时模式）'
+  const kindBtn=$('#kindToggle')
+  if(kindBtn){
+   kindBtn.textContent=isScript?'口播':'文章'
+   kindBtn.classList.toggle('on',isScript)
+   kindBtn.title=isScript?'当前为口播计时模式，点击切回文章模式':'当前为文章模式，点击开启口播计时与分段时间码'
+  }
+  const timeBtn=$('#speakTime')
+  if(timeBtn){
+   timeBtn.hidden=!isScript
+   if(isScript){
+    timeBtn.textContent=fmtTimecode(totalSec)
+    timeBtn.title='预计口播总时长（按 '+rate+' 字/分钟估算），点击调整语速'
+   }
+  }
+  $('#switch span').textContent=w.title||'未命名文稿'
+  $('#switch').title='切换文稿 · '+api.stageName(w)
+  $('#undo').disabled=editingMD||!editor?.can().undo()
+  $('#redo').disabled=editingMD||!editor?.can().redo()
  }
  function sync(changed=false){
   const draft=work()
@@ -65,7 +279,7 @@ export function createStudio(api){
  }
  function source(on){
   if(on===editingMD)return
-  closeMenu();suggestion=null;bubble.hidden=true;grip.hidden=true;hideSearch()
+  closeMenu();suggestion=null;bubble.hidden=true;grip.hidden=true;hideSearch();closeInlineAI()
   if(on){
    mdBase=work().doc
    raw.value=toMarkdown(mdBase)
@@ -81,20 +295,176 @@ export function createStudio(api){
   if(on){setHeight(raw);raw.focus()}else editor.commands.focus()
   updateStats()
  }
+
+ async function saveAndInsertImageFile(file){
+  try{
+   const dataUrl=await readBlobAsDataUrl(file)
+   const spaceRoot=api.spaceRoot?.()||''
+   const saved=await api.call('saveArticleAsset',{dataUrl,name:file.name||'image.png',spaceRoot})
+   if(saved?.fileUrl){
+    source(false)
+    editor.chain().focus().insertContent({type:'image',attrs:{src:saved.fileUrl,alt:saved.name||''}}).run()
+    toast('已插入图片')
+   }
+  }catch(e){report(e)}
+ }
+
+ async function insertImageMenu(anchor){
+  openMenu(anchor,[
+   ['选择本地图片…',async()=>{
+    try{
+     const spaceRoot=api.spaceRoot?.()||''
+     const saved=await api.call('pickArticleImage',{spaceRoot})
+     if(!saved?.fileUrl)return
+     source(false)
+     editor.chain().focus().insertContent({type:'image',attrs:{src:saved.fileUrl,alt:saved.name||''}}).run()
+    }catch(e){report(e)}
+   }],
+   ['从图片链接插入…',async()=>{
+    const url=await dialog('插入图片链接','粘贴 https:// 开头的图片地址。','插入','')
+    if(!url?.trim())return
+    try{
+     const parsed=new URL(url.trim())
+     if(!/^https?:$/.test(parsed.protocol))throw Error()
+     source(false)
+     editor.chain().focus().insertContent({type:'image',attrs:{src:parsed.href,alt:''}}).run()
+    }catch{toast('请填写有效的网页图片链接')}
+   }]
+  ],false)
+ }
+
+ function insertTable(rows=3,cols=3){
+  source(false)
+  const s=editor.state.schema
+  const tableRows=[]
+  for(let r=0;r<rows;r++){
+   const cells=[]
+   for(let c=0;c<cols;c++){
+    const type=r===0?s.nodes.tableHeader:s.nodes.tableCell
+    cells.push(type.create(null,s.nodes.paragraph.create(null,r===0?s.text(`标题 ${c+1}`):null)))
+   }
+   tableRows.push(s.nodes.tableRow.create(null,cells))
+  }
+  const tbl=s.nodes.table.create(null,tableRows)
+  const tr=editor.state.tr.replaceSelectionWith(tbl)
+  editor.view.dispatch(tr.scrollIntoView())
+  editor.view.focus()
+ }
+
+ function insertCallout(){
+  source(false)
+  const s=editor.state.schema
+  const box=s.nodes.callout.create(null,s.nodes.paragraph.create())
+  const tr=editor.state.tr.replaceSelectionWith(box)
+  editor.view.dispatch(tr.scrollIntoView())
+  editor.view.focus()
+ }
+
+ function closeInlineAI(){
+  if(inlinePluginKey&&editor&&!editor.isDestroyed){
+   try{editor.unregisterPlugin(inlinePluginKey)}catch{}
+  }
+  inlinePluginKey=null
+ }
+
+ function openInlineAI(){
+  source(false)
+  closeInlineAI()
+  if(!editor||editor.isDestroyed)return
+  const doc=editor.state.doc
+  const insertPos=editor.state.selection.$to.depth?editor.state.selection.$to.after(1):editor.state.selection.to
+  const safePos=Math.min(insertPos,doc.content.size)
+  const key=new PluginKey('nf-inline-ai')
+  inlinePluginKey=key
+  const host=document.createElement('div')
+  host.className='nf-inline-ai'
+  host.contentEditable='false'
+  const input=document.createElement('input')
+  input.type='text'
+  input.placeholder='描述要在此处生成、续写或整理的内容…'
+  const send=document.createElement('button')
+  send.type='button'
+  send.className='nf-inline-ai-send'
+  send.textContent='↑'
+  send.title='生成并插入'
+  const close=document.createElement('button')
+  close.type='button'
+  close.className='nf-inline-ai-x'
+  close.textContent='×'
+  close.title='关闭 (Esc)'
+  let running=false
+  const runGen=async()=>{
+   const prompt=input.value.trim()
+   if(!prompt||running)return
+   running=true;send.textContent='…';send.disabled=true;input.disabled=true
+   try{
+    if(!api.inlineAI)throw Error('AI 内核尚未就绪，请稍后再试')
+    const before=doc.textBetween(Math.max(0,safePos-1200),safePos,'\n')
+    const after=doc.textBetween(safePos,Math.min(doc.content.size,safePos+600),'\n')
+    const res=await api.inlineAI({title:work().title||'',before,after,instruction:prompt})
+    if(!res?.text)throw Error('没有生成内容')
+    const parsed=fromMarkdown(res.text)
+    const frag=editor.schema.nodeFromJSON(parsed).content
+    closeInlineAI()
+    const posNow=Math.min(safePos,editor.state.doc.content.size)
+    editor.view.dispatch(closeHistory(editor.state.tr).insert(posNow,frag).scrollIntoView())
+    editor.view.focus()
+    toast('已原地插入生成内容')
+   }catch(e){
+    report(e)
+    running=false;send.textContent='↑';send.disabled=false;input.disabled=false;input.focus()
+   }
+  }
+  input.addEventListener('keydown',e=>{
+   e.stopPropagation()
+   if(e.key==='Escape'){closeInlineAI();editor.view.focus()}
+   if(e.key==='Enter'&&!e.isComposing){e.preventDefault();runGen()}
+  })
+  send.addEventListener('click',runGen)
+  close.addEventListener('click',()=>{closeInlineAI();editor.view.focus()})
+  host.append(input,send,close)
+  const plugin=new Plugin({
+   key,
+   props:{
+    decorations(state){
+     const p=Math.min(safePos,state.doc.content.size)
+     return DecorationSet.create(state.doc,[Decoration.widget(p,()=>host,{key:'nf-inline-ai-w',side:1,stopEvent:()=>true,ignoreSelection:true})])
+    }
+   }
+  })
+  editor.registerPlugin(plugin)
+  requestAnimationFrame(()=>{input.focus();host.scrollIntoView({block:'nearest',behavior:'smooth'})})
+ }
+
  function load(){
   if(editor)editor.destroy()
-  editingMD=false;body.hidden=false;raw.hidden=true
+  editingMD=false;body.hidden=false;raw.hidden=true;inlinePluginKey=null
   $('#md').classList.remove('on');hideSearch();closeMenu()
   bubble.hidden=true;grip.hidden=true;block=null;suggestion=null
-  const d=work();title.value=d.title;showTime=d.kind==='script'
+  const d=work();title.value=d.title;showTime=false
   editor=new Editor({
    element:body,content:d.doc,enableContentCheck:true,injectCSS:false,
-   extensions:[StarterKit.configure({heading:{levels:[1,2,3]},dropcursor:false,
-    link:{openOnClick:false,autolink:false,linkOnPaste:false,protocols:['https','http']}}),
-    Citation,TaskList,TaskItem.configure({nested:true}),Highlight,Placeholder.configure({placeholder:'开始写作，输入 / 选择格式，@ 引用句子…',showOnlyCurrent:false})],
+   extensions:[
+    StarterKit.configure({heading:{levels:[1,2,3]},dropcursor:false,
+     link:{openOnClick:false,autolink:false,linkOnPaste:false,protocols:['https','http']}}),
+    Citation,ImageBlock,Callout,SimpleTable,SimpleTableRow,SimpleTableHeader,SimpleTableCell,
+    TaskList,TaskItem.configure({nested:true}),Highlight,
+    Placeholder.configure({placeholder:'开始写作，输入 / 插入格式、图片、表格或 AI 块，@ 引用语料…',showOnlyCurrent:false})
+   ],
    editorProps:{
-    scrollMargin:{top:36,bottom:112,left:8,right:8},scrollThreshold:{top:5,bottom:88,left:0,right:0},
-    attributes:{spellcheck:'false','aria-label':'稿件正文',role:'textbox','aria-multiline':'true'},
+    scrollMargin:{top:60,bottom:112,left:8,right:8},scrollThreshold:{top:12,bottom:88,left:0,right:0},
+    attributes:{spellcheck:'false','aria-label':'文章正文',role:'textbox','aria-multiline':'true'},
+    handlePaste(_v,e){
+     const items=[...(e.clipboardData?.items||[])]
+     const img=items.find(it=>it.type.startsWith('image/'))?.getAsFile()
+     if(img){e.preventDefault();saveAndInsertImageFile(img);return true}
+     return false
+    },
+    handleDrop(_v,e){
+     const file=[...(e.dataTransfer?.files||[])].find(f=>f.type.startsWith('image/'))
+     if(file){e.preventDefault();saveAndInsertImageFile(file);return true}
+     return false
+    },
     handleKeyDown(_v,e){
      if(e.isComposing||e.keyCode===229)return false
      if(menu.dataset.mode==='suggest'&&!menu.hidden){
@@ -111,11 +481,10 @@ export function createStudio(api){
        return true
       }
      }
-     if(e.metaKey&&e.key.toLowerCase()==='k'){e.preventDefault();link();return true}
+     if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();link();return true}
      return false
     },
     transformPastedHTML(html){
-     // Clipboard markup can carry formatting, never pretend it is a local citation.
      return html.replace(/data-qid\s*=/ig,'data-foreign-id=')
     }
    },
@@ -124,22 +493,55 @@ export function createStudio(api){
     if(ed!==editor)return
     block=null;grip.hidden=true
     if(menu.dataset.mode==='block')closeMenu()
-    work().doc=ed.getJSON();sync(true)
+    work().doc=ed.getJSON();sync(true);markTyping()
     if(!$('#findbar').hidden)scanHits()
     if(!ed.view.composing)queueMicrotask(suggest)
    },
    onSelectionUpdate:()=>{if(menu.dataset.mode==='suggest')closeMenu();requestAnimationFrame(showBubble)},
    onBlur:()=>{bubble.hidden=true}
   })
+  editor.registerPlugin(makeScriptTimecodePlugin(work, () => api.rate?.() || 240))
   editor.view.dom.addEventListener('compositionend',()=>setTimeout(suggest,10))
   sync()
   canvas.scrollTop=0;resize()
  }
  function resize(){requestAnimationFrame(()=>{setHeight(title);if(editingMD)setHeight(raw);grip.hidden=true})}
- title.oninput=()=>{setHeight(title);work().title=title.value;sync(true)}
+ title.oninput=()=>{
+  setHeight(title)
+  work().title=title.value
+  sync(true)
+  markTyping()
+  window.dispatchEvent(new CustomEvent('article-title-changed',{
+   detail:{workId:work().hlink?.id||work().id,localId:work().id,title:title.value}
+  }))
+ }
  title.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();if(editingMD)raw.focus();else {editor.view.focus();editor.commands.setTextSelection(1)}}}
  raw.oninput=()=>{setHeight(raw);clearTimeout(sourceTimer);sourceTimer=setTimeout(()=>{try{flushRaw()}catch(e){report(e)}},230);api.pending()}
+ const refreshTimecodes=()=>{
+  if(editor&&!editor.isDestroyed){
+   editor.view.dispatch(editor.state.tr.setMeta(scriptTimecodeKey,Date.now()))
+  }
+ }
  action($('#stats'),()=>{showTime=!showTime;updateStats()})
+ action($('#kindToggle'),()=>{
+  const w=work()
+  w.kind=w.kind==='script'?'article':'script'
+  updateStats()
+  refreshTimecodes()
+  sync(true)
+  toast(w.kind==='script'?`已开启口播计时模式（按 ${api.rate?.()||240} 字/分钟实时估算）`:'已切回文章模式')
+ })
+ action($('#speakTime'),()=>{
+  const currentRate=Math.max(120,Number(api.rate?.())||240)
+  openMenu($('#speakTime'),[
+   '调整口播语速（实时重算时间码）',
+   ...[180,210,240,280,320].map(r=>[
+    (currentRate===r?'✓ ':'')+`${r} 字 / 分钟`,
+    ()=>{api.setRate?.(r);updateStats();refreshTimecodes();toast(`已按 ${r} 字/分钟更新口播时长`)},
+    r===180?'舒缓':r===210?'自然':r===240?'标准':r===280?'偏快':'高密度'
+   ])
+  ],false)
+ })
  action($('#md'),()=>source(!editingMD))
  action($('#undo'),()=>editor.chain().focus().undo().run())
  action($('#redo'),()=>editor.chain().focus().redo().run())
@@ -150,7 +552,25 @@ export function createStudio(api){
    const q=api.lookup(id)
    return [q?.text||'已移除的摘录',()=>reveal(id,'click'),q?.source||'定位']
   })
-  openMenu($('#refs'),[[(peek?'✓ ':'')+'在正文标出引用',()=>{peek=!peek;body.classList.toggle('peek',peek)}],null,...(cols.length?cols:['还没有引用'])],true)
+  openMenu($('#refs'),[[(peek?'✓ ':'')+'在正文中标出引用',()=>{peek=!peek;body.classList.toggle('peek',peek)}],null,...(cols.length?cols:['还没有引用'])],true)
+ })
+
+ // Top-left Codex-style floating capsule buttons
+ $('#edFmt')?.addEventListener('click',e=>{e.stopPropagation();formatMenu(e.currentTarget)})
+ $('#edImg')?.addEventListener('click',e=>{e.stopPropagation();insertImageMenu(e.currentTarget)})
+ $('#edTable')?.addEventListener('click',e=>{e.stopPropagation();insertTable(3,3)})
+ $('#edAdd')?.addEventListener('click',e=>{
+  e.stopPropagation()
+  openMenu(e.currentTarget,[
+   ['AI 原地生成内容…',()=>openInlineAI(),'✨'],
+   ['引用语料…',()=>{source(false);editor.chain().focus().insertContent('@').run();suggest()},'@'],
+   null,
+   ['插入图片…',()=>insertImageMenu($('#edImg'))],
+   ['插入表格 (3×3)',()=>insertTable(3,3)],
+   ['插入提示框 (Callout)',()=>insertCallout()],
+   ['代码块',()=>{source(false);editor.chain().focus().toggleCodeBlock().run()}],
+   ['分隔线',()=>{source(false);editor.chain().focus().setHorizontalRule().run()}]
+  ],false)
  })
 
  function reveal(id,mode){
@@ -176,7 +596,7 @@ export function createStudio(api){
   if(!q?.text)return
   source(false)
   const {state}=editor
-  const mark=state.schema.marks.shijuMark.create({qid:q.id})
+  const mark=state.schema.marks.corpusMark.create({qid:q.id})
   const chunks=q.text.split(/\r?\n/),nodes=[]
   chunks.forEach((v,i)=>{
    if(i)nodes.push(state.schema.nodes.hardBreak.create())
@@ -241,15 +661,18 @@ export function createStudio(api){
   return t
  }
  canvas.addEventListener('dragover',e=>{
-  if(!dragging&&fromBlock==null)return
-  e.preventDefault();e.stopPropagation()
-  e.dataTransfer.dropEffect=dragging?'copy':'move'
-  placeDrop(e)
+  if(dragging||fromBlock!=null){
+   e.preventDefault();e.stopPropagation()
+   if(e.dataTransfer)e.dataTransfer.dropEffect=dragging?'copy':'move'
+   placeDrop(e)
+   return
+  }
+  if([...(e.dataTransfer?.types||[])].includes('Files')){e.preventDefault();canvas.classList.add('dragging')}
  },true)
- canvas.addEventListener('dragleave',e=>{
-  if(!canvas.contains(e.relatedTarget))caret.hidden=true
- })
+ canvas.addEventListener('dragleave',e=>{if(!canvas.contains(e.relatedTarget)){caret.hidden=true;canvas.classList.remove('dragging')}})
  canvas.addEventListener('drop',e=>{
+  const imgFile=[...(e.dataTransfer?.files||[])].find(f=>f.type.startsWith('image/'))
+  if(imgFile&&!dragging&&fromBlock==null){e.preventDefault();e.stopPropagation();cleanDrag();saveAndInsertImageFile(imgFile);return}
   if(!dragging&&fromBlock==null)return
   e.preventDefault();e.stopPropagation()
   try{
@@ -309,13 +732,13 @@ export function createStudio(api){
   }catch{toast('请填写完整的网页链接。')}
  }
  const formats=[
-  ['正文',c=>c.setParagraph(),'⌥⌘0'],['一级标题',c=>c.setHeading({level:1}),'H1'],['二级标题',c=>c.setHeading({level:2}),'H2'],['三级标题',c=>c.setHeading({level:3}),'H3'],
+  ['正文',c=>c.setParagraph(),fmtShortcut('⌥⌘0')],['一级标题',c=>c.setHeading({level:1}),'H1'],['二级标题',c=>c.setHeading({level:2}),'H2'],['三级标题',c=>c.setHeading({level:3}),'H3'],
   ['项目列表',c=>c.toggleBulletList(),'•'],['编号列表',c=>c.toggleOrderedList(),'1.'],['任务清单',c=>c.toggleTaskList(),'☑'],['引用段落',c=>c.toggleBlockquote(),'“ ”'],
   ['代码块',c=>c.toggleCodeBlock(),'{}'],['分隔线',c=>c.setHorizontalRule(),'—']
  ]
- function formatMenu(){
+ function formatMenu(anchor=$('#edFmt')||$('#editOptions')){
   source(false)
-  openMenu($('#editOptions'),formats.map(([s,f,k])=>[s,()=>f(editor.chain().focus()).run(),k]),true)
+  openMenu(anchor,formats.map(([s,f,k])=>[s,()=>f(editor.chain().focus()).run(),k]),anchor===$('#editOptions'))
  }
  function suggest(){
   if(!editor.isFocused||editor.view.composing||editingMD)return
@@ -329,11 +752,17 @@ export function createStudio(api){
   const key=m[2].toLowerCase(),end=$from.pos,start=end-key.length-1
   suggestion={from:start,to:end}
   const remove=()=>editor.chain().focus().deleteRange({from:start,to:end})
+  const slashExtras=[
+   ['AI 原地生成内容',()=>{remove().run();openInlineAI()},'✨'],
+   ['插入图片',()=>{remove().run();insertImageMenu($('#edImg'))},'图'],
+   ['插入表格',()=>{remove().run();insertTable(3,3)},'表'],
+   ['提示框',()=>{remove().run();insertCallout()},'块'],
+   ['引用语料',()=>remove().insertContent('@').run(),'@']
+  ]
   const items=m[1]==='@'?api.quotes().filter(q=>[q.text,q.note,q.source].join(' ').toLowerCase().includes(key)).slice(0,15)
    .map(q=>[q.text,()=>insert(q,{inline:start,to:end}),q.source]):
-   [['调取句子',()=>remove().insertContent('@').run(),'@'],...formats.map(([s,f,k])=>[s,()=>f(remove()).run(),k])].filter(([s,,k])=>(s+k).toLowerCase().includes(key))
+   [...slashExtras,...formats.map(([s,f,k])=>[s,()=>f(remove()).run(),k])].filter(([s,,k])=>(s+k).toLowerCase().includes(key))
   if(!items.length){closeMenu();return}
-  if(m[1]==='@'&&!document.querySelector('#desk[data-left=on]'))window.dispatchEvent(new Event('focuslibrary'))
   openMenu(editor.view.coordsAtPos(end),items,false,'suggest')
   menu.querySelector('button')?.classList.add('hot')
  }
@@ -353,7 +782,7 @@ export function createStudio(api){
    const micro=button('原位微改',()=>{bubble.hidden=true;window.dispatchEvent(new Event('noe-micro'))},'askAI')
    micro.onmousedown=e=>e.preventDefault();bubble.append(micro)
   }
-  const ask=button(api.connected?.()?'Noe 深聊':'问 AI',()=>window.dispatchEvent(new Event('ask-selection')),'askAI')
+  const ask=button(api.connected?.()?'问 Noe':'问 AI',()=>window.dispatchEvent(new Event('ask-selection')),'askAI')
   ask.onmousedown=e=>e.preventDefault()
   bubble.append(ask)
   bubble.hidden=false
@@ -401,7 +830,14 @@ export function createStudio(api){
  $('#findbar').onkeydown=e=>{if(e.key==='Escape'){hideSearch();editor.commands.focus()}if(e.key==='Enter'&&!e.isComposing)locate(e.shiftKey?-1:1)}
  action($('#prevHit'),()=>locate(-1));action($('#nextHit'),()=>locate(1))
  action($('#replace'),()=>replace(false));action($('#allHits'),()=>replace(true));action($('#hideFind'),hideSearch)
- return {load,insert,reveal,resize,find,formatMenu,outline,flushRaw,source,updateStats,
+ window.addEventListener('editor-insert-image',e=>{
+  const {fileUrl,name}=e.detail||{}
+  if(!fileUrl||!editor||editor.isDestroyed)return
+  source(false)
+  editor.chain().focus().insertContent({type:'image',attrs:{src:fileUrl,alt:name||''}}).run()
+  toast('已插入图片到当前文章')
+ })
+ return {load,insert,reveal,resize,find,formatMenu,outline,flushRaw,source,updateStats,openInlineAI,insertTable,
   locate(event,commit=false){
    const {clientX:x,clientY:y}=event
    if(!dragging||!canvas.contains(document.elementFromPoint(x,y))){caret.hidden=true;return}

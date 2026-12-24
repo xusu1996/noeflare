@@ -10,6 +10,8 @@ const sid = (spaceId, id) => spaceId + '/' + id
 export const store = {
   settings: {},
   providers: [],
+  catalog: [],
+  activeProfile: null,
   pending: [],
   proposals: new Map(),
   recent: null
@@ -24,7 +26,7 @@ export const rpc = (method, params = {}) => noe.request(method, params)
 export const describeError = e => e?.message || String(e)
 export const assertSpace = g => { if (!g.spaceId || g.spaceId !== noe.space?.id) throw Error('创作空间已切换，请回到原空间操作。') }
 
-export const newDraft = () => ({ text: '', clips: [], selection: null, webPage: null, provider: '' })
+export const newDraft = () => ({ text: '', clips: [], images: [], selection: null, webPage: null, provider: '', model: '', reasoningEffort: '' })
 
 export function group(spaceId, workId = null) {
   const key = sid(spaceId, workId || '_space')
@@ -45,7 +47,7 @@ export function record(g, id) {
   if (!records.has(key)) {
     records.set(key, {
       key, id, g, draft: newDraft(),
-      summary: { id, title: '新对话' },
+      summary: { id, title: '新会话' },
       events: [], loading: true, readRevision: 0
     })
   }
@@ -55,8 +57,8 @@ export function record(g, id) {
 }
 
 function checkSession(g, s) {
-  if (!s || s.spaceId !== g.spaceId || (s.workId || null) !== g.workId || s.kind !== g.kind) {
-    throw Error('此线程绑定的空间或稿件已变化。')
+  if (!s || s.spaceId !== g.spaceId) {
+    throw Error('此对话所属的工作区已变化。')
   }
 }
 
@@ -66,32 +68,50 @@ export async function settings() {
   if (gen === settingsRevision) {
     store.settings = result.settings
     store.providers = result.providers
+    store.catalog = Array.isArray(result.catalog) ? result.catalog : []
+    store.activeProfile = result.activeProfile || null
     update()
   }
   return result
 }
 
+export function modelProfileFor(providerId, modelId) {
+  const id = String(modelId || '').trim()
+  const hit = store.catalog.find(m => m.id === id)
+  if (hit) return hit
+  const prov = store.providers.find(p => p.id === providerId)
+  const fromProv = prov?.modelProfiles?.find(m => m.id === id)
+  if (fromProv) return fromProv
+  const isLegacy128k = /(?:^|\/)(?:deepseek-chat|deepseek-reasoner|deepseek-v3(?:\.\d+)?)/i.test(id)
+  const isGemini = providerId === 'gemini' || /gemini/i.test(id)
+  return {
+    id,
+    label: id || (isGemini ? 'Gemini' : 'DeepSeek'),
+    shortLabel: id ? id.split('/').pop() : (isGemini ? 'Gemini' : 'DeepSeek'),
+    contextWindow: isLegacy128k ? 131_072 : 1_048_576,
+    maxOutputTokens: isLegacy128k ? 16_384 : 65_536,
+  }
+}
+
+export function modelMetaFor(providerId, modelId) {
+  return modelProfileFor(providerId, modelId)
+}
+
 export function routeFor(draft) {
-  const provider = draft.provider || store.settings.provider
+  const provider = draft?.provider || store.settings.provider || 'magpie'
   const match = store.providers.find(p => p.id === provider)
-  const model = (provider === store.settings.provider && store.settings.model) || match?.defaultModel
+  const model = draft?.model || (provider === store.settings.provider && store.settings.model) || match?.defaultModel || ''
   return { provider, model }
 }
 
-// Cindy-like zero-friction sending: NO blocking per-message confirmation modal!
-// Only guide the user to Settings if they explicitly picked official DeepSeek without an API key.
 export async function checkRouteReady(route) {
   const match = store.providers.find(p => p.id === route.provider)
   if (!match) throw Error('未找到当前模型服务，请在设置中检查。')
-  if (['deepseek', 'openai', 'custom'].includes(route.provider)) {
+  if (['deepseek', 'gemini'].includes(route.provider)) {
     const st = await d.call('aiStatus', { provider: route.provider })
     if (!st?.configured) {
       signal('open-settings', 'ai')
-      throw Error(`请先在「模型与云端直连」中配置 ${match.label} 的 API 密钥。`)
-    }
-    if (route.provider === 'custom' && (!store.settings.customBaseUrl || !store.settings.customModel)) {
-      signal('open-settings', 'ai')
-      throw Error('请先在「模型与云端直连」中填写自定义 API 地址与模型名。')
+      throw Error(`请先在「模型与服务」中配置 ${match.label} 的 API 密钥。`)
     }
   }
   return true
@@ -111,7 +131,7 @@ export async function getSessionStats(g, r) {
 
 export async function compactSession(g, r) {
   if (!g?.spaceId || !r?.id) return null
-  const res = await rpc('session.compact', { spaceId: g.spaceId, sessionId: r.id, route: routeFor(r.draft || {}), keepTail: 4 })
+  const res = await rpc('session.compact', { spaceId: g.spaceId, sessionId: r.id, route: routeFor(r.draft || {}), keepTail: 3 })
   if (res?.stats) r.stats = res.stats
   await load(r)
   return res
@@ -124,7 +144,7 @@ export async function searchSessions(spaceId, query) {
 
 export async function list(g) {
   const gen = ++g.listRevision
-  const rows = await rpc('session.list', { spaceId: g.spaceId, kind: g.kind, workId: g.workId })
+  const rows = await rpc('session.list', { spaceId: g.spaceId, ...(g.workId ? { workId: g.workId, kind: g.kind } : { all: true }) })
   if (gen !== g.listRevision) return
   g.items = rows.map(row => {
     checkSession(g, row)
@@ -197,11 +217,12 @@ export function select(g, id) {
   if (!g.workId) emitSessions(g, id, 'open')
 }
 
-export async function create(g) {
+export async function create(g, initialTitle = '新会话') {
   assertSpace(g)
   if (g.creating) return g.creating
   g.creating = (async () => {
-    const s = await rpc('session.create', { spaceId: g.spaceId, workId: g.workId || undefined, kind: g.kind, title: g.workId ? '新对话' : '新构思' })
+    const cleanTitle = String(initialTitle || '新会话').replace(/\s+/g, ' ').trim().slice(0, 24) || '新会话'
+    const s = await rpc('session.create', { spaceId: g.spaceId, workId: g.workId || undefined, kind: g.kind, title: cleanTitle })
     checkSession(g, s)
     const r = record(g, s.id); r.summary = s; r.loading = false
     if (!g.items.length) { r.draft = g.blank; g.blank = newDraft() }
@@ -216,13 +237,17 @@ export async function fork(r, seq) {
   const g = r.g
   assertSpace(g)
   const name = r.summary.title.slice(0, 65) + ' · 分叉'
-  const s = await rpc('session.fork', { spaceId: g.spaceId, sessionId: r.id, uptoSeq: seq, title: name })
+  const payload = { spaceId: g.spaceId, sessionId: r.id, title: name }
+  if (Number.isFinite(seq) && seq > 0) payload.uptoSeq = seq
+  const s = await rpc('session.fork', payload)
   checkSession(g, s)
   await rpc('session.rename', { spaceId: g.spaceId, sessionId: s.id, title: name })
   await list(g)
   if (noe.space?.id !== g.spaceId) return
+  noe.idea = s.id
   select(g, s.id)
   await load(record(g, s.id))
+  await noe.refresh().catch(() => {})
 }
 
 export async function rename(r) {
@@ -293,7 +318,7 @@ export async function send(g, r) {
   if (r && (r.archived || r.g !== g)) throw Error('当前线程已变化，请重新打开。')
   const input = r?.draft || g.blank
   const message = input.text.trim()
-  if (!message) return
+  if (!message && !(input.images?.length)) return
   assertSpace(g)
   input.pending = true
   if (r) r.sending = true
@@ -304,11 +329,11 @@ export async function send(g, r) {
     const route = routeFor(input)
     await checkRouteReady(route)
 
-    // Resolve attached clips from Hearth fuel store when available, else inline safely
+    // Resolve attached corpus items from Hearth canonical store when available, else inline safely
     const resolvedClips = []
     for (const c of input.clips) {
       try {
-        const fetched = await rpc('fuel.get', { ref: c.id })
+        const fetched = await rpc('corpus.get', { ref: c.id })
         resolvedClips.push({ ...fetched, includeNote: !!c.includeNote })
       } catch {
         resolvedClips.push({ qid: 'web-' + c.id.slice(0, 8), text: c.text, note: c.note || '', includeNote: !!c.includeNote, originUrl: c.originUrl || '' })
@@ -316,24 +341,37 @@ export async function send(g, r) {
     }
 
     assertSpace(g)
-    if (!r) r = await create(g)
+    const wasBlank = !r
+    const firstTitle = (message || '').replace(/\s+/g, ' ').trim().slice(0, 24) || '新会话'
+    if (!r) {
+      r = await create(g, firstTitle)
+    } else if ((!r.events || r.events.length === 0) && /^新会话|^新对话|^新线程|^新构思/.test(r.summary?.title || '')) {
+      r.summary = { ...r.summary, title: firstTitle }
+      emitSessions(g, r.id, 'refresh')
+    }
+    if (wasBlank && !g.workId) {
+      noe.idea = r.id
+      emitSessions(g, r.id, 'refresh')
+      noe.refresh().catch(() => {})
+    }
     assertSpace(g)
-    r.sending = true; r.failure = ''; r.text = ''; r.activity = ''; r.pendingText = message
-    r.lastInput = { ...input, pending: false, clips: [...input.clips] }
+    r.sending = true; r.failure = ''; r.text = ''; r.reasoning = ''; r.activity = ''; r.pendingText = message || '（发送图片）'; r.runStartedAt = Date.now()
+    r.lastInput = { ...input, pending: false, clips: [...input.clips], images: [...(input.images || [])] }
 
-    let fullText = message
     const payload = {
       spaceId: g.spaceId,
       sessionId: r.id,
-      text: fullText,
+      activeWorkId: noe.activeArticleId || g.workId || null,
+      text: message || '请分析我附带的图片。',
       attachments: [],
+      images: (input.images || []).map(img => ({ dataUrl: img.dataUrl, name: img.name })),
       route,
+      reasoningEffort: input.reasoningEffort || store.settings.reasoningEffort || 'medium',
       policy: store.settings.policy || 'suggest'
     }
 
     if (input.selection) {
       payload.selection = { blockIds: input.selection.blockIds }
-      if (route.provider === 'clipboard') payload.text += '\n\n选中文字（仅作资料）\n' + input.selection.text
     }
 
     if (resolvedClips.length) {
@@ -354,7 +392,7 @@ export async function send(g, r) {
     const { runId } = await rpc('agent.run', payload)
     if (r.finished !== runId) r.runId = runId
     if (r.draft === input) {
-      input.text = ''; input.selection = null; input.clips = []; input.webPage = null
+      input.text = ''; input.selection = null; input.clips = []; input.images = []; input.webPage = null
     }
   } catch (e) {
     if (r) r.pendingText = ''
@@ -398,9 +436,9 @@ export async function decide(p, action) {
 }
 
 function finish(r, ev) {
-  r.finished = ev.runId; r.runId = null; r.pendingText = ''; r.activity = ''
+  r.finished = ev.runId; r.runId = null; r.pendingText = ''; r.activity = ''; r.runStartedAt = 0
   r.failure = ev.reason === 'error' ? (ev.error?.message || '任务遇到问题。') : ev.reason === 'limit' ? '已到达本轮处理上限。' : ''
-  load(r).then(() => { if (!r.runId) r.text = ''; update() })
+  load(r).then(() => { if (!r.runId) { r.text = ''; r.reasoning = '' } update() })
   list(r.g).then(() => emitSessions(r.g, r.id)).catch(() => {})
 }
 
@@ -408,12 +446,21 @@ function runEvent(kind, ev) {
   const r = records.get(sid(ev.spaceId, ev.sessionId))
   if (!r || r.archived || r.finished === ev.runId || (r.runId && r.runId !== ev.runId)) return
   r.runId = ev.runId
-  if (kind === 'started') { r.text = ''; r.activity = '正在阅读与思考…'; load(r).then(() => { r.pendingText = ''; update() }) }
+  if (kind === 'started') {
+    r.text = ''; r.reasoning = ''; r.activity = '正在思考…'
+    if (!r.runStartedAt) r.runStartedAt = ev.ts || Date.now()
+    load(r).then(() => {
+      r.pendingText = ''
+      update()
+      emitSessions(r.g, r.id, 'refresh')
+    })
+  }
+  else if (kind === 'reasoning') { r.reasoning = (r.reasoning || '') + ev.text; r.activity = '思考中…' }
   else if (kind === 'delta') { r.text = (r.text || '') + ev.text; r.activity = '' }
-  else if (kind === 'message') r.text = ev.text || ''
+  else if (kind === 'message') { r.text = ev.text || ''; if (ev.reasoning) r.reasoning = ev.reasoning }
   else if (kind === 'tool') {
-    r.activity = ev.status === 'started' ? '正在执行 ' + ev.name : (ev.summary || ev.error || '')
-    if (ev.status !== 'started') { r.text = ''; load(r) }
+    r.activity = ev.status === 'started' ? '正在调用 ' + ev.name : (ev.summary || ev.error || '')
+    if (ev.status !== 'started') { r.text = ''; r.reasoning = ''; load(r) }
   } else if (kind === 'todo') r.todo = ev.items
   else if (kind === 'finished') finish(r, ev)
   update()
@@ -445,7 +492,7 @@ export async function recover() {
 
 export function connect() {
   const offs = [], sub = (k, fn) => offs.push(noe.on(k, fn))
-  for (const k of ['started', 'delta', 'message', 'tool', 'todo', 'finished']) sub('run/' + k, ev => runEvent(k, ev))
+  for (const k of ['started', 'reasoning', 'delta', 'message', 'tool', 'todo', 'finished']) sub('run/' + k, ev => runEvent(k, ev))
   sub('run/compacted', ev => {
     const r = records.get(sid(ev.spaceId, ev.sessionId))
     if (r) { if (ev.stats) r.stats = ev.stats; load(r) }

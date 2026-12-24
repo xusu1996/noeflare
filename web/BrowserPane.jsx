@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, RotateCw, Globe, Sparkles, ExternalLink } from 'lucide-react'
+import { ArrowLeft, ArrowRight, RotateCw, Globe, Plus, ExternalLink } from 'lucide-react'
+import { IconCorpus, IconNoeSpark } from './AppIcon.jsx'
 import { desk as d } from './main.js'
 import { toast } from './ui.js'
 
@@ -112,19 +113,19 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterExtractor }) {
         }
         if (sel.action === 'clip') {
           const ok = await d.add(sel.text, '', meta)
-          toast(ok ? '🔥 已零错字收入语料库' : '这条语料已在库中')
+          toast(ok ? '已零错字收入语料库' : '这条语料已在库中')
         } else if (sel.action === 'ask') {
           await d.add(sel.text, '', meta)
-          const match = d.quotes.find(q => q.text === sel.text) || { id: crypto.randomUUID(), text: sel.text, note: '', ...meta }
+          const match = d.corpus.find(q => q.text === sel.text) || { id: crypto.randomUUID(), text: sel.text, note: '', ...meta }
           window.dispatchEvent(new CustomEvent('attach', { detail: match }))
           window.dispatchEvent(new CustomEvent('ensure-chat-open'))
-          toast('✦ 已送入 Noe 对话框')
+          toast('已送入 Noe 对话框')
         } else if (sel.action === 'insert') {
           await d.add(sel.text, '', meta)
-          const match = d.quotes.find(q => q.text === sel.text) || { id: crypto.randomUUID(), text: sel.text, note: '', ...meta }
+          const match = d.corpus.find(q => q.text === sel.text) || { id: crypto.randomUUID(), text: sel.text, note: '', ...meta }
           window.dispatchEvent(new CustomEvent('switch-to-editor', { detail: { openCorpus: false } }))
           requestAnimationFrame(() => d.studio.insert(match))
-          toast('＋ 已存入语料并带出处插入正文')
+          toast('已存入语料并带出处插入正文')
         }
       }
     }
@@ -182,7 +183,7 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterExtractor }) {
           />
         </form>
         <button className="nf-browser-ask" type="button" onClick={sendPageToNoe} title="提取当前网页全文发给 Noe 讨论">
-          <Sparkles size={13} />
+          <IconNoeSpark size={13} />
           <span>读本页</span>
         </button>
         <button className="nf-icon-btn" title="在系统浏览器打开" onClick={() => window.open(tab.url, '_blank')}>
@@ -194,7 +195,7 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterExtractor }) {
         {BOOKMARKS.map(b => (
           <button key={b.url} type="button" onClick={() => navigate(b.url)}>{b.label}</button>
         ))}
-        <span className="nf-tip-pill">划选文字 → 🔥 收入语料 / ✦ 问 Noe / ＋ 插入正文</span>
+        <span className="nf-tip-pill">划选文字：<IconCorpus size={12} /> 收入语料 · <IconNoeSpark size={12} /> 问 Noe · <Plus size={12} /> 插入正文</span>
       </div>
 
       <div className="nf-webview-wrap">
@@ -214,21 +215,32 @@ export function BrowserPane({ tabs, activeTabId, onUpdateTab }) {
   const extractors = useRef(new Map())
 
   useEffect(() => {
+    window.__noeflareBrowserState = () => {
+      const active = tabs.find(t => t.id === activeTabId) || tabs[0]
+      if (!active) return null
+      return { url: active.url, title: active.title }
+    }
     window.__noeflareExtractBrowserPage = async () => {
+      if (!tabs.length) throw new Error('右侧内置浏览器当前没有打开网页')
       const fn = extractors.current.get(activeTabId)
       if (!fn) {
         const first = extractors.current.values().next().value
-        if (!first) throw new Error('请先点顶栏「＋」打开一个内置浏览器标签页')
+        if (!first) throw new Error('内置浏览器尚未就绪')
         return first()
       }
       return fn()
     }
-    return () => { delete window.__noeflareExtractBrowserPage }
-  }, [activeTabId])
+    return () => {
+      delete window.__noeflareExtractBrowserPage
+      delete window.__noeflareBrowserState
+    }
+  }, [tabs, activeTabId])
 
   const registerExtractor = (id, fn) => {
     extractors.current.set(id, fn)
   }
+
+  if (!tabs.length) return null
 
   return (
     <div className="nf-browser-shell">

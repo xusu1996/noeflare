@@ -3,5 +3,13 @@ hearth/node_modules/
 hearth/runtime/
 dist/
 dist-web/
+dist-release/
+*.dmg
 runtime/
+.backups/
 .DS_Store
+ember-rise-lab.html
+logo-splash-concepts.html
+monolith-motion-lab.html
+noeflare-final-preview.html
+splash-concepts.html

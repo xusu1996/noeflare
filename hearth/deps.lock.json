@@ -1,0 +1,34 @@
+{
+  "packages": [
+    {
+      "name": "cordis",
+      "version": "4.2.1",
+      "tarball": "https://registry.npmjs.org/@deepseek-ai/cordis/-/cordis-4.2.1.tgz",
+      "integrity": "sha512-Rjk4v00CUpqyKhH9jdvK+Y8nPLQs249EiCz363d+rApBuGsPGTreV6zP3UAsS+7D2MAmwhT4S6kk20S2Pv8Irw=="
+    },
+    {
+      "name": "@deepseek-ai/cosmokit",
+      "version": "1.10.1",
+      "tarball": "https://registry.npmjs.org/@deepseek-ai/cosmokit/-/cosmokit-1.10.1.tgz",
+      "integrity": "sha512-Bt+qKeTm3T+07KAgycJ4CovtSOBeb3XVxqDGa6tKj/UR7qaw2qFeXvGEzdfziQ2pBNSEO21myoREMI6Yy4XyxA=="
+    },
+    {
+      "name": "cosmokit",
+      "version": "1.8.1",
+      "tarball": "https://registry.npmjs.org/cosmokit/-/cosmokit-1.8.1.tgz",
+      "integrity": "sha512-PDBv4l90xZKrUsZ0vtoycgZpO/j4iFsqJXrAxsyBDsnQRI7ZMJXIjgDJsKNjd5L8jnVnnlrDCdhkFbTncgCVjQ=="
+    },
+    {
+      "name": "schemastery",
+      "version": "3.18.0",
+      "tarball": "https://registry.npmjs.org/schemastery/-/schemastery-3.18.0.tgz",
+      "integrity": "sha512-Jw2uxjoyyqc/yeurmChUEc/jbi8GsrdXV/KmqRUDZXJAXAmrJiPsz8vKa17l/VckyzljHZ9oGaul443CQiXxtA=="
+    },
+    {
+      "name": "@standard-schema/spec",
+      "version": "1.1.0",
+      "tarball": "https://registry.npmjs.org/@standard-schema/spec/-/spec-1.1.0.tgz",
+      "integrity": "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="
+    }
+  ]
+}

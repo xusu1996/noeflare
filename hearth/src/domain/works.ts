@@ -2,7 +2,7 @@ import {Context, Service} from 'cordis'
 import {readFile, readdir, rename, unlink, mkdir} from 'node:fs/promises'
 import {join, dirname} from 'node:path'
 import {fail} from '../core/errors.ts'
-import {atomicWrite, exists, sha, uuid, validName, KeyedMutex, now} from '../core/util.ts'
+import {atomicWrite, exists, sha, uuid, validName, sanitizeFileStem, KeyedMutex, now} from '../core/util.ts'
 import {FrontMatter, splitFrontMatter, joinFrontMatter, toBlocks, titleOf, type Block} from './markdown.ts'
 
 declare module 'cordis' {
@@ -60,8 +60,7 @@ export function parseWorkFile(rel: string, text: string): WorkMeta & {body: stri
   }
 }
 
-const sanitize = (title: string) =>
-  title.replace(/[\/\\:\0\n\r\t]/g, ' ').replace(/^\.+/, '').replace(/\s+/g, ' ').trim().slice(0, 80) || '未命名'
+const sanitize = (title: string) => sanitizeFileStem(title, '未命名', 80)
 
 /**
  * Works are Markdown files inside a Space. The file is the single source of
@@ -243,5 +242,24 @@ export class Works extends Service {
   async restore(spaceId: string, workId: string, snapshotId: string, opts: {expectVersion: string}) {
     const body = await this.readVersion(spaceId, workId, snapshotId)
     return this.write(spaceId, workId, {body}, {expectVersion: opts.expectVersion, reason: 'restore'})
+  }
+
+  /** Permanently remove a work file from the workspace (if still on disk) and clean catalog & desk entries. */
+  async delete(spaceId: string, workId: string) {
+    return this.mutex.run(spaceId + ':' + workId, async () => {
+      const row = await this.ctx.catalog.byId(spaceId, workId).catch(() => null)
+      const rel = row?.rel || ''
+      if (rel) {
+        const path = await this.ctx.spaces.resolve(spaceId, rel).catch(() => '')
+        if (path) await unlink(path).catch(() => {})
+      }
+      await this.ctx.spaces.deskUpdate(spaceId, d => {
+        d.items = d.items.filter(x => x.workId !== workId)
+        d.pinned = d.pinned.filter(x => x.workId !== workId)
+      }).catch(() => {})
+      await this.ctx.catalog.sync(spaceId, true)
+      this.ctx.emit('work/changed', spaceId, workId, {version: '', reason: 'delete', rel})
+      return {ok: true, id: workId, rel}
+    })
   }
 }

@@ -8,17 +8,22 @@ const browserPreloadUrl = pathToFileURL(path.join(__dirname, 'browser-preload.cj
 contextBridge.exposeInMainWorld('noeflareElectron', {
   platform: process.platform,
   browserPreloadUrl,
-  invoke: (op, data = {}) => ipcRenderer.invoke('shiju:op', { ...data, op }),
-  hearthSend: (message) => ipcRenderer.invoke('shiju:op', { op: 'hearth', message }),
+  invoke: (op, data = {}) => ipcRenderer.invoke('noeflare:op', { ...data, op }),
+  hearthSend: (message) => ipcRenderer.invoke('noeflare:op', { op: 'hearth', message }),
   onHearthMessage: (cb) => {
     const fn = (_e, msg) => cb(msg)
     ipcRenderer.on('hearth:message', fn)
     return () => ipcRenderer.removeListener('hearth:message', fn)
   },
+  onCorpusUpdated: (cb) => {
+    const fn = (_e, items) => cb(items)
+    ipcRenderer.on('corpus:updated', fn)
+    return () => ipcRenderer.removeListener('corpus:updated', fn)
+  },
   onClipsUpdated: (cb) => {
-    const fn = (_e, clips) => cb(clips)
-    ipcRenderer.on('clips:updated', fn)
-    return () => ipcRenderer.removeListener('clips:updated', fn)
+    const fn = (_e, items) => cb(items)
+    ipcRenderer.on('corpus:updated', fn)
+    return () => ipcRenderer.removeListener('corpus:updated', fn)
   },
   onAppEvent: (cb) => {
     const fn = (_e, payload) => cb(payload)
@@ -28,12 +33,10 @@ contextBridge.exposeInMainWorld('noeflareElectron', {
   windowControl: (action) => ipcRenderer.invoke('window:control', action)
 })
 
-// 2) Full backward-compatible `window.webkit.messageHandlers.shiju` bridge so
-//    Hearth web client and existing NoefLare editor/library modules work seamlessly!
+// 2) Unified NoefLare bridge
+const postOp = (payload) => ipcRenderer.invoke('noeflare:op', payload)
 contextBridge.exposeInMainWorld('webkit', {
   messageHandlers: {
-    shiju: {
-      postMessage: (payload) => ipcRenderer.invoke('shiju:op', payload)
-    }
+    noeflare: { postMessage: postOp }
   }
 })

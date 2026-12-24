@@ -127,6 +127,7 @@ final class HelperApp: NSObject, NSApplicationDelegate {
     }
 
     private func pickScreen() {
+        NSApp.activate(ignoringOtherApps: true)
         let pending = ScreenSelection()
         selection = pending
         pending.present { [weak self] result in
@@ -139,7 +140,10 @@ final class HelperApp: NSObject, NSApplicationDelegate {
                 emitJSON(["event": "done", "message": ""])
                 NSApp.terminate(nil)
             case .failure(let err):
-                emitJSON(["event": "error", "message": err.localizedDescription])
+                let hint = CGPreflightScreenCaptureAccess()
+                    ? err.localizedDescription
+                    : "尚未开启屏幕录制权限，请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中勾选 NoefLare 后重试。"
+                emitJSON(["event": "error", "message": hint])
                 NSApp.terminate(nil)
             }
         }

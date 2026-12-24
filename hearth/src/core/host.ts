@@ -26,6 +26,7 @@ interface Waiting {
 
 const envKeys: Record<string, string[]> = {
   deepseek: ['HEARTH_DEEPSEEK_API_KEY', 'DEEPSEEK_API_KEY'],
+  gemini: ['HEARTH_GEMINI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'],
   openai: ['HEARTH_OPENAI_API_KEY', 'OPENAI_API_KEY'],
 }
 
@@ -53,12 +54,20 @@ export class Host extends Service {
       return null
     }
     try {
-      const res = await this.ctx.rpc.request<{apiKey?: string | null}>('host/credential', {provider}, 10000)
-      return res?.apiKey || null
+      const res = await this.ctx.rpc.request<{apiKey?: string | null, secret?: string | null}>('host/credential', {provider}, 10000)
+      return res?.apiKey || res?.secret || null
     } catch (e) {
       if (e instanceof HearthError && e.code === 'E_UNAVAILABLE') return null
       throw e
     }
+  }
+
+  /** Send a generic request to the host (e.g. built-in browser read/open, fuel update). */
+  async hostRequest<T = any>(method: string, params: any = {}, timeoutMs = 10000): Promise<T> {
+    if (this.config.credentials === 'env') {
+      fail('E_UNAVAILABLE', `当前无头模式下宿主不支持 ${method}`)
+    }
+    return this.ctx.rpc.request<T>(method, params, timeoutMs)
   }
 
   /** Install an automatic answerer (CLI `--approve`, tests). */

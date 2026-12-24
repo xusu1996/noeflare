@@ -1,4 +1,5 @@
 import {Context, Service} from 'cordis'
+import Schema from 'schemastery'
 import {HearthError, toHearthError} from '../core/errors.ts'
 import {truncate} from '../core/util.ts'
 import type {ToolCall} from '../session/store.ts'
@@ -21,6 +22,8 @@ export interface ToolContext {
   runId: string | null
   policy: PolicyPreset
   selection?: {workId: string, blockIds: string[], version: string}
+  /** Active model context window size in tokens (e.g. 131072 or 1048576). */
+  contextWindow?: number
   signal: AbortSignal
   notify(method: string, params: any): void
 }
@@ -29,7 +32,13 @@ export interface ToolDef<A = any> {
   name: string
   description: string
   parameters: JsonSchema
+  /** Optional Schemastery contract for Cordis-native runtime coercion & introspection. */
+  schema?: Schema<A>
+  /** Logical plugin / capability owner (for System Atlas & runtime introspection). */
+  plugin?: string
   risk: Risk
+  /** Optional dynamic approval check (e.g. shell.exec auto-allows safe read-only diagnostics; fs.read asks outside spaces). */
+  requiresApproval?(args: A, t: ToolContext): boolean
   timeoutMs?: number
   available?(t: ToolContext): boolean
   run(args: A, t: ToolContext): Promise<any>
@@ -58,7 +67,22 @@ export interface ToolOutcome {
   summary: string
 }
 
-/** Minimal JSON-Schema subset validator; strips unknown properties. */
+const LEGACY_TOOL_ALIASES: Record<string, string> = {
+  'fuel.list': 'corpus.list',
+  'fuel_list': 'corpus.list',
+  'fuel.search': 'corpus.search',
+  'fuel_search': 'corpus.search',
+  'fuel.read': 'corpus.read',
+  'fuel_read': 'corpus.read',
+  'fuel.backlinks': 'corpus.backlinks',
+  'fuel_backlinks': 'corpus.backlinks',
+  'fuel.update': 'corpus.update',
+  'fuel_update': 'corpus.update',
+  'fuel.add': 'corpus.add',
+  'fuel_add': 'corpus.add',
+}
+
+/** JSON-Schema subset validator; strips unknown properties unless additionalProperties is permitted. */
 export function validate(schema: JsonSchema, value: any, path = '参数'): {value: any, error?: string} {
   const t = schema.type
   if (value === undefined || value === null) return {value, error: `${path} 缺失`}
@@ -66,7 +90,9 @@ export function validate(schema: JsonSchema, value: any, path = '参数'): {valu
     if (typeof value !== 'object' || Array.isArray(value)) return {value, error: `${path} 应为对象`}
     const out: any = {}
     for (const key of schema.required || []) if (value[key] === undefined || value[key] === null) return {value, error: `${path}.${key} 缺失`}
-    for (const [key, sub] of Object.entries(schema.properties || {})) {
+    const props = schema.properties || {}
+    if (Object.keys(props).length === 0) return {value: {...value}}
+    for (const [key, sub] of Object.entries(props)) {
       if (value[key] === undefined || value[key] === null) continue
       const r = validate(sub, value[key], `${path}.${key}`)
       if (r.error) return r
@@ -103,8 +129,9 @@ export function validate(schema: JsonSchema, value: any, path = '参数'): {valu
 }
 
 /**
- * Tool registry. Every UI command that Noe can perform is a tool here, so the
- * same validation, policy and audit path applies to people and to the agent.
+ * Cordis-scoped Tool Registry. Any plugin (built-in vertical domain plugins, MCP servers,
+ * or dynamic extensions) registers tools via `ctx.tools.register(def)` with automatic
+ * cleanup on plugin unload.
  */
 export class Tools extends Service {
   static inject = ['policy']
@@ -120,9 +147,16 @@ export class Tools extends Service {
     }, 'tool:' + def.name)
   }
 
-  get(name: string) { return this.defs.get(name) }
+  get(name: string) { return this.defs.get(this.resolveName(name)) }
 
-  list() { return [...this.defs.values()].map(d => ({name: d.name, description: d.description, risk: d.risk})) }
+  list() {
+    return [...this.defs.values()].map(d => ({
+      name: d.name,
+      description: d.description,
+      risk: d.risk,
+      plugin: d.plugin || 'core',
+    }))
+  }
 
   /** Tools visible to the model: available in context and not hard-denied by policy. */
   specs(t: ToolContext, allow?: string[]): ToolSpec[] {
@@ -131,8 +165,18 @@ export class Tools extends Service {
       .map(d => ({name: d.name.replace(/\./g, '_'), description: d.description, parameters: d.parameters}))
   }
 
-  /** Model-facing names use `_` instead of `.` for provider compatibility. */
+  /** Check if a tool call can safely execute in parallel without blocking on user prompts or file writes. */
+  canParallelize(call: ToolCall, t: ToolContext): boolean {
+    const def = this.get(call.name)
+    if (!def) return false
+    if (def.name === 'ask_user' || def.name === 'todo.update') return false
+    if (def.risk !== 'read') return false
+    return this.ctx.policy.decide(def, t, call.args) === 'allow'
+  }
+
+  /** Model-facing names use `_` instead of `.` for provider compatibility; legacy `fuel_*` maps to `corpus.*`. */
   resolveName(name: string) {
+    if (LEGACY_TOOL_ALIASES[name]) return LEGACY_TOOL_ALIASES[name]
     if (this.defs.has(name)) return name
     for (const k of this.defs.keys()) if (k.replace(/\./g, '_') === name) return k
     return name
@@ -146,16 +190,22 @@ export class Tools extends Service {
     if (call.args?.__invalid_json !== undefined) return {ok: false, error: '参数不是合法 JSON，请重新生成', summary: `${name} 参数无效`}
     const v = validate(def.parameters, call.args ?? {})
     if (v.error) return {ok: false, error: v.error, summary: `${name} 参数无效`}
-    const authorized = await this.ctx.policy.authorize(def, v.value, t, call.id)
+    let cleanArgs = v.value
+    if (def.schema) {
+      try { cleanArgs = def.schema(cleanArgs) } catch (e: any) {
+        return {ok: false, error: `参数校验未通过：${e?.message || e}`, summary: `${name} 参数无效`}
+      }
+    }
+    const authorized = await this.ctx.policy.authorize(def, cleanArgs, t, call.id)
     if (!authorized) return {ok: false, denied: true, error: '用户或策略拒绝了这次操作。不要重试同样的操作，换一种方式或询问用户。', summary: `${name} 被拒绝`}
     const timeout = AbortSignal.timeout(def.timeoutMs || 60000)
     const signal = AbortSignal.any([t.signal, timeout])
     try {
       const result = await Promise.race([
-        def.run(v.value, {...t, signal}),
+        def.run(cleanArgs, {...t, signal}),
         new Promise((_, reject) => signal.addEventListener('abort', () => reject(new HearthError(t.signal.aborted ? 'E_CANCELLED' : 'E_LIMIT', t.signal.aborted ? '已取消' : '工具执行超时')), {once: true})),
       ])
-      return {ok: true, result, summary: def.summarize?.(v.value, result) || name}
+      return {ok: true, result, summary: def.summarize?.(cleanArgs, result) || name}
     } catch (e) {
       const err = toHearthError(e)
       if (err.code === 'E_CANCELLED') throw err
@@ -163,3 +213,5 @@ export class Tools extends Service {
     }
   }
 }
+
+export {Schema}

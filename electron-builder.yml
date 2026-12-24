@@ -1,0 +1,53 @@
+appId: com.xusulabs.noeflare
+productName: NoefLare
+copyright: Copyright © 2026 NoefLare
+
+asar: false
+compression: maximum
+
+directories:
+  output: dist-release
+  buildResources: assets
+
+files:
+  - package.json
+  - THIRD_PARTY.txt
+  - electron/**/*
+  - dist-web/**/*
+  - assets/**/*
+  - hearth/package.json
+  - hearth/dist/**/*
+  - hearth/skills/**/*
+  - native/win/**/*
+  - "!node_modules/**"
+  - "!native/mac/**"
+  - "!runtime/**"
+  - "!assets/*.icns"
+  - "!dist/**"
+  - "!dist-release/**"
+
+win:
+  icon: assets/NoefLare.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: NoefLare
+  installerLanguages:
+    - zh_CN
+    - en_US
+  language: 2052
+  artifactName: NoefLare-Setup-${version}-${arch}.${ext}
+
+portable:
+  artifactName: NoefLare-Portable-${version}-${arch}.${ext}

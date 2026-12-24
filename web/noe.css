@@ -8,18 +8,18 @@
 .noe-pane{display:flex;flex-direction:column;position:relative;container:noechat / inline-size;width:100%;height:100%;min-height:0;min-width:0;overflow:hidden;background:var(--paper)}
 .noe-row,.noe-head,.noe-author,.noe-btn,.noe-switch,.noe-actions,.noe-presets,.noe-choice,.noe-choice>button:first-child,.noe-inline-command,.noe-target,.noe-tags,.noe-bound,.noe-notice{display:flex;align-items:center;gap:6px}
 .noe-row i{flex:1}
-.noe-ui button{min-width:0;transition:background-color .14s,color .14s}
+.noe-ui button{min-width:0;transition:background-color var(--dur-fast),color var(--dur-fast)}
 .noe-btn{padding:0 8px;height:28px;justify-content:center;flex:none;color:var(--muted);border-radius:7px;font-size:12px;line-height:1.35}
 .noe-btn:not(:has(span)){width:28px;padding:0}
 .noe-btn:not(:disabled):hover,.noe-switch:hover,.noe-choice:hover,.noe-bound:hover{background:var(--pale);color:var(--ink)}
 .noe-btn span,.noe-choice>button:first-child span,.noe-switch span,.noe-head b,.noe-bound span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.noe-btn.noe-solid,.noe-btn.noe-send{background:var(--ink);color:var(--paper);font-weight:530;padding-inline:12px}
+.noe-btn.noe-solid,.noe-btn.noe-send{background:var(--ink);color:var(--paper);font-weight: 500;padding-inline:12px}
 .noe-ui .noe-btn.noe-solid:hover,.noe-ui .noe-btn.noe-send:hover{background:var(--ink);color:var(--paper);opacity:.88}
 .noe-btn.noe-soft{background:var(--noe-soft);color:var(--ink)}
 .noe-ui .noe-btn.noe-send{width:29px;height:29px;border-radius:50%;padding:0}
 .noe-btn.noe-send svg{stroke-width:2;width:16px;height:16px}
 .noe-head{height:44px;flex:none;padding:0 9px;border-bottom:1px solid var(--noe-border);gap:2px}
-.noe-head b,.noe-switch{justify-content:flex-start;flex:1;font-size:13px;font-weight:570}
+.noe-head b,.noe-switch{justify-content:flex-start;flex:1;font-size:13px;font-weight: 500}
 .noe-switch{height:29px;padding:0 7px;border-radius:7px;gap:7px}
 .noe-switch svg:first-child,.noe-author>svg,.noe-start>svg,.noe-inline>.noe-row>svg,.noe-modal>.noe-row>svg{color:var(--point)}
 .noe-switch svg:last-child{width:13px;color:var(--muted)}
@@ -36,7 +36,7 @@
 .noe-log{height:100%;overflow:auto;overscroll-behavior:contain;padding:18px 15px 16px;scrollbar-width:thin;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .noe-start{display:flex;min-height:100%;justify-content:center;align-items:center;flex-direction:column;text-align:center;padding:18px 7px;gap:8px}
 .noe-start>svg{width:23px;height:23px}
-.noe-start strong{font-size:15.5px;font-weight:600}
+.noe-start strong{font-size:15.5px;font-weight: 500}
 .noe-start small{margin:-2px 0 10px;max-width:290px;overflow-wrap:anywhere}
 .noe-start .noe-btn{height:auto;min-height:31px;color:var(--ink);padding:6px 13px;border:1px solid var(--line);background:var(--panel);border-radius:18px;max-width:100%}
 .noe-start .noe-btn span{white-space:normal}
@@ -48,7 +48,7 @@
 .noe-mine details{font-size:12px;color:var(--muted);padding-top:5px}
 .noe-log summary{cursor:pointer}
 .noe-answer,.noe-live{margin:15px 0}
-.noe-author b{font-weight:570}
+.noe-author b{font-weight: 500}
 .noe-author small{font-size:11.5px}
 .noe-live>p,.noe-answer .noe-md{line-height:1.85;margin:8px 0;font-size:13.5px}
 .noe-live>p{white-space:pre-wrap}
@@ -92,7 +92,12 @@
 .noe-diff>div,.noe-append{padding:7px 10px;border-radius:7px;margin:6px 0;white-space:pre-wrap;font-size:13.5px;line-height:1.85}
 .noe-diff>div:first-child{background:var(--point-soft);color:color-mix(in srgb,var(--point) 78%,var(--ink))}
 .noe-diff>div+div,.noe-append{background:var(--ok-bg);color:var(--ok-fg)}
-.noe-diff small{font-weight:580;margin-right:9px;color:inherit}
+.noe-diff small{font-weight: 500;margin-right:9px;color:inherit}
+.noe-inline-diff{padding:8px 11px;border-radius:8px;margin:6px 0;background:color-mix(in srgb,var(--pale) 60%,var(--panel));border:1px solid var(--line-soft)}
+.noe-inline-diff>small{display:block;font-size:11px;font-weight: 500;color:var(--muted);margin-bottom:4px}
+.noe-inline-diff-body{white-space:pre-wrap;font-size:13.5px;line-height:1.85;color:var(--ink)}
+.noe-inline-diff-body del{background:var(--point-soft);color:var(--point);text-decoration:line-through;padding:1px 3px;border-radius:3px}
+.noe-inline-diff-body ins{background:var(--ok-bg);color:var(--ok-fg);text-decoration:none;padding:1px 3px;border-radius:3px;font-weight: 500}
 .noe-proposal>.noe-row{flex-wrap:wrap;margin-top:9px}
 .noe-proposal>.noe-row small{color:var(--ok-fg)}
 .noe-proposal[data-status=stale]>.noe-row small{color:var(--point)}
@@ -114,7 +119,7 @@
 .noe-exploration .noe-actions .noe-btn.noe-solid{margin-left:9px;font-size:12px;padding:0 11px}
 #body .ProseMirror>.noe-inline-host{margin:8px 0 18px;white-space:normal}
 .noe-inline{padding:12px 14px 8px;border:1px solid var(--point-border);border-radius:13px;background:var(--panel);box-shadow:var(--shadow-pill);max-width:100%;user-select:text;-webkit-user-select:text}
-.noe-inline>.noe-row>strong{font-size:13px;font-weight:610}
+.noe-inline>.noe-row>strong{font-size:13px;font-weight: 500}
 .noe-inline>.noe-row>small{margin-left:4px}
 .noe-inline>.noe-row:first-child svg,.noe-modal>.noe-row:first-child>svg{color:var(--point)}
 .noe-presets{margin:8px 0 10px}

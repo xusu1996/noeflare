@@ -1,4 +1,5 @@
 import {Context, Service} from 'cordis'
+import type Schema from 'schemastery'
 import {HearthError, fail, toHearthError} from '../core/errors.ts'
 
 export const PROTOCOL_VERSION = 'noe/1'
@@ -31,6 +32,8 @@ export interface MethodOptions {
   /** Surface that may call this method. `host` methods are refused from the UI channel tag. */
   audience?: 'ui' | 'host'
   description?: string
+  plugin?: string
+  schema?: Schema<any>
 }
 
 /** NDJSON over a pair of streams: one JSON-RPC message per line. */
@@ -118,7 +121,12 @@ export class Rpc extends Service {
   }
 
   list() {
-    return [...this.methods.entries()].map(([name, m]) => ({name, audience: m.options.audience || 'ui', description: m.options.description}))
+    return [...this.methods.entries()].map(([name, m]) => ({
+      name,
+      audience: m.options.audience || 'ui',
+      description: m.options.description,
+      plugin: m.options.plugin || 'core',
+    }))
   }
 
   /** Fire-and-forget notification to the client (UI/host). */
@@ -144,7 +152,11 @@ export class Rpc extends Service {
   async call(method: string, params: any = {}) {
     const entry = this.methods.get(method)
     if (!entry) fail('E_NOT_FOUND', '未知方法 ' + method)
-    return entry!.handler(params ?? {}, {method})
+    let clean = params ?? {}
+    if (entry!.options.schema) {
+      try { clean = entry!.options.schema(clean) } catch (e: any) { fail('E_INVALID', `参数错误 (${method})：${e?.message || e}`) }
+    }
+    return entry!.handler(clean, {method})
   }
 
   private async receive(msg: JsonRpcMessage) {
@@ -166,7 +178,10 @@ export class Rpc extends Service {
       reply({result: result === undefined ? null : result})
     } catch (e) {
       const err = toHearthError(e)
-      if (err.code === 'E_INTERNAL') this.ctx.emit('hearth/log' as any, 'error', `${msg.method}: ${err.stack || err.message}`)
+      if (err.code === 'E_INTERNAL') {
+        this.ctx.logger?.('hearth')?.error?.(`${msg.method}: ${err.stack || err.message}`)
+        this.ctx.emit('hearth/log' as any, 'error', `${msg.method}: ${err.stack || err.message}`)
+      }
       reply({error: err.toJSON()})
     }
   }

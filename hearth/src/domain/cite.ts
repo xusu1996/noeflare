@@ -13,7 +13,7 @@ export interface CiteItem {
   quote: string | null
   status: CiteStatus
   index: number
-  fuelText?: string
+  corpusText?: string
   hint?: string
 }
 
@@ -25,11 +25,11 @@ const norm = (s: string) => s.normalize('NFKC').replace(/\s+/g, '').replace(/[�
 
 /**
  * Verbatim citation checks. A quoted span tied to `[@q-…]` must appear exactly
- * (ignoring whitespace and trailing sentence punctuation) in the referenced fuel.
+ * (ignoring whitespace and trailing sentence punctuation) in the referenced corpus item.
  * This runs locally and is also the gate that keeps models from inventing quotes.
  */
 export class Cite extends Service {
-  static inject = ['fuel']
+  static inject = ['corpus']
   constructor(ctx: Context) { super(ctx, 'cite') }
 
   async check(text: string): Promise<{ok: boolean, items: CiteItem[]}> {
@@ -40,19 +40,19 @@ export class Cite extends Service {
       const quote = m[2]
       const markerAt = m.index! + m[0].lastIndexOf('[@')
       covered.add(markerAt)
-      const fuel = await this.ctx.fuel.tryGet(qid)
-      if (!fuel) { items.push({qid, quote, status: 'missing', index: m.index!, hint: '引用的语料不存在'}); continue }
+      const entry = await this.ctx.corpus.tryGet(qid)
+      if (!entry) { items.push({qid, quote, status: 'missing', index: m.index!, hint: '引用的语料不存在'}); continue }
       const q = norm(quote)
-      if (norm(fuel.text).includes(q)) items.push({qid, quote, status: 'ok', index: m.index!, fuelText: fuel.text})
-      else if (fuel.context && norm(fuel.context).includes(q)) items.push({qid, quote, status: 'ok-context', index: m.index!, fuelText: fuel.text, hint: '出自语料的所在原文'})
-      else items.push({qid, quote, status: 'mismatch', index: m.index!, fuelText: fuel.text, hint: '引号内文字与语料原文不一致'})
+      if (norm(entry.text).includes(q)) items.push({qid, quote, status: 'ok', index: m.index!, corpusText: entry.text})
+      else if (entry.context && norm(entry.context).includes(q)) items.push({qid, quote, status: 'ok-context', index: m.index!, corpusText: entry.text, hint: '出自语料的所在原文'})
+      else items.push({qid, quote, status: 'mismatch', index: m.index!, corpusText: entry.text, hint: '引号内文字与语料原文不一致'})
     }
     for (const m of text.matchAll(MARKER)) {
       if (covered.has(m.index!)) continue
       const qid = m[1].toLowerCase()
-      const fuel = await this.ctx.fuel.tryGet(qid)
-      items.push(fuel
-        ? {qid, quote: null, status: 'reference', index: m.index!, fuelText: fuel.text, hint: '未加引号的出处标注（转述）'}
+      const entry = await this.ctx.corpus.tryGet(qid)
+      items.push(entry
+        ? {qid, quote: null, status: 'reference', index: m.index!, corpusText: entry.text, hint: '未加引号的出处标注（转述）'}
         : {qid, quote: null, status: 'missing', index: m.index!, hint: '引用的语料不存在'})
     }
     items.sort((a, b) => a.index - b.index)

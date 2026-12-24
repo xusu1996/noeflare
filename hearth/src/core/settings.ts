@@ -10,43 +10,64 @@ declare module 'cordis' {
   }
 }
 
+export type ReasoningEffort = 'off' | 'low' | 'medium' | 'high'
+export type StepDisplay = 'compact' | 'standard' | 'detailed'
+export type StepCollapse = 'after_done' | 'always_collapse' | 'always_expand'
+
 export interface KernelPermissions {
   sendNotes: boolean
   allowWorkspaceRead: boolean
-  allowFuelSearch: boolean
+  allowCorpusSearch: boolean
+  /** Deprecated alias kept in sync with allowCorpusSearch for backward compatibility. */
+  allowFuelSearch?: boolean
   allowWebPageContext: boolean
+  allowWebSearch: boolean
+  allowShellExec: boolean
+  allowLocalFiles: boolean
 }
 
 export interface KernelSettings {
-  schema: 1
+  schema: 2
   policy: PolicyPreset
   provider: string
   model: string
-  stepDisplay: 'compact' | 'standard' | 'detailed'
+  reasoningEffort: ReasoningEffort
+  stepDisplay: StepDisplay
+  stepCollapse: StepCollapse
   speakingRate: number
-  customBaseUrl: string
-  customModel: string
+  /**
+   * `0` = Auto-scale dynamically to 75% of the active model's contextWindow
+   * (e.g. ~98K on 128K DeepSeek, ~786K on 1M Gemini). Custom range: 16000..950000.
+   */
   autoCompactTokens: number
+  disabledSkills: string[]
+  includeSharedSkills: boolean
   permissions: KernelPermissions
 }
 
 const DEFAULT_PERMISSIONS: KernelPermissions = {
-  sendNotes: false,
+  sendNotes: true,
   allowWorkspaceRead: true,
+  allowCorpusSearch: true,
   allowFuelSearch: true,
   allowWebPageContext: true,
+  allowWebSearch: true,
+  allowShellExec: true,
+  allowLocalFiles: true,
 }
 
 const DEFAULTS: KernelSettings = {
-  schema: 1,
+  schema: 2,
   policy: 'suggest',
-  provider: 'deepseek',
-  model: '',
-  stepDisplay: 'standard',
+  provider: 'magpie',
+  model: 'deepseek/deepseek-flash',
+  reasoningEffort: 'medium',
+  stepDisplay: 'compact',
+  stepCollapse: 'after_done',
   speakingRate: 240,
-  customBaseUrl: '',
-  customModel: '',
-  autoCompactTokens: 24000,
+  autoCompactTokens: 0,
+  disabledSkills: [],
+  includeSharedSkills: true,
   permissions: DEFAULT_PERMISSIONS,
 }
 
@@ -65,11 +86,31 @@ export class Settings extends Service {
 
   async get(): Promise<KernelSettings> {
     if (!this.cache) {
-      const saved = await readJSON<Partial<KernelSettings>>(this.file, {})
+      const saved = await readJSON<any>(this.file, {})
+      // Smoothly migrate schema v1's hardcoded 32k compaction cap to v2 dynamic model-window scaling (0)
+      let autoCompactTokens = typeof saved.autoCompactTokens === 'number' ? saved.autoCompactTokens : this.defaults.autoCompactTokens
+      if ((!saved.schema || saved.schema < 2) && autoCompactTokens === 32000) {
+        autoCompactTokens = 0
+      }
+      const savedPerms = saved.permissions || {}
+      const corpusPerm = typeof savedPerms.allowCorpusSearch === 'boolean'
+        ? savedPerms.allowCorpusSearch
+        : (typeof savedPerms.allowFuelSearch === 'boolean' ? savedPerms.allowFuelSearch : true)
       this.cache = {
         ...this.defaults,
         ...saved,
-        permissions: {...DEFAULT_PERMISSIONS, ...(this.defaults.permissions || {}), ...(saved.permissions || {})},
+        schema: 2,
+        autoCompactTokens,
+        permissions: {
+          ...DEFAULT_PERMISSIONS,
+          ...(this.defaults.permissions || {}),
+          ...savedPerms,
+          allowCorpusSearch: corpusPerm,
+          allowFuelSearch: corpusPerm,
+        },
+      }
+      if (!saved.schema || saved.schema < 2) {
+        await writeJSON(this.file, this.cache).catch(() => {})
       }
     }
     return this.cache
@@ -77,43 +118,58 @@ export class Settings extends Service {
 
   async update(patch: Partial<KernelSettings>) {
     return this.lock.run('settings', async () => {
-      const next = {...(await this.get())}
+      const next = {...(await this.get()), schema: 2 as const}
       if (patch.policy !== undefined) {
         if (!['suggest', 'draft', 'managed'].includes(patch.policy)) fail('E_INVALID', '未知的自主程度')
         next.policy = patch.policy
       }
       if (patch.provider !== undefined) next.provider = String(patch.provider)
       if (patch.model !== undefined) next.model = String(patch.model)
+      if (patch.reasoningEffort !== undefined) {
+        if (!['off', 'low', 'medium', 'high'].includes(patch.reasoningEffort)) fail('E_INVALID', '未知的思考深度')
+        next.reasoningEffort = patch.reasoningEffort
+      }
       if (patch.stepDisplay !== undefined) {
         if (!['compact', 'standard', 'detailed'].includes(patch.stepDisplay)) fail('E_INVALID', '未知的步骤展示方式')
         next.stepDisplay = patch.stepDisplay
+      }
+      if (patch.stepCollapse !== undefined) {
+        if (!['after_done', 'always_collapse', 'always_expand'].includes(patch.stepCollapse)) fail('E_INVALID', '未知的收起时机')
+        next.stepCollapse = patch.stepCollapse
       }
       if (patch.speakingRate !== undefined) {
         const r = Number(patch.speakingRate)
         if (!Number.isFinite(r) || r < 80 || r > 600) fail('E_INVALID', '语速应在 80～600 字/分钟之间')
         next.speakingRate = Math.round(r)
       }
-      if (patch.customBaseUrl !== undefined) {
-        const url = String(patch.customBaseUrl || '').trim()
-        if (url && !/^https?:\/\/\S+$/i.test(url)) fail('E_INVALID', '自定义 API 地址须以 http:// 或 https:// 开头')
-        next.customBaseUrl = url.replace(/\/+$/, '')
-      }
-      if (patch.customModel !== undefined) {
-        next.customModel = String(patch.customModel || '').trim().slice(0, 120)
-      }
       if (patch.autoCompactTokens !== undefined) {
         const t = Number(patch.autoCompactTokens)
-        if (!Number.isFinite(t) || t < 6000 || t > 120000) fail('E_INVALID', '自动压缩阈值应在 6000～120000 tokens 之间')
+        if (!Number.isFinite(t) || (t !== 0 && (t < 16000 || t > 950000))) {
+          fail('E_INVALID', '自动压缩阈值应为 0（跟随模型窗口）或在 16000～950000 tokens 之间')
+        }
         next.autoCompactTokens = Math.round(t)
       }
+      if (patch.disabledSkills !== undefined) {
+        if (!Array.isArray(patch.disabledSkills)) fail('E_INVALID', 'disabledSkills 必须是数组')
+        next.disabledSkills = [...new Set(patch.disabledSkills.map(x => String(x || '').trim()).filter(Boolean))]
+      }
+      if (patch.includeSharedSkills !== undefined) {
+        next.includeSharedSkills = Boolean(patch.includeSharedSkills)
+      }
       if (patch.permissions !== undefined && typeof patch.permissions === 'object') {
-        next.permissions = {
-          ...next.permissions,
-          ...(typeof patch.permissions.sendNotes === 'boolean' ? {sendNotes: patch.permissions.sendNotes} : {}),
-          ...(typeof patch.permissions.allowWorkspaceRead === 'boolean' ? {allowWorkspaceRead: patch.permissions.allowWorkspaceRead} : {}),
-          ...(typeof patch.permissions.allowFuelSearch === 'boolean' ? {allowFuelSearch: patch.permissions.allowFuelSearch} : {}),
-          ...(typeof patch.permissions.allowWebPageContext === 'boolean' ? {allowWebPageContext: patch.permissions.allowWebPageContext} : {}),
+        const merged = {...next.permissions}
+        const p = patch.permissions as any
+        for (const k of ['sendNotes', 'allowWorkspaceRead', 'allowWebPageContext', 'allowWebSearch', 'allowShellExec', 'allowLocalFiles'] as const) {
+          if (typeof p[k] === 'boolean') merged[k] = p[k]
         }
+        if (typeof p.allowCorpusSearch === 'boolean') {
+          merged.allowCorpusSearch = p.allowCorpusSearch
+          merged.allowFuelSearch = p.allowCorpusSearch
+        } else if (typeof p.allowFuelSearch === 'boolean') {
+          merged.allowCorpusSearch = p.allowFuelSearch
+          merged.allowFuelSearch = p.allowFuelSearch
+        }
+        next.permissions = merged
       }
       await writeJSON(this.file, next)
       this.cache = next

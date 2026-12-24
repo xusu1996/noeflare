@@ -3,7 +3,7 @@ import { diffChars, diffLines } from 'diff'
 
 // Read tokens, never render Markdown as HTML. Only this small, attribute-free
 // subset can become formatting; arbitrary tags remain literal editable text.
-const md = new MarkdownIt('commonmark', { html: false, linkify: false }).enable('strikethrough')
+const md = new MarkdownIt('commonmark', { html: false, linkify: false }).enable(['strikethrough', 'table'])
 const inlineTags = { u: 'underline', mark: 'highlight', strong: 'bold', em: 'italic', s: 'strike' }
 md.inline.ruler.before('autolink', 'ink_format', (state, silent) => {
   if (state.src[state.pos] !== '<') return false
@@ -49,7 +49,7 @@ function codeFence(text, min) {
 
 function publicStyle(node) {
   // Source boundaries must never introduce visible Markdown delimiters.
-  return (node.marks || []).filter(m => m.type !== 'shijuMark')
+  return (node.marks || []).filter(m => m.type !== 'corpusMark' && m.type !== 'shijuMark')
 }
 function renderInline(children) {
   const runs = []
@@ -95,6 +95,19 @@ function renderInline(children) {
   return literalLine(line)
 }
 
+function allowedImageURL(value) {
+  if (typeof value !== 'string' || !value.trim() || /[\u0000-\u001f\u007f]/.test(value)) return ''
+  const v = value.trim()
+  if (/^data:image\/[a-z0-9+.-]+;base64,/i.test(v)) return v
+  if (/^file:\/\//i.test(v)) return v
+  if (/^\.noeflare\/assets\/[^?#\\]+$/i.test(v)) return v
+  return allowedURL(v)
+}
+
+function escapeCell(text) {
+  return String(text ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim()
+}
+
 function renderBlock(n) {
   const children = n.content || []
   switch (n.type) {
@@ -104,6 +117,29 @@ function renderBlock(n) {
     case 'horizontalRule': return '---'
     case 'hardBreak': return '\n'
     case 'text': return textEscape(n.text)
+    case 'image': {
+      const src = allowedImageURL(n.attrs?.src)
+      if (!src) return ''
+      const alt = String(n.attrs?.alt || '').replace(/[\]\r\n]/g, ' ').trim()
+      return `![${alt}](${src})`
+    }
+    case 'callout': {
+      const inner = children.map(renderBlock).join('\n\n').split('\n').map(line => '> ' + line).join('\n')
+      return `> [!NOTE]\n${inner}`
+    }
+    case 'table': {
+      const rows = children.filter(r => r.type === 'tableRow')
+      if (!rows.length) return ''
+      const toLine = row => '| ' + (row.content || []).map(cell => {
+        const inner = (cell.content || []).map(p => renderInline(p.content || [])).join(' ')
+        return escapeCell(inner)
+      }).join(' | ') + ' |'
+      const colCount = Math.max(1, ...rows.map(r => (r.content || []).length))
+      const sep = '| ' + Array.from({ length: colCount }, () => '---').join(' | ') + ' |'
+      const out = [toLine(rows[0]), sep]
+      for (const r of rows.slice(1)) out.push(toLine(r))
+      return out.join('\n')
+    }
     case 'blockquote': return children.map(renderBlock).join('\n\n').split('\n').map(line => '> ' + line).join('\n')
     case 'codeBlock': {
       const body = children.map(c => c.text || '').join('')
@@ -205,7 +241,8 @@ function normalizeList(n) {
 }
 
 const blocks = { paragraph:'paragraph', heading:'heading', blockquote:'blockquote',
-  bullet_list:'bulletList', ordered_list:'orderedList', list_item:'listItem' }
+  bullet_list:'bulletList', ordered_list:'orderedList', list_item:'listItem',
+  table:'table', thead:'thead', tbody:'tbody', tr:'tableRow', th:'tableHeader', td:'tableCell' }
 function parseBlocks(source) {
   const root = { type:'doc', content:[] }
   const stack = [root]
@@ -217,7 +254,22 @@ function parseBlocks(source) {
           stack.at(-3)?.type === 'bulletList' && /^\[[ xX]\](?:\s|$)/.test(t.content)) {
         parent.task = t.content[1] !== ' '
       }
-      if (t.content !== '<br>') node.content = parseInline(t.children || [])
+      // Standalone markdown image line -> block image node!
+      const kids = t.children || []
+      if (node.type === 'paragraph' && parent?.type === 'doc' && kids.length === 1 && kids[0].type === 'image') {
+        const src = allowedImageURL(kids[0].attrGet('src'))
+        if (src) {
+          node.type = 'image'
+          node.attrs = { src, alt: kids[0].content || '' }
+          delete node.content
+          continue
+        }
+      }
+      if (node.type === 'tableHeader' || node.type === 'tableCell') {
+        node.content = [{ type: 'paragraph', ...(t.content ? { content: parseInline(kids) } : {}) }]
+        continue
+      }
+      if (t.content !== '<br>') node.content = parseInline(kids)
     } else if (t.type === 'hr') node.content.push({ type:'horizontalRule' })
     else if (t.type === 'fence' || t.type === 'code_block') {
       const text = t.content.replace(/\n$/, '')
@@ -225,19 +277,42 @@ function parseBlocks(source) {
       node.content.push({ type:'codeBlock', attrs:{language:/^[\w+#.-]{1,64}$/.test(lang) ? lang : null},
         ...(text ? { content:[{type:'text',text}] } : {}) })
     } else if (t.type.endsWith('_open')) {
-      const type = blocks[t.type.slice(0, -5)]
+      const raw = t.type.slice(0, -5)
+      if (raw === 'thead' || raw === 'tbody') { stack.push({ type: '__skip__', content: [] }); continue }
+      const type = blocks[raw]
+      if (!type) { stack.push({ type: '__skip__', content: [] }); continue }
       const open = { type, content:[] }
       if (type === 'heading') open.attrs = { level: Math.min(Number(t.tag.slice(1)), 3) }
       if (type === 'orderedList') open.attrs = { start: Number(t.attrGet('start') ?? 1) }
       stack.push(open)
     } else if (t.type.endsWith('_close')) {
-      stack.pop()
+      const popped = stack.pop()
       const parent = stack.at(-1)
-      if (node.type === 'bulletList' || node.type === 'orderedList') {
-        parent.content.push(...normalizeList(node))
+      if (popped.type === '__skip__') {
+        if (parent) parent.content.push(...popped.content)
+        continue
+      }
+      if (popped.type === 'bulletList' || popped.type === 'orderedList') {
+        parent.content.push(...normalizeList(popped))
+      } else if (popped.type === 'blockquote') {
+        if (!popped.content.length) popped.content.push({type:'paragraph'})
+        const firstP = popped.content[0]
+        const firstTxt = firstP?.type === 'paragraph' && firstP.content?.[0]?.type === 'text' ? firstP.content[0].text : ''
+        if (/^\[!NOTE\]\s*$/i.test(firstTxt)) {
+          popped.type = 'callout'
+          popped.content.shift()
+          if (!popped.content.length) popped.content.push({type:'paragraph'})
+        } else if (/^\[!NOTE\]\s+/i.test(firstTxt)) {
+          popped.type = 'callout'
+          firstP.content[0].text = firstTxt.replace(/^\[!NOTE\]\s+/i, '')
+        }
+        parent.content.push(popped)
       } else {
-        if (node.type === 'blockquote' && !node.content.length) node.content.push({type:'paragraph'})
-        parent.content.push(node)
+        if ((popped.type === 'tableHeader' || popped.type === 'tableCell') && !popped.content.length) {
+          popped.content.push({ type: 'paragraph' })
+        }
+        if (popped.type === 'table' && !popped.content.length) continue
+        parent.content.push(popped)
       }
     }
   }
@@ -255,7 +330,7 @@ function flatten(doc) {
   function walk(node, parent) {
     if (node.type === 'text') {
       const {text, marks} = node
-      const qid = marks?.find(m => m.type === 'shijuMark')?.attrs?.qid
+      const qid = marks?.find(m => m.type === 'corpusMark' || m.type === 'shijuMark')?.attrs?.qid
       runs.push({ from:length, to:length+text.length, qid, node, parent })
       push(text)
     } else if (node.type === 'hardBreak') push('\n')
@@ -343,7 +418,7 @@ function reinstateSources(previousDoc, nextDoc) {
     function splitAt(end, qid) {
       if (end <= start) return
       const item = { ...run.node, text: run.node.text.slice(start - run.from, end - run.from) }
-      if (qid) item.marks = [...(item.marks || []), { type:'shijuMark', attrs:{qid} }]
+      if (qid) item.marks = [...(item.marks || []), { type:'corpusMark', attrs:{qid} }]
       pieces.push(item)
       start = end
     }

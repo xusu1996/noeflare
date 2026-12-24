@@ -3,7 +3,7 @@ import {readdir, unlink} from 'node:fs/promises'
 import {join} from 'node:path'
 import {fail} from '../core/errors.ts'
 import {readJSON, writeJSON, shortId, now, KeyedMutex} from '../core/util.ts'
-import {replaceBlocks} from '../domain/markdown.ts'
+import {applyBlockEdits, type EditOp} from '../domain/markdown.ts'
 
 declare module 'cordis' {
   interface Context {
@@ -18,6 +18,7 @@ export type ProposalStatus = 'pending' | 'accepted' | 'rejected' | 'stale' | 'un
 export type ProposalOrigin = 'micro' | 'thread' | 'exploration' | 'user'
 
 export interface ProposalEdit {
+  op?: EditOp
   blockId: string
   blockHash: string
   hint: number
@@ -28,12 +29,13 @@ export interface ProposalEdit {
 export interface Proposal {
   id: string
   spaceId: string
-  target: {kind: 'work', workId: string, title: string} | {kind: 'memory', scope: 'profile' | 'space'}
+  target: {kind: 'work', workId: string, title: string} | {kind: 'memory', scope: 'profile' | 'space', mode?: 'append' | 'replace'}
   origin: ProposalOrigin
   sessionId: string | null
   runId: string | null
   baseVersion: string | null
   edits: ProposalEdit[]
+  newTitle?: string
   append?: string
   rationale: string
   warnings: string[]
@@ -97,44 +99,57 @@ export class Proposals extends Service {
     return out.sort((a, b) => b.createdAt - a.createdAt)
   }
 
-  async createWorkEdit(input: {spaceId: string, workId: string, edits: {blockId: string, after: string}[], rationale?: string, origin: ProposalOrigin, sessionId?: string | null, runId?: string | null}) {
-    if (!Array.isArray(input.edits) || !input.edits.length) fail('E_INVALID', '至少需要一处修改')
-    if (input.edits.length > 12) fail('E_LIMIT', '一次建议最多修改 12 个段落')
+  async createWorkEdit(input: {
+    spaceId: string
+    workId: string
+    edits: {blockId: string, op?: EditOp, after?: string}[]
+    newTitle?: string
+    rationale?: string
+    origin: ProposalOrigin
+    sessionId?: string | null
+    runId?: string | null
+  }) {
+    const hasTitle = typeof input.newTitle === 'string' && input.newTitle.trim().length > 0
+    if ((!Array.isArray(input.edits) || !input.edits.length) && !hasTitle) {
+      fail('E_INVALID', '至少需要一处修改或新标题')
+    }
+    if ((input.edits || []).length > 16) fail('E_LIMIT', '一次建议最多修改 16 处')
     const doc = await this.ctx.works.read(input.spaceId, input.workId)
-    const seen = new Set<string>()
     const edits: ProposalEdit[] = []
     const warnings: string[] = []
     const problems: string[] = []
-    for (const e of input.edits) {
-      if (seen.has(e.blockId)) fail('E_INVALID', `段落 ${e.blockId} 重复出现`)
-      seen.add(e.blockId)
+    for (const e of (input.edits || [])) {
+      const op: EditOp = e.op && ['replace', 'insert_after', 'insert_before', 'delete'].includes(e.op) ? e.op : 'replace'
       const index = doc.blocks.findIndex(b => b.id === e.blockId)
       if (index < 0) fail('E_INVALID', `段落 ${e.blockId} 不存在。请先用 work_read 读取最新段落编号。`)
       const block = doc.blocks[index]
-      const after = String(e.after ?? '')
+      const after = op === 'delete' ? '' : String(e.after ?? '')
       if (after.length > MAX_AFTER) fail('E_LIMIT', `段落 ${e.blockId} 的改写过长`)
-      if (after.trim() === block.text.trim()) continue
-      const check = await this.ctx.cite.validateEdit(block.text, after)
+      if (op === 'replace' && after.trim() === block.text.trim()) continue
+      if ((op === 'insert_after' || op === 'insert_before') && !after.trim()) continue
+      const check = await this.ctx.cite.validateEdit(op === 'insert_after' || op === 'insert_before' ? '' : block.text, after)
       for (const p of check.problems) problems.push(`${e.blockId}：「${p.quote ?? ''}」[@${p.qid}] ${p.hint}`)
       for (const d of check.dropped) warnings.push(`${e.blockId} 删去了原话「${d.quote}」[@${d.qid}]`)
-      edits.push({blockId: block.id, blockHash: block.hash, hint: index, before: block.text, after})
+      edits.push({op, blockId: block.id, blockHash: block.hash, hint: index, before: block.text, after})
     }
     if (problems.length) fail('E_INVALID', '引用核对未通过，原话必须与语料逐字一致，且只能引用已存在的语料：\n' + problems.join('\n'), {problems})
-    if (!edits.length) fail('E_INVALID', '改写与原文相同，没有可提交的修改')
+    const cleanTitle = hasTitle ? input.newTitle!.trim().slice(0, 100) : undefined
+    if (!edits.length && (!cleanTitle || cleanTitle === doc.title)) fail('E_INVALID', '改写与原文相同，没有可提交的修改')
     const p: Proposal = {
       id: shortId('pr'), spaceId: input.spaceId, target: {kind: 'work', workId: doc.id, title: doc.title},
       origin: input.origin, sessionId: input.sessionId || null, runId: input.runId || null, baseVersion: doc.version,
-      edits, rationale: (input.rationale || '').slice(0, 1000), warnings, status: 'pending', createdAt: now(),
+      edits, ...(cleanTitle ? {newTitle: cleanTitle} : {}), rationale: (input.rationale || '').slice(0, 1000), warnings, status: 'pending', createdAt: now(),
     }
     return this.save(p)
   }
 
-  async createMemoryAppend(input: {spaceId: string, scope: 'profile' | 'space', text: string, rationale?: string, origin: ProposalOrigin, sessionId?: string | null, runId?: string | null}) {
+  async createMemoryAppend(input: {spaceId: string, scope: 'profile' | 'space', mode?: 'append' | 'replace', text: string, rationale?: string, origin: ProposalOrigin, sessionId?: string | null, runId?: string | null}) {
     const text = String(input.text || '').trim()
+    const mode = input.mode === 'replace' ? 'replace' : 'append'
     if (!text) fail('E_INVALID', '记忆内容不能为空')
-    if (text.length > 1200) fail('E_LIMIT', '一次记忆建议不超过 1200 字')
+    if (text.length > (mode === 'replace' ? 8000 : 1200)) fail('E_LIMIT', '记忆内容过长')
     const p: Proposal = {
-      id: shortId('pr'), spaceId: input.spaceId, target: {kind: 'memory', scope: input.scope}, origin: input.origin,
+      id: shortId('pr'), spaceId: input.spaceId, target: {kind: 'memory', scope: input.scope, mode}, origin: input.origin,
       sessionId: input.sessionId || null, runId: input.runId || null, baseVersion: null, edits: [], append: text,
       rationale: (input.rationale || '').slice(0, 1000), warnings: [], status: 'pending', createdAt: now(),
     }
@@ -146,16 +161,27 @@ export class Proposals extends Service {
       const p = await this.get(spaceId, id)
       if (p.status !== 'pending') fail('E_CONFLICT', '这条建议已处理过：' + p.status)
       if (p.target.kind === 'memory') {
-        await this.ctx.memory.append(p.target.scope, spaceId, p.append!)
+        if (p.target.mode === 'replace') await this.ctx.memory.replace(p.target.scope, spaceId, p.append!)
+        else await this.ctx.memory.append(p.target.scope, spaceId, p.append!)
       } else {
         const doc = await this.ctx.works.read(spaceId, p.target.workId)
-        const body = replaceBlocks(doc.body, p.edits.map(e => ({hash: e.blockHash, hint: e.hint, after: e.after})))
-        if (body === null) {
-          p.status = 'stale'
-          p.resolvedAt = now()
-          await this.save(p)
-          await this.audit(p, 'stale')
-          fail('E_CONFLICT', '建议针对的段落已被修改，为避免覆盖你的新内容，这条建议已失效')
+        let body: string | null = doc.body
+        if (p.edits.length) {
+          body = applyBlockEdits(doc.body, p.edits.map(e => ({op: e.op || 'replace', hash: e.blockHash, hint: e.hint, after: e.after})))
+          if (body === null) {
+            p.status = 'stale'
+            p.resolvedAt = now()
+            await this.save(p)
+            await this.audit(p, 'stale')
+            fail('E_CONFLICT', '建议针对的段落已被修改，为避免覆盖你的新内容，这条建议已失效')
+          }
+        }
+        if (p.newTitle && body !== null) {
+          if (/^\s*#\s+[^\n]+/.test(body)) {
+            body = body.replace(/^\s*#\s+[^\n]+/, '# ' + p.newTitle)
+          } else {
+            body = '# ' + p.newTitle + '\n\n' + body
+          }
         }
         const written = await this.ctx.works.write(spaceId, doc.id, {body: body!}, {expectVersion: doc.version, reason: 'proposal:' + p.id})
         p.preVersion = doc.version

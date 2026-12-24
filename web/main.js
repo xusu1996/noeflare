@@ -1,16 +1,17 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
-import './noeflare-splash.js'
 import { noe } from './hearth.js'
 import { fileWorkspace } from './files.js'
 import { createLibrary } from './library.js'
 import { createStudio, used, blank } from './editor.js'
 import { plainText, exportMarkdown, fromMarkdown } from './markdown.js'
 import { $, el, action, dialog, toast, report, openMenu, run } from './ui.js'
+import { fmtShortcut } from './platform.js'
 import { AppShell } from './AppShell.jsx'
+import { mountLaunchSplash, getSplashPrefs, saveSplashPrefs, syncAppThemeCache } from './splash-themes.js'
 
-const bridge = window.webkit?.messageHandlers?.shiju
+const bridge = window.webkit?.messageHandlers?.noeflare
 const native = !!bridge
 const call = async (op, data = {}) => {
   if (!native) throw Error('请在 NoefLare 桌面应用中运行。')
@@ -28,10 +29,21 @@ const dateFmt = t => new Date(t).toLocaleString('zh-CN', { year: 'numeric', mont
 const kinds = { article: '文章', script: '口播脚本' }
 const stages = { draft: '草稿', final: '已定稿', published: '已发布', archived: '已归档', trash: '回收站' }
 
-let lib, studio, quotes = [], db, current, usedIds = new Set(), revision = 0, saved = 0, task = null, delay
+let lib, studio, corpus = [], db, current, usedIds = new Set(), revision = 0, saved = 0, task = null, delay
 let prefs = { startup: 'split', icon: 'core', displayName: '本地用户', engine: 'magpie' }
 let layout = {}, layoutDelay, layoutPending = false, fatal = false
-let draggingQuote = null
+let draggingCorpus = null
+
+function normalizeDocMarks(node) {
+  if (!node || typeof node !== 'object') return node
+  if (Array.isArray(node.marks)) {
+    for (const m of node.marks) {
+      if (m && m.type === 'shijuMark') m.type = 'corpusMark'
+    }
+  }
+  if (Array.isArray(node.content)) node.content.forEach(normalizeDocMarks)
+  return node
+}
 
 function remember(change) {
   if (Object.entries(change).every(([k, v]) => layout[k] === v)) return
@@ -65,9 +77,9 @@ function restoreCursor(work, last) {
   requestAnimationFrame(() => { if (current === work) $('#canvas').scrollTop = last.scroll ?? last.top ?? 0 })
 }
 
-const byId = id => quotes.find(x => x.id === id)
+const byId = id => corpus.find(x => x.id === id)
 const lookup = (id, d = current) => d.sources?.[id] || byId(id)
-const resolveQuotes = d => [...used(d.doc)].map(id => lookup(id, d)).filter(Boolean)
+const resolveCorpus = d => [...used(d.doc)].map(id => lookup(id, d)).filter(Boolean)
 const name = d => d?.title?.trim() || '未命名' + (kinds[d?.kind] || '稿件')
 const recent = () => [...db.works].sort((a, b) => b.updatedAt - a.updatedAt)
 const writable = d => d && ['draft', 'final', 'published'].includes(d.status)
@@ -77,7 +89,7 @@ const files = fileWorkspace({
   native, call, notify, flush, openWork,
   bind: x => { if (noe.connected) mark(x) },
   db: () => db, empty,
-  validate: doc => studio.editor.schema.nodeFromJSON(doc).check(),
+  validate: doc => { normalizeDocMarks(doc); return studio.editor.schema.nodeFromJSON(doc).check() },
   save: async () => { dirty(); return save() }
 })
 const mark = x => noe.connected ? noe.mark(x) : files.mark(x)
@@ -138,7 +150,7 @@ async function flush() {
 
 function usage(ids) {
   usedIds = ids
-  lib?.update(quotes, ids)
+  lib?.update(corpus, ids)
 }
 
 function changed(ids) {
@@ -161,6 +173,7 @@ function openWork(d, focus = false) {
 }
 function openBound(d, focus = false) {
   if (!writable(d)) return
+  normalizeDocMarks(d.doc)
   studio.flushRaw()
   if (current === d && JSON.stringify(studio.editor.getJSON()) === JSON.stringify(d.doc) && $('#title').value === d.title) {
     d.openedAt = Date.now(); restoreCursor(d, d.position); notify(); return
@@ -211,20 +224,25 @@ async function copy(text) {
   } catch (e) { report(e) }
 }
 
-async function exportQuotes(values) {
+async function exportCorpus(values) {
   try {
-    if (!values.length) { toast('没有可导出的摘录'); return }
+    if (!values.length) { toast('没有可导出的语料'); return }
     if (!await lib.flush()) return
     await call('export', { ids: values.map(q => q.id) })
     toast('已导出语料 Markdown')
   } catch (e) { report(e) }
 }
 
-async function updateQuote(q) {
+async function updateCorpusItem(q) {
   try {
-    if (!byId(q.id)) throw Error('未找到这条摘录。')
-    const value = await call('update', q)
-    quotes = quotes.map(old => old.id === q.id ? value : old)
+    if (!byId(q.id)) throw Error('未找到这条语料。')
+    let value
+    if (noe.connected) {
+      value = await noe.request('corpus.update', { ...q, ref: q.id })
+    } else {
+      value = await call('update', q)
+    }
+    corpus = corpus.map(old => old.id === q.id ? value : old)
     notify()
     let touch = false
     for (const d of db.works) if (d.sources[q.id] && d.status === 'draft') {
@@ -236,14 +254,18 @@ async function updateQuote(q) {
   } catch (e) { report(e); return false }
 }
 
-async function removeQuote(q) {
+async function removeCorpusItem(q) {
   try {
     if (!await save()) return false
     if (db.works.some(x => used(x.doc).has(q.id) || x.versions?.some(v => v.doc && used(v.doc).has(q.id)))) {
       toast('该语料仍被稿件或历史版本引用，请保留原始出处。'); return false
     }
-    await call('remove', { id: q.id })
-    quotes = quotes.filter(old => old.id !== q.id)
+    if (noe.connected) {
+      await noe.request('corpus.remove', { ref: q.id })
+    } else {
+      await call('remove', { id: q.id })
+    }
+    corpus = corpus.filter(old => old.id !== q.id)
     notify(); usage(usedIds)
     return true
   } catch (e) { report(e); return false }
@@ -255,7 +277,7 @@ async function openOrigin(q) {
     toast('已在顶部新开浏览器标签页打开出处')
     return
   }
-  toast('这条本地摘录没有附带网页链接，可在「校对」中补充。')
+  toast('这条本地语料没有附带网页链接，可在「校对」中补充。')
 }
 
 async function newClip() {
@@ -274,7 +296,7 @@ async function newClip() {
     originTitle: originTitle.value.trim(),
     originUrl: originUrl.value.trim()
   })
-  toast(added ? '已收入右侧语料库' : '这条语料已存在')
+  toast(added ? '已收入语料库' : '这条语料已存在')
 }
 
 function snapshot(d, label) {
@@ -307,7 +329,7 @@ function historyMenu(d, anchor) {
     if (!await flush()) return
     studio.source(false)
     snapshot(d, '恢复前')
-    d.title = v.title; d.doc = copyValue(v.doc); d.sources = copyValue(v.sources)
+    d.title = v.title; d.doc = normalizeDocMarks(copyValue(v.doc)); d.sources = copyValue(v.sources)
     d.updatedAt = Date.now(); d.status = 'draft'
     mark(d); openWork(d); dirty(); if (await save()) toast('已恢复此版本')
   }, 'v' + (d.versions.length - i)])
@@ -315,10 +337,9 @@ function historyMenu(d, anchor) {
 }
 
 async function setStatus(d, nextStatus) {
-  if (nextStatus === 'trash' && !await dialog('移到回收站？', name(d) + ' 将从常用列表移除。', '移到回收站')) return
+  if (nextStatus === 'trash') return deleteWork(d)
   if (!await flush()) return
-  if (nextStatus === 'trash' || nextStatus === 'archived') d.previous = d.status
-  d.status = nextStatus; d.updatedAt = Date.now(); mark(d)
+  d.status = nextStatus === 'final' ? 'final' : 'draft'; d.updatedAt = Date.now(); mark(d)
   if (d === current && !writable(d)) {
     current = recent().find(x => writable(x) && (!noe.connected || x.hspace === noe.space.id)) || empty()
     db.active = tracked() ? current.id : ''
@@ -336,28 +357,47 @@ const fileMenu = x => !noe.connected ? files.menu(x) : x.hlink ? [
 const other = d => d.kind === 'script' ? 'article' : 'script'
 const derive = d => ['另存为' + kinds[other(d)] + '初稿', () => create(other(d), d)]
 
+async function deleteWork(x) {
+  if (!x) return false
+  const label = name(x)
+  if (!await dialog('删除文章？', `确定删除《${label}》吗？文件将从工作区移除并移入系统废纸篓。`, '删除')) return false
+  const workId = x.hlink?.id || (x.remote ? '' : x.id)
+  const localId = x.id
+  if (noe.connected && (x.hlink || x.remote)) {
+    await noe.deleteWork(x)
+  }
+  const idx = db.works.findIndex(w => w.id === localId || (workId && w.hlink?.id === workId))
+  const removed = idx >= 0 ? db.works.splice(idx, 1)[0] : null
+  if (current === x || (removed && current === removed) || (workId && current?.hlink?.id === workId)) {
+    current = recent().find(w => w.status !== 'trash' && (!noe.connected || w.hspace === noe.space?.id)) || empty()
+    db.active = tracked() ? current.id : ''
+    studio.load()
+  }
+  dirty(); await save(); notify()
+  window.dispatchEvent(new CustomEvent('article-deleted', { detail: { workId, localId } }))
+  toast('已删除文章（可在系统废纸篓找回）')
+  return true
+}
+
 function workMenu(d, anchor) {
-  const rows = d.status === 'trash' || d.status === 'archived'
-    ? [['恢复稿件', () => setStatus(d, d.previous || 'draft')]]
-    : [
-      derive(d),
-      ['复制为新稿', () => create(d.kind, d)],
-      null,
-      d.status === 'draft' ? ['定稿并留存版本', () => checkpoint(d, 'final')] : ['继续修订', () => setStatus(d, 'draft')],
-      ['历史版本', () => historyMenu(d, anchor), String(d.versions.length)],
-      ['导出 Markdown…', () => writeExport(d)],
-      ...fileMenu(d),
-      null,
-      ['归档', () => setStatus(d, 'archived')],
-      ['移到回收站', () => setStatus(d, 'trash'), null, 'danger']
-    ]
+  const rows = [
+    derive(d),
+    ['复制为新稿', () => create(d.kind, d)],
+    null,
+    d.status === 'draft' ? ['定稿并留存版本', () => checkpoint(d, 'final')] : ['继续修订', () => setStatus(d, 'draft')],
+    ['历史版本', () => historyMenu(d, anchor), String(d.versions?.length || 0)],
+    ['导出 Markdown…', () => writeExport(d)],
+    ...fileMenu(d),
+    null,
+    ['删除文章', () => deleteWork(d), null, 'danger']
+  ]
   openMenu(anchor, rows, true)
 }
 
 async function writeExport(d, vault = false, refs = false) {
   if (!await lib.flush()) return
   studio.flushRaw()
-  const text = exportMarkdown(d, resolveQuotes(d), refs)
+  const text = exportMarkdown(d, resolveCorpus(d), refs)
   if (!text.trim()) { toast('还没有正文'); return }
   if (await call('write', { text, title: name(d), vault })) toast('已导出 Markdown')
 }
@@ -367,19 +407,20 @@ function exportsMenu() {
   const d = current
   openMenu($('#output'), [
     ['复制纯净正文 / 口播稿', () => copy(plainText(d.doc))],
-    ['复制标准 Markdown', () => copy(exportMarkdown(d, resolveQuotes(d)))],
-    ['复制 Markdown（附出处与备注）', () => copy(exportMarkdown(d, resolveQuotes(d), true))],
+    ['复制标准 Markdown', () => copy(exportMarkdown(d, resolveCorpus(d)))],
+    ['复制 Markdown（附出处与备注）', () => copy(exportMarkdown(d, resolveCorpus(d), true))],
     null,
     ['导出 Markdown 文件…', () => writeExport(d)],
     ['导出文件（附出处与备注）…', () => writeExport(d, false, true)],
     ['保存到 Obsidian 目录', () => writeExport(d, true)],
     null,
-    ['定稿并留存版本', () => checkpoint(d, 'final'), '⇧⌘S']
+    ['定稿并留存版本', () => checkpoint(d, 'final'), fmtShortcut('⇧⌘S')]
   ], true)
 }
 
 function theme(next) {
   document.documentElement.dataset.theme = next
+  syncAppThemeCache(next)
   call('theme', { night: next === 'night' }).catch(() => {})
 }
 
@@ -389,7 +430,7 @@ function applyTypography() {
   if (!st) return
   st.style.setProperty('--s6-size', (t.size || 17) + 'px')
   st.style.setProperty('--s6-lines', t.lineHeight || 1.9)
-  st.style.setProperty('--s6-font', t.serif === false ? 'var(--font-sans)' : '"Songti SC","STSong",serif')
+  st.style.setProperty('--s6-font', t.serif === false ? 'var(--font-sans)' : '"Songti SC","STSong","Source Han Serif SC","Noto Serif SC","SimSun",serif')
 }
 
 function bindEditorControls() {
@@ -401,7 +442,7 @@ function bindEditorControls() {
       '编辑工具',
       ['格式与段落', studio.formatMenu, '/'],
       ['文章大纲', studio.outline],
-      ['查找与替换', studio.find, '⌘F'],
+      ['查找与替换', studio.find, fmtShortcut('⌘F')],
       ...fileMenu(current),
       '作品 · ' + stages[current.status],
       ['保存当前版本', () => checkpoint(current)],
@@ -410,9 +451,9 @@ function bindEditorControls() {
     ], true)
   })
 
-  // Clicking a cited shiju-mark inside the editor reveals & highlights its source card in split view!
+  // Clicking a cited corpus mark inside the editor reveals & highlights its source card in split view!
   $('#body').addEventListener('click', e => {
-    const markEl = e.target.closest?.('.shiju-mark[data-qid]')
+    const markEl = e.target.closest?.('.nf-corpus-mark[data-qid], .shiju-mark[data-qid]')
     if (!markEl) return
     const qid = markEl.dataset.qid
     if (!qid) return
@@ -437,7 +478,6 @@ function bindEditorControls() {
         else if (await flush()) toast(current.herror || '已保存到本地')
       })
     }
-    if (key === 'n') { e.preventDefault(); create('article') }
     if (key === 'f') { e.preventDefault(); studio.find() }
     if (key === 'o') { e.preventDefault(); call('image') }
   })
@@ -450,27 +490,53 @@ function bindEditorControls() {
 async function boot() {
   const loaded = await call('load')
   db = loaded.db || { schema: 1, works: [] }
-  quotes = loaded.quotes || []
+  corpus = loaded.corpus || loaded.quotes || []
   prefs = { ...prefs, ...(loaded.prefs || {}) }
+  if (prefs.splashEye || prefs.splashTheme) {
+    saveSplashPrefs({ eye: prefs.splashEye, theme: prefs.splashTheme })
+  }
+  if (db.theme) syncAppThemeCache(db.theme)
   layout = loaded.layout || {}
   files.set(loaded.workspace)
 
   if (!Array.isArray(db.works) || db.schema !== 1) throw Error('作品库版本不匹配。')
-  for (const w of db.works) { w.versions ??= []; w.sources ??= {} }
+  for (const w of db.works) {
+    w.versions ??= []
+    w.sources ??= {}
+    if (w.doc) normalizeDocMarks(w.doc)
+    for (const v of w.versions) if (v?.doc) normalizeDocMarks(v.doc)
+  }
   current = db.works.find(w => w.id === db.active && writable(w)) || recent().find(writable) || empty()
 
-  // Enhanced cross-pane pointer drag:
-  // - Drag RIGHT over #canvas (editor) -> live caret drop with shijuMark citation!
-  // - Drag LEFT over #centerHost (Noe chat) -> attach quote chip directly into Noe!
+  // Cross-pane pointer drag:
+  // - Drag over #canvas (editor) -> live caret drop with corpusMark citation!
+  // - Drag over #centerHost (Noe chat) -> attach corpus chip directly into Noe!
   const centerHost = $('#centerHost')
   lib = createLibrary($('#library'), {
     native,
     insert,
+    askNoe: q => {
+      signal('ensure-chat-open')
+      signal('attach', q)
+    },
+    getBacklinks: id => {
+      const list = []
+      const works = (db?.works || []).filter(w => !['archived', 'trash'].includes(w.status))
+      for (const w of works) {
+        if (w.doc && used(w.doc).has(id)) {
+          list.push({ id: w.id, title: w.title || '未命名稿件', work: w })
+        }
+      }
+      return list
+    },
+    openBacklink: bl => {
+      if (bl?.work) openWork(bl.work)
+    },
     openOrigin,
     copy,
-    update: updateQuote,
-    remove: removeQuote,
-    exportQuotes,
+    update: updateCorpusItem,
+    remove: removeCorpusItem,
+    exportQuotes: exportCorpus,
     toast,
     practice: () => call('practice'),
     openImage: () => call('image'),
@@ -479,19 +545,20 @@ async function boot() {
       requestAnimationFrame(() => studio.reveal(id, mode))
     },
     drag: q => {
-      draggingQuote = q
+      draggingCorpus = q
       studio.onDrag(q)
       if (!q) centerHost.style.outline = ''
     },
     locate: (event, commit = false) => {
       const hit = document.elementFromPoint(event.clientX, event.clientY)
-      if (draggingQuote && centerHost.contains(hit)) {
+      const chatVisible = centerHost.offsetParent !== null && getComputedStyle(centerHost).display !== 'none'
+      if (draggingCorpus && chatVisible && centerHost.contains(hit)) {
         $('#caret').hidden = true
         centerHost.style.outline = commit ? '' : '2px dashed var(--point)'
         centerHost.style.outlineOffset = '-6px'
         if (commit) {
-          signal('attach', draggingQuote)
-          toast('已将语料附带给中间 Noe 对话')
+          signal('attach', draggingCorpus)
+          toast('已将语料附带给 Noe 对话')
         }
         return
       }
@@ -502,13 +569,21 @@ async function boot() {
 
   studio = createStudio({
     current: () => current,
-    quotes: () => quotes,
+    quotes: () => corpus,
     lookup,
     changed,
     usage,
     pending,
+    call,
+    spaceRoot: () => noe.space?.path || '',
+    inlineAI: payload => noe.request('agent.inline', { spaceId: noe.space?.id, ...payload }),
     stageName: d => stages[d.status],
     rate: () => noe.settings.speakingRate || 240,
+    setRate: v => {
+      const rate = Math.max(120, Math.min(420, Number(v) || 240))
+      noe.settings.speakingRate = rate
+      if (noe.connected) noe.request('settings.update', { speakingRate: rate }).catch(() => {})
+    },
     connected: () => noe.connected
   })
 
@@ -521,20 +596,24 @@ async function boot() {
   const root = createRoot(document.createElement('div'))
   flushSync(() => root.render(<AppShell />))
 
-  // Connect Electron live clip updates & app events
+  // Connect Electron live corpus updates & app events
   if (window.noeflareElectron) {
-    window.noeflareElectron.onClipsUpdated(items => {
-      quotes = items
+    const onCorpusSync = items => {
+      corpus = items
       usage(usedIds)
       notify()
-      noe.loadFuel?.().catch(() => {})
-    })
+      noe.loadCorpus?.().catch(() => {})
+    }
+    if (window.noeflareElectron.onCorpusUpdated) window.noeflareElectron.onCorpusUpdated(onCorpusSync)
+    else if (window.noeflareElectron.onClipsUpdated) window.noeflareElectron.onClipsUpdated(onCorpusSync)
+
     window.noeflareElectron.onAppEvent(ev => {
       if (ev.type === 'toast' && ev.message) toast(ev.message)
+      else if (ev.type === 'ignite') window.dispatchEvent(new Event('nf-ignite'))
       else if (ev.type === 'focus-search') signal('focus-corpus-search')
       else if (ev.type === 'open-settings') signal('open-settings', ev.tab || 'general')
       else if (ev.type === 'browser-open-url' && ev.url) {
-        signal('open-browser-tab', { url: ev.url })
+        signal('open-browser-tab', { url: ev.url, title: ev.title || '' })
       }
     })
   }
@@ -549,12 +628,14 @@ async function boot() {
   }
 
   restoreCursor(current, current.position)
-  window.shiju = {
+  const appApi = {
     focusLibrarySearch: () => lib.focusSearch(),
     flush: () => { rememberCursor(); return flush() },
     settings: tab => signal('open-settings', tab || 'general'),
-    clips(items) { quotes = items; usage(usedIds); notify() }
+    corpus(items) { corpus = items; usage(usedIds); notify() },
+    clips(items) { corpus = items; usage(usedIds); notify() }
   }
+  window.noeflareApp = appApi
   await call('ready')
   document.body.dataset.ready = 'true'
   notify()
@@ -565,10 +646,10 @@ export const desk = {
   get hasWork() { return tracked() && writable(current) },
   get folders() { return noe.connected ? noe.folders : files.folders() },
   name,
-  recent: () => recent().filter(x => writable(x) && (!noe.connected || x.hspace === noe.space?.id) && x.hlink?.rel !== 'NOEFLARE.md'),
+  recent: () => recent().filter(x => writable(x) && (!noe.connected || x.hspace === noe.space?.id) && x.hlink?.rel !== 'AGENTS.md' && x.hlink?.rel !== 'NOEFLARE.md'),
   text: x => plainText(x.doc),
-  native, files, call, origin: openOrigin, newClip, remember, updateQuote, openBound,
-  setStatus, checkpoint, historyMenu, notify, theme, applyTypography,
+  native, files, call, origin: openOrigin, newClip, remember, updateQuote: updateCorpusItem, updateCorpusItem, openBound,
+  setStatus, deleteWork, checkpoint, historyMenu, notify, theme, applyTypography,
   get layout() { return layout },
   dirty() { if (!tracked() && current.sessions) { db.works.unshift(current); db.active = current.id; mark(current) } dirty() },
   async addFolder(folder) { if (noe.connected) { await noe.call('space.mkdir', { folder }); await noe.refresh(); return true } return files.mkdir(folder) },
@@ -587,18 +668,24 @@ export const desk = {
   },
   get db() { return db },
   get current() { return current },
-  get quotes() { return quotes },
+  get corpus() { return corpus },
+  get quotes() { return corpus },
   get studio() { return studio },
   openWork, create, copy, workMenu, flush,
   gallery() {
-    if (!noe.connected) return db.works
-    const visible = noe.rows.filter(w => w.rel !== 'NOEFLARE.md').map(w => {
+    if (!noe.connected || !noe.space?.id) return db.works.filter(x => x.status !== 'trash')
+    const visible = noe.rows.filter(w => w.rel !== 'AGENTS.md' && w.rel !== 'NOEFLARE.md').map(w => {
       const x = noe.find(noe.space.id, w.id)
-      if (x && (x.hpending || x.herror || x.hlink?.version === w.version)) return x
+      if (x && (x.hpending || x.herror || x.hlink?.version === w.version)) {
+        if (x.status === 'trash' || x.status === 'archived') {
+          x.status = w.status === 'final' ? 'final' : 'draft'
+        }
+        return x
+      }
       return {
         id: 'remote:' + w.id,
         kind: w.kind === 'script' ? 'script' : 'article',
-        status: w.status || 'draft',
+        status: w.status === 'final' ? 'final' : 'draft',
         topic: w.topic || '',
         folder: w.folder || '',
         title: w.title || '未命名',
@@ -610,7 +697,7 @@ export const desk = {
     })
     return [
       ...visible,
-      ...db.works.filter(x => x.hspace === noe.space.id && (!x.hlink || (x.herror && !noe.rows.some(w => w.id === x.hlink.id))))
+      ...db.works.filter(x => x.hspace === noe.space.id && x.status !== 'trash' && (!x.hlink || (x.herror && !noe.rows.some(w => w.id === x.hlink.id))))
     ]
   },
   async assignTopic(x, topic) {
@@ -619,13 +706,13 @@ export const desk = {
       ? noe.localDoc(await noe.call('work.read', { workId: x.hlink.id }))
       : x.doc ? db.works.find(w => w.id === x.id) : byId(x.id)
     if (!item) return false
-    if (!x.doc) return updateQuote({ ...item, topic })
+    if (!x.doc) return updateCorpusItem({ ...item, topic })
     item.topic = topic
     mark(item)
     dirty()
     return await save()
   },
-  setForm(q, form) { return updateQuote({ ...q, form }) },
+  setForm(q, form) { return updateCorpusItem({ ...q, form }) },
   startWith(q) {
     return this.draft({ title: '', kind: 'article', text: '围绕这条语料帮我拟一份提纲。', clips: [q] })
   },
@@ -638,15 +725,31 @@ export const desk = {
     signal('attach', q)
   },
   async add(text, note, meta = {}) {
+    if (noe.connected) {
+      try {
+        const added = await noe.request('corpus.add', { text, note, ...meta })
+        if (added?.id && !corpus.some(c => c.id === added.id)) {
+          corpus = [added, ...corpus]
+          usage(usedIds)
+          notify()
+          window.dispatchEvent(new Event('nf-ignite'))
+          return true
+        }
+        return false
+      } catch {}
+    }
     return call('storeSuggestion', { text, note, ...meta })
   }
 }
 
-const splashTargets = ['.nf-empty-logo', '.nf-brand-mini img', '.nf-pill-chat img']
-const splash = (!location.search.includes('nosplash=1') && window.NoefLareSplash)
-  ? window.NoefLareSplash.mount(document.body, { volume: 1, target: splashTargets })
-  : null
-window.__replayNoefLareSplash = () => window.NoefLareSplash?.mount(document.body, { volume: 1, target: splashTargets })
+const splash = !location.search.includes('nosplash=1')
+  ? mountLaunchSplash(document.body, getSplashPrefs())
+  : (document.documentElement.classList.remove('nf-booting'), null)
+window.__replayNoefLareSplash = opts => mountLaunchSplash(document.body, {
+  ...getSplashPrefs(),
+  ...(opts && typeof opts === 'object' ? opts : {}),
+  previewMs: 1850
+})
 
 boot().catch(e => {
   splash?.close()

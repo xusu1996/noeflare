@@ -1,0 +1,183 @@
+#!/usr/bin/env node
+/**
+ * Cross-platform & Windows compatibility verification suite.
+ * Runs cleanly on macOS, Linux, and Windows via Node 22+.
+ */
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { readFileSync, existsSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  winOcrLinesToSentences,
+  buildHitAreas,
+  hitTestPoint,
+  nearestCharIndex,
+  segmentUnits,
+  selectedByMask,
+  composeSentences,
+  classifySourceType
+} from '../electron/capture-ocr-rules.mjs'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const ROOT = join(__dirname, '..')
+const nodeBin = process.execPath
+
+let passed = 0
+function test(name, fn) {
+  fn()
+  passed++
+  console.log(`PASS  ${name}`)
+}
+
+test('WinRT OCR CJK tokens join without artificial spaces and preserve boxes 1:1', () => {
+  const res = winOcrLinesToSentences([
+    {
+      text: '写 作 时 ， 留 下 金 句 。',
+      words: [
+        { text: '写', x: 10, y: 10, w: 20, h: 24 },
+        { text: '作', x: 32, y: 10, w: 20, h: 24 },
+        { text: '时', x: 54, y: 10, w: 20, h: 24 },
+        { text: '，', x: 76, y: 10, w: 12, h: 24 },
+        { text: '留', x: 90, y: 10, w: 20, h: 24 },
+        { text: '下', x: 112, y: 10, w: 20, h: 24 },
+        { text: '金', x: 134, y: 10, w: 20, h: 24 },
+        { text: '句', x: 156, y: 10, w: 20, h: 24 },
+        { text: '。', x: 178, y: 10, w: 12, h: 24 }
+      ]
+    }
+  ], 800, 600)
+  assert.equal(res.length, 1)
+  assert.equal(res[0].text, '写作时，留下金句。')
+  assert.equal(Array.from(res[0].text).length, res[0].boxes.length)
+})
+
+test('WinRT OCR Latin words preserve single space and interpolate char boxes', () => {
+  const res = winOcrLinesToSentences([
+    {
+      text: 'Hello world.',
+      words: [
+        { text: 'Hello', x: 10, y: 10, w: 50, h: 20 },
+        { text: 'world.', x: 70, y: 10, w: 56, h: 20 }
+      ]
+    }
+  ], 400, 200)
+  assert.equal(res.length, 1)
+  assert.equal(res[0].text, 'Hello world.')
+  assert.equal(Array.from(res[0].text).length, res[0].boxes.length)
+})
+
+test('WinRT OCR merges soft-wrapped lines and keeps abbreviations intact', () => {
+  const res = winOcrLinesToSentences([
+    {
+      text: 'Dr. Smith said something',
+      words: [
+        { text: 'Dr.', x: 20, y: 20, w: 30, h: 20 },
+        { text: 'Smith', x: 56, y: 20, w: 50, h: 20 },
+        { text: 'said', x: 112, y: 20, w: 40, h: 20 },
+        { text: 'something', x: 158, y: 20, w: 90, h: 20 }
+      ]
+    },
+    {
+      text: 'very important today.',
+      words: [
+        { text: 'very', x: 20, y: 46, w: 40, h: 20 },
+        { text: 'important', x: 66, y: 46, w: 80, h: 20 },
+        { text: 'today.', x: 152, y: 46, w: 60, h: 20 }
+      ]
+    }
+  ], 800, 600)
+  assert.equal(res.length, 1)
+  assert.equal(res[0].text, 'Dr. Smith said something very important today.')
+})
+
+test('HitArea hover hit-test and nearest character lookup work accurately', () => {
+  const sentences = winOcrLinesToSentences([
+    {
+      text: '第一句。',
+      words: [
+        { text: '第', x: 10, y: 10, w: 20, h: 24 },
+        { text: '一', x: 30, y: 10, w: 20, h: 24 },
+        { text: '句', x: 50, y: 10, w: 20, h: 24 },
+        { text: '。', x: 70, y: 10, w: 12, h: 24 }
+      ]
+    },
+    {
+      text: '第二句。',
+      words: [
+        { text: '第', x: 10, y: 80, w: 20, h: 24 },
+        { text: '二', x: 30, y: 80, w: 20, h: 24 },
+        { text: '句', x: 50, y: 80, w: 20, h: 24 },
+        { text: '。', x: 70, y: 80, w: 12, h: 24 }
+      ]
+    }
+  ], 200, 200)
+  const areas = buildHitAreas(sentences, { x: 0, y: 0, w: 200, h: 200 }, { w: 200, h: 200 })
+  assert.equal(hitTestPoint(areas, { x: 35, y: 20 }), 0)
+  assert.equal(hitTestPoint(areas, { x: 35, y: 90 }), 1)
+  assert.equal(hitTestPoint(areas, { x: 180, y: 180 }), -1)
+  assert.equal(nearestCharIndex(areas[0], { x: 60, y: 20 }), 2)
+})
+
+test('SelectionRules segmentUnits, selectedByMask, composeSentences work cleanly', () => {
+  const words = segmentUnits('NoefLare让AI Native写作更简单', false)
+  assert.ok(words.some(w => w.text === 'NoefLare'))
+  assert.ok(words.some(w => w.text === 'AI Native'))
+  const chars = segmentUnits('写作。', true)
+  assert.equal(chars.length, 3)
+
+  const mask = new Set([0, 1, 4, 5])
+  assert.equal(selectedByMask('你好世界再见', mask), '你好 […] 再见')
+
+  assert.equal(composeSentences(['A', 'B', 'C'], new Set([0, 2])), 'A […] C')
+  assert.equal(composeSentences(['A', 'B', 'C'], new Set([0, 1])), 'A\nB')
+})
+
+test('classifySourceType matches Mac rules', () => {
+  assert.equal(classifySourceType('Microsoft Edge', 'https://sspai.com'), 'web')
+  assert.equal(classifySourceType('Google Chrome', 'https://chat.deepseek.com'), 'ai')
+  assert.equal(classifySourceType('NoefLare 练习', ''), 'image')
+  assert.equal(classifySourceType('Notion', ''), 'screen')
+})
+
+test('assets/NoefLare.ico is a valid multi-size ICO binary', () => {
+  const icoPath = join(ROOT, 'assets', 'NoefLare.ico')
+  assert.ok(existsSync(icoPath), 'assets/NoefLare.ico missing')
+  const buf = readFileSync(icoPath)
+  assert.equal(buf.readUInt16LE(0), 0)
+  assert.equal(buf.readUInt16LE(2), 1)
+  const count = buf.readUInt16LE(4)
+  assert.ok(count >= 4, `Expected >= 4 icon sizes, got ${count}`)
+})
+
+test('All Electron & capture JS/MJS/CJS files pass syntax check', () => {
+  const files = [
+    'electron/main.mjs',
+    'electron/hearth-host.mjs',
+    'electron/capture-bridge.mjs',
+    'electron/capture-ocr-rules.mjs',
+    'electron/win-capture-controller.mjs',
+    'electron/capture-overlay.js',
+    'electron/capture-overlay-preload.cjs',
+    'electron/browser-preload.cjs',
+    'electron/preload.cjs',
+    'web/platform.js',
+    'scripts/build-win-icons.mjs'
+  ]
+  for (const rel of files) {
+    execFileSync(nodeBin, ['--check', join(ROOT, rel)], { stdio: 'pipe' })
+  }
+})
+
+test('Atlas data has zero unowned files', () => {
+  const atlasPath = join(ROOT, 'web', 'atlas-data.js')
+  if (!existsSync(atlasPath)) return
+  const raw = readFileSync(atlasPath, 'utf8')
+  const m = raw.match(/export const ATLAS = (\{.*\});?\s*$/s)
+  assert.ok(m, 'Failed to parse ATLAS export')
+  const atlas = JSON.parse(m[1])
+  const unowned = atlas.files.filter(f => !f.owners || f.owners.length === 0)
+  assert.equal(unowned.length, 0, `Unowned files in Atlas: ${unowned.map(u => u.path).join(', ')}`)
+})
+
+console.log(`\nAll ${passed} Windows compatibility checks passed.`)

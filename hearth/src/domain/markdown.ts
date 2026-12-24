@@ -127,27 +127,64 @@ export function toBlocks(body: string): Block[] {
   return segment(body).segments.map((s, i) => ({id: 'b' + i, hash: blockHash(s.text), text: s.text, ...kindOf(s.text)}))
 }
 
-/** Replace block contents identified by hash. Returns null if an anchor is missing or ambiguous. */
-export function replaceBlocks(body: string, edits: {hash: string, hint?: number, after: string}[]): string | null {
+export type EditOp = 'replace' | 'insert_after' | 'insert_before' | 'delete'
+
+export interface BlockEditSpec {
+  op?: EditOp
+  hash: string
+  hint?: number
+  after: string
+}
+
+/**
+ * Apply block-level edits identified by hash. Supports replace, insert_after,
+ * insert_before and delete. Returns null if an anchor is missing or ambiguous.
+ */
+export function applyBlockEdits(body: string, edits: BlockEditSpec[]): string | null {
   const {lead, segments} = segment(body)
   const hashes = segments.map(s => blockHash(s.text))
-  const plan = new Map<number, string>()
+  const opsByIndex = new Map<number, BlockEditSpec[]>()
   for (const edit of edits) {
-    const matches = hashes.map((h, i) => h === edit.hash ? i : -1).filter(i => i >= 0 && !plan.has(i))
+    const matches = hashes.map((h, i) => h === edit.hash ? i : -1).filter(i => i >= 0)
     let index = -1
     if (matches.length === 1) index = matches[0]
     else if (matches.length > 1 && edit.hint !== undefined && matches.includes(edit.hint)) index = edit.hint
     if (index < 0) return null
-    plan.set(index, edit.after.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim())
+    const list = opsByIndex.get(index) || []
+    list.push(edit)
+    opsByIndex.set(index, list)
   }
+  const clean = (t: string) => t.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
   const out: Segment[] = []
   segments.forEach((s, i) => {
-    if (!plan.has(i)) { out.push(s); return }
-    const after = plan.get(i)!
-    if (after) out.push({text: after, sep: s.sep})
-    else if (i === segments.length - 1 && out.length) out[out.length - 1].sep = s.sep
+    const list = opsByIndex.get(i)
+    if (!list?.length) { out.push(s); return }
+    const before = list.filter(e => e.op === 'insert_before').map(e => clean(e.after)).filter(Boolean)
+    const afters = list.filter(e => e.op === 'insert_after').map(e => clean(e.after)).filter(Boolean)
+    const rep = list.find(e => !e.op || e.op === 'replace')
+    const del = list.find(e => e.op === 'delete')
+    for (const b of before) out.push({text: b, sep: '\n\n'})
+    if (del) {
+      if (!before.length && !afters.length && i === segments.length - 1 && out.length) {
+        out[out.length - 1].sep = s.sep
+      }
+    } else if (rep) {
+      const txt = clean(rep.after)
+      if (txt) out.push({text: txt, sep: afters.length ? '\n\n' : s.sep})
+      else if (!before.length && !afters.length && i === segments.length - 1 && out.length) {
+        out[out.length - 1].sep = s.sep
+      }
+    } else {
+      out.push({text: s.text, sep: afters.length ? '\n\n' : s.sep})
+    }
+    afters.forEach((a, idx) => out.push({text: a, sep: idx === afters.length - 1 ? s.sep : '\n\n'}))
   })
   return rebuild(lead, out)
+}
+
+/** Replace block contents identified by hash. Returns null if an anchor is missing or ambiguous. */
+export function replaceBlocks(body: string, edits: {hash: string, hint?: number, after: string}[]): string | null {
+  return applyBlockEdits(body, edits.map(e => ({...e, op: 'replace'})))
 }
 
 export function titleOf(body: string, front: FrontMatter | null, fileName: string) {

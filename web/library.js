@@ -1,12 +1,16 @@
+import { appIconSvg } from './AppIcon.jsx'
+import { fmtShortcut } from './platform.js'
+
 // The native app and the standalone file share this pane. All content from
 // captured windows, documents and user notes is rendered as text.
+// Generalized source filters (no hardcoded brand names like ChatGPT).
 const filters = {
   '全部': () => true,
   '有备注': q => !!q.note?.trim(),
-  '燃料捕捉': q => ['screen', 'image'].includes(q.sourceType),
-  'ChatGPT': q => /chatgpt/i.test(q.source + ' ' + q.originApp) ||
-    /^https?:\/\/(?:www\.)?(?:chatgpt\.com|chat\.openai\.com)(?:[/?#]|$)/i.test(q.originUrl || ''),
-  '网页阅读': q => q.sourceType === 'web'
+  '屏幕捕捉': q => ['screen', 'image'].includes(q.sourceType),
+  '网页': q => q.sourceType === 'web',
+  'AI 对话': q => q.sourceType === 'ai',
+  '手动': q => q.sourceType === 'manual'
 }
 const fields = ['text', 'context', 'source', 'sourceType', 'originApp', 'originBundleID', 'originTitle', 'originUrl', 'createdAt', 'form', 'topic']
 const zeroPad = n => String(n).padStart(2, '0')
@@ -62,10 +66,11 @@ function dot(q) {
   return n
 }
 function originName(q) {
-  const source = q.source==='屏幕摘录'?'燃料捕捉':q.source?.trim() || q.originApp?.trim() || ''
+  const kindFallback = { screen: '屏幕捕捉', image: '图片识字', web: '网页', ai: 'AI 对话', manual: '手动录入' }[q.sourceType] || '本地语料'
+  const rawSrc = q.source === '屏幕摘录' || q.source === '燃料捕捉' || q.source === '语料捕捉' ? kindFallback : (q.source?.trim() || q.originApp?.trim() || kindFallback)
   const title = q.originTitle?.trim() || ''
-  if (!source || title.toLowerCase().startsWith(source.toLowerCase())) return title || q.originUrl || '本地摘录'
-  return title ? source + ' · ' + title : source
+  if (!title || title.toLowerCase().startsWith(rawSrc.toLowerCase())) return title || rawSrc
+  return `${rawSrc} · ${title}`
 }
 
 // Move only the nodes whose order actually changed. A store update during
@@ -80,19 +85,18 @@ function reconcile(parent, children) {
 }
 
 export function createLibrary(root, api) {
-  root.classList.add('sj-library')
-  root.setAttribute('aria-label', '句库')
+  root.classList.add('nf-corpus-pane')
+  root.setAttribute('aria-label', '语料库')
   const frame = make('div', 'lib-frame')
   frame.innerHTML = [
     '<div class="lib-controls"><div class="lib-row-1">',
-    '<label class="search-box"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">',
-    '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5" stroke-linecap="round"/></svg>',
-    '<input id="search-input" type="text" placeholder="搜索句子、备注或原会话…" aria-label="搜索句库" autocomplete="off" spellcheck="false">',
+    '<label class="search-box">' + appIconSvg('search', 13, 1.65),
+    '<input id="search-input" type="text" placeholder="搜索语料原文、备注或来源…" aria-label="搜索语料库" autocomplete="off" spellcheck="false">',
     '<button type="button" class="lib-clear" title="清除搜索" aria-label="清除搜索" hidden>×</button></label>',
-    '<div class="lib-views" role="group" aria-label="视图"></div></div>',
+    '<div class="nf-seg" role="group" aria-label="语料视图切换"></div></div>',
     '<div class="filter-row"><div class="filter-tabs" role="group" aria-label="筛选"></div>',
     '<span class="lib-count" role="status"></span></div></div>',
-    '<div class="lib-stage" aria-label="摘录列表"></div>',
+    '<div class="lib-stage" aria-label="语料列表"></div>',
     '<div class="drag-ghost-pill" aria-hidden="true"></div>'
   ].join('')
   root.replaceChildren(frame)
@@ -102,7 +106,7 @@ export function createLibrary(root, api) {
   const clear = find('.lib-clear')
   const ghost = find('.drag-ghost-pill')
   const count = find('.lib-count')
-  const views = find('.lib-views')
+  const views = find('.nf-seg')
   const tabs = find('.filter-tabs')
 
   let view = 'capsules'
@@ -313,8 +317,8 @@ export function createLibrary(root, api) {
           if(view==='capsules'&&active?.card!==card)close(false,false)
           api.drag(value)
           el.draggable=false
-          el.classList.add('sj-carry')
-          document.body.classList.add('sj-carrying')
+          el.classList.add('nf-carry')
+          document.body.classList.add('nf-carrying')
           pill=ghost.cloneNode(false)
           const chars=Array.from(value.text)
           pill.textContent=chars.slice(0,16).join('')+(chars.length>16?'…':'')
@@ -349,8 +353,8 @@ export function createLibrary(root, api) {
         }
         if(!pill&&(tap||!up))return
         pill?.remove()
-        el.classList.remove('sj-carry')
-        document.body.classList.remove('sj-carrying')
+        el.classList.remove('nf-carry')
+        document.body.classList.remove('nf-carrying')
         try{
           if(!tap&&up&&current(id)){
             if(view==='capsules')close(false,false)
@@ -377,7 +381,8 @@ export function createLibrary(root, api) {
       const letters = Array.from(value.text)
       ghost.textContent = letters.slice(0, 16).join('') + (letters.length > 16 ? '…' : '')
       e.dataTransfer.effectAllowed = 'copy'
-      e.dataTransfer.setData('application/x-shiju-id', String(id))
+      e.dataTransfer.setData('application/x-noeflare-corpus-id', String(id))
+      e.dataTransfer.setData('application/x-noeflare-id', String(id))
       e.dataTransfer.setData('text/plain', value.text)
       e.dataTransfer.setDragImage(ghost, 12, ghost.offsetHeight + 10)
       dragging = true
@@ -459,34 +464,93 @@ export function createLibrary(root, api) {
     const detail = make('div', capsule ? 'anchored-popover' : 'ledger-inline-drawer')
     const inner = make('div', capsule ? 'popover-inner' : 'ledger-inner')
     const caret = make('div', 'popover-caret')
+    // Clean single-line provenance header (no duplicate 3-layer labels)
     const label = make('div', 'popover-origin-box')
-    label.append(origin(q), make('time', '', asTime(q)))
+    label.append(origin(q), make('time', '', `${dateName(asDate(q)).replace(/ · .*$/, '')} ${asTime(q)}`))
     inner.append(label)
     if (capsule) {
       detail.append(caret)
       detail.setAttribute('role', 'dialog')
       detail.setAttribute('aria-label', '摘录详情')
     }
-    // Keep the provenance and editable note on one surface, even in ledger view.
-    const facts = make('section', 'popover-facts')
-    const kind = {screen:'屏幕捕捉', image:'图片识字', web:'网页阅读', ai:'AI 对话', manual:'手动录入'}[q.sourceType] || q.sourceType
-    facts.append(make('strong', '', '原始信息'), make('span', '', [dateName(asDate(q)), q.form, q.topic].filter(Boolean).join(' · ')))
-    const info = make('div', 'popover-metadata')
-    const app = q.originApp || q.originBundleID
-    const summary = [...new Set([q.source, kind, app, q.originTitle].filter(Boolean))].join(' · ')
-    if (summary && summary !== originName(q)) info.append(make('div', '', summary))
-    if (q.originUrl) info.append(make('div', '', q.originUrl))
-    const context = make('div', 'popover-context')
-    highlight(context, q.context?.trim() ? q.context : q.text, q.text, true)
-    inner.append(facts)
-    if (info.childElementCount) inner.append(info)
-    inner.append(context)
+    if (q.originUrl) {
+      const urlRow = make('div', 'popover-url-line', q.originUrl)
+      urlRow.title = q.originUrl
+      inner.append(urlRow)
+    }
+
+    // Show context block when it adds value; detect OCR truncation and offer one-click repair!
+    const ctxText = (q.context || '').trim()
+    const cleanText = (q.text || '').trim()
+    const hasExtraContext = !!ctxText && ctxText !== cleanText
+    if (hasExtraContext) {
+      const contextWrap = make('div', 'popover-context-wrap')
+      const context = make('div', 'popover-context')
+      highlight(context, ctxText, cleanText, true)
+      contextWrap.append(context)
+      const isTruncated = ctxText.includes(cleanText) && ctxText.length > cleanText.length && ctxText.length <= 420
+      if (isTruncated) {
+        const repairBtn = button('nf-repair-btn', '补全为完整上下文', async () => {
+          repairBtn.disabled = true
+          const ok = await api.update({ ...current(id), text: ctxText })
+          if (ok) {
+            records.set(id, { ...records.get(id), text: ctxText })
+            api.toast('已补全完整原文')
+            close()
+            reconcileList()
+          } else {
+            repairBtn.disabled = false
+          }
+        }, '检测到 OCR 片段可能被截断，点击用完整上下文替换原句')
+        contextWrap.append(repairBtn)
+      }
+      inner.append(contextWrap)
+    }
+
+    // Inline Topic tag editor
+    const topicRow = make('div', 'popover-topic-row')
+    const topicLabel = make('span', 'popover-topic-label', '#')
+    const topicInput = make('input', 'popover-topic-input')
+    topicInput.type = 'text'
+    topicInput.maxLength = 32
+    topicInput.placeholder = '添加主题标签…'
+    topicInput.value = q.topic || ''
+    topicInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); topicInput.blur() }
+    })
+    topicInput.addEventListener('blur', async () => {
+      const next = topicInput.value.trim()
+      if (next === (records.get(id)?.topic || '')) return
+      const ok = await api.update({ ...current(id), topic: next })
+      if (ok && records.has(id)) {
+        records.set(id, { ...records.get(id), topic: next })
+        api.toast(next ? `已标记 #${next}` : '已清除标签')
+      }
+    })
+    topicRow.append(topicLabel, topicInput)
+    inner.append(topicRow)
+
+    // Backlinks: show which manuscripts cite this fuel quote
+    const backlinks = api.getBacklinks?.(id) || []
+    if (backlinks.length) {
+      const blWrap = make('div', 'popover-backlinks')
+      blWrap.append(make('span', 'bl-label', `被 ${backlinks.length} 篇引用`))
+      for (const bl of backlinks.slice(0, 4)) {
+        const chip = button('bl-chip', bl.title, () => {
+          close()
+          api.openBacklink?.(bl)
+        }, '跳转到稿件')
+        blWrap.append(chip)
+      }
+      inner.append(blWrap)
+    }
+
     const box = make('label', 'note-editor-box')
     const input = make('textarea', capsule ? 'pop-note-input' : 'ledger-note-input')
     input.rows = 1
     input.value = q.note || ''
     input.setAttribute('aria-label', '备注')
-    input.placeholder = '添加备注、灵感或稿件用途（自动保存）…'
+    input.placeholder = '添加备注或稿件用途…'
     input.addEventListener('input', e => editNote(id, input, e.isComposing))
     input.addEventListener('compositionend', () => editNote(id, input, false))
     input.addEventListener('blur', () => saveNote(id))
@@ -498,15 +562,27 @@ export function createLibrary(root, api) {
         else close(true)
       }
     })
-    box.append(make('span', '', '✎'), input)
+    const noteIco = make('span', 'nf-note-ico')
+    noteIco.innerHTML = appIconSvg('notePen', 13)
+    box.append(noteIco, input)
+
     const actions = make('div', 'popover-actions')
     const copyBoth = button('mini-act', '连同备注复制', () => {
       const value = current(id)
       api.copy(value.text + '\n\n备注　' + value.note)
     })
     copyBoth.hidden = !q.note?.trim()
-    actions.append(button('mini-act is-primary', '+ 插入正文', () => insert(id)),
-      button('mini-act', '复制句子', () => api.copy(current(id).text)), copyBoth)
+    actions.append(
+      button('mini-act is-accent', '问 Noe', () => {
+        const val = current(id)
+        if (!val) return
+        close()
+        api.askNoe?.(val)
+      }),
+      button('mini-act', '+ 插入正文', () => insert(id)),
+      button('mini-act', '复制', () => api.copy(current(id).text)),
+      copyBoth
+    )
     const footer = make('div', 'lib-extra')
     const status = make('span', 'lib-status')
     status.setAttribute('role', 'status')
@@ -563,7 +639,7 @@ export function createLibrary(root, api) {
     if (deleting) {
       const text = Array.from(original.text)
       pop.append(make('p', '', text.slice(0, 100).join('') + (text.length > 100 ? '…' : '')),
-        make('p', '', '将从句库移除原文和备注。已插入的正文会保留。'))
+        make('p', '', '将从语料库移除原文和备注。已插入的正文会保留。'))
     } else {
       field('text', '原文', 3)
       field('source', '来源')
@@ -640,7 +716,7 @@ export function createLibrary(root, api) {
         change()
       }))
     } else if (api.native) {
-      empty.append(make('strong', '', '留下打动你的那句话'), '按 ⌥⇧S 开始连摘。也可以打开图片，或先用示例练习。')
+      empty.append(make('strong', '', '留下打动你的那句话'), `按 ${fmtShortcut('⌥⇧S')} 开始连摘。也可以打开图片，或先用示例练习。`)
       actions.append(button('mini-act is-primary', '试用连摘', () => api.practice()),
         button('mini-act', '打开图片', () => api.openImage()))
     } else {
@@ -699,12 +775,24 @@ export function createLibrary(root, api) {
     reconcile(stage, sections.length ? sections : [emptyState()])
     position()
   }
+  function refreshFilterVisibility() {
+    const items = [...records.values()]
+    for (const b of tabs.children) {
+      const name = b.dataset.filter
+      if (name === '全部' || name === filter) {
+        b.hidden = false
+      } else {
+        b.hidden = items.length > 0 && !items.some(filters[name])
+      }
+    }
+  }
   function change() {
     close(false, false)
     term = search.value.trim()
     clear.hidden = !search.value
     for (const b of views.children) b.setAttribute('aria-pressed', String(b.dataset.view === view))
     for (const b of tabs.children) b.setAttribute('aria-pressed', String(b.dataset.filter === filter))
+    refreshFilterVisibility()
     stage.scrollTop = 0
     reconcileList()
   }
@@ -720,6 +808,7 @@ export function createLibrary(root, api) {
     }
     records = next
     used = new Set(usedIds)
+    refreshFilterVisibility()
     if (dragging) return
     if (changed) reconcileList()
     else for (const card of cards.values()) updateUsed(card)
@@ -732,7 +821,7 @@ export function createLibrary(root, api) {
   }
 
   for (const [key, label] of [['capsules', '温润胶囊'], ['ledger', '极简清单']]) {
-    const b = button('view-btn', label, () => {
+    const b = button('', label, () => {
       if (view === key) return
       if (highlighted != null) clearHighlight(highlighted)
       close(false, false)

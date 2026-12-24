@@ -1,7 +1,7 @@
 import {Context, Service} from 'cordis'
 import {mkdir, readdir, stat, realpath, writeFile} from 'node:fs/promises'
 import {watch, type FSWatcher} from 'node:fs'
-import {basename, isAbsolute, join, relative, resolve, sep} from 'node:path'
+import {basename, isAbsolute, join, parse, relative, resolve, sep} from 'node:path'
 import {homedir} from 'node:os'
 import {fail} from '../core/errors.ts'
 import {exists, readJSON, writeJSON, shortId, now, safeResolve, KeyedMutex} from '../core/util.ts'
@@ -40,9 +40,9 @@ export interface ScannedFile {
 const TEXT_EXT = /\.(md|markdown|txt)$/i
 const SKIP_DIRS = new Set(['node_modules', '.git', '.noeflare', '.obsidian', '.trash', 'Library'])
 const SCAN_LIMIT = 20000
-const DEFAULT_CONVENTION = (name: string) => `# NOEFLARE.md · ${name}
+const DEFAULT_CONVENTION = (name: string) => `# AGENTS.md · ${name}
 
-这份文件写给你自己，也写给 Noe。Noe 在这个空间里工作时会先读它。
+这份文件遵循通用的 AGENTS.md 约定，写给你自己，也写给 Noe。Noe 在这个工作区里工作时会先读它。
 
 - 定位：
 - 读者：
@@ -90,6 +90,11 @@ export class Spaces extends Service {
     return Promise.all(records.map(async r => ({...r, available: await exists(r.path)})))
   }
 
+  /** Synchronously return currently known mounted workspace root paths for sandbox policy checks. */
+  mountedRoots(): string[] {
+    return (this.records || []).map(r => r.path).filter(Boolean)
+  }
+
   async get(id: string) {
     const r = (await this.load()).find(s => s.id === id)
     if (!r) fail('E_NOT_FOUND', '找不到这个空间：' + id)
@@ -117,7 +122,7 @@ export class Spaces extends Service {
     return this.lock.run('registry', async () => {
       if (typeof path !== 'string' || !isAbsolute(path)) fail('E_INVALID', '请提供文件夹的绝对路径')
       const target = resolve(path)
-      if (target === '/' || target === homedir()) fail('E_INVALID', '请选择一个具体的文件夹，而不是整个磁盘或用户目录')
+      if (parse(target).root === target || target === homedir()) fail('E_INVALID', '请选择一个具体的文件夹，而不是整个磁盘或用户目录')
       if (opts.create) await mkdir(target, {recursive: true})
       const st = await stat(target).catch(() => null)
       if (!st?.isDirectory()) fail('E_NOT_FOUND', '文件夹不存在：' + target)
@@ -136,9 +141,6 @@ export class Spaces extends Service {
       const id = meta.id || shortId('sp')
       if (!meta.id) await writeJSON(join(priv, 'space.json'), {schema: 1, id, createdAt: now()})
       const name = (opts.name || basename(real)).trim().slice(0, 60)
-      if (opts.create && !(await exists(join(real, 'NOEFLARE.md')))) {
-        await writeFile(join(real, 'NOEFLARE.md'), DEFAULT_CONVENTION(name), {flag: 'wx'}).catch(() => {})
-      }
       const record: SpaceRecord = {id, name, path: real, mountedAt: now(), openedAt: now()}
       records.push(record)
       await this.save()

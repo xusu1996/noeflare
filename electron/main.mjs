@@ -1,21 +1,29 @@
-import { app, BrowserWindow, ipcMain, globalShortcut, dialog, shell, clipboard, Menu, Tray, nativeImage, safeStorage } from 'electron'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync } from 'node:fs'
-import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { app, BrowserWindow, ipcMain, globalShortcut, dialog, shell, clipboard, Menu, Tray, nativeImage, nativeTheme, safeStorage } from 'electron'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, copyFileSync, unlinkSync, statSync, realpathSync, watch } from 'node:fs'
+import { join, dirname, basename, extname, resolve, relative, isAbsolute } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import crypto from 'node:crypto'
 import { HearthHost } from './hearth-host.mjs'
 import { FuelCaptureBridge } from './capture-bridge.mjs'
+import { seedStarterData } from './starter-seed.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = join(__dirname, '..')
-const DATA_DIR = process.env.NOEFLARE_DATA_DIR || join(app.getPath('appData'), 'ShijuLocal')
+const DEFAULT_DATA_DIR = join(app.getPath('appData'), 'NoefLare')
+const DATA_DIR = process.env.NOEFLARE_DATA_DIR || DEFAULT_DATA_DIR
 const DESK_DIR = join(DATA_DIR, 'Desk06')
-const CLIPS_FILE = join(DATA_DIR, 'clips.json')
+const CORPUS_FILE = join(DATA_DIR, 'corpus.json')
+const LEGACY_CLIPS_FILE = join(DATA_DIR, 'clips.json')
+const LEGACY_FUEL_FILE = join(DATA_DIR, 'hearth', 'fuel.json')
 const DRAFTS_FILE = join(DESK_DIR, 'drafts.json')
 const PREFS_FILE = join(DATA_DIR, 'prefs.json')
 const LAYOUT_FILE = join(DATA_DIR, 'layout.json')
 const SECRETS_FILE = join(DATA_DIR, 'secrets.json')
-const LEGACY_SHIJULOCAL = join(app.getPath('appData'), 'ShijuLocal')
+
+// Ensure Windows taskbar grouping, pinning & notifications bind to our appId
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.xusulabs.noeflare')
+}
 
 // Allow V3 splash stereo soundtrack to autoplay cleanly on app launch
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
@@ -35,167 +43,64 @@ app.on('second-instance', () => {
 
 mkdirSync(DESK_DIR, { recursive: true })
 
-// ---------------- Seed realistic starter data (only on truly empty data dir) ----------------
+// ---------------- Seed starter data & unify single corpus store ----------------
 function seedIfNeeded() {
-  if (existsSync(CLIPS_FILE) || existsSync(DRAFTS_FILE)) return
-  if (true) {
-    const now = Date.now()
-    const q1 = crypto.randomUUID()
-    const q2 = crypto.randomUUID()
-    const q3 = crypto.randomUUID()
-    const q4 = crypto.randomUUID()
-    const q5 = crypto.randomUUID()
-    const starterClips = [
-      {
-        id: q1,
-        text: '好的 AI 创作工具不是把聊天框塞进编辑器的侧边栏，而是让对话成为调度中枢，让文章、语料和网页在右侧工作台同频呼吸。',
-        context: '在重新审视桌面端 AI 写作工具时，我们发现大多数产品犯了同一个错：把 AI 当作旧编辑器的挂件。好的 AI 创作工具不是把聊天框塞进编辑器的侧边栏，而是让对话成为调度中枢，让文章、语料和网页在右侧工作台同频呼吸。',
-        note: '这篇稿子的核心论点，可以放在开头破题',
-        source: '网页阅读',
-        sourceType: 'web',
-        originApp: 'NoefLare 内置浏览器',
-        originTitle: 'AI-Native 创作工具的界面演进笔记',
-        originUrl: 'https://example.com/ai-native-writing-ux',
-        originBundleID: '',
-        form: '小句',
-        topic: 'AI-Native 产品',
-        createdAt: now - 1000 * 60 * 12
-      },
-      {
-        id: q2,
-        text: '拖拽一句语料到正文两个字之间时，能实时看到竖向插入光标，松手后自动带上可回溯的引用下划线与「已用」徽章。',
-        context: '写作最怕打断节奏。拖拽一句语料到正文两个字之间时，能实时看到竖向插入光标，松手后自动带上可回溯的引用下划线与「已用」徽章。这就是语料库与编辑器之间最迷人的物理手感。',
-        note: '保留右栏左右分屏（语料 | 正文）的核心理由！',
-        source: '燃料捕捉',
-        sourceType: 'screen',
-        originApp: 'NoefLare',
-        originTitle: 'NoefLare 0.6 交互实测',
-        originUrl: '',
-        originBundleID: '',
-        form: '小句',
-        topic: 'AI-Native 产品',
-        createdAt: now - 1000 * 60 * 35
-      },
-      {
-        id: q3,
-        text: '用 Electron 做跨平台外壳，同时在 macOS 下挂载原生 Swift Vision OCR 燃料捕捉助手，就能兼顾多平台与零延迟系统级手感。',
-        context: '架构选型上不必二选一：用 Electron 做跨平台外壳，同时在 macOS 下挂载原生 Swift Vision OCR 燃料捕捉助手，就能兼顾多平台与零延迟系统级手感。这正是 Cindy 和 DeepSeek Harness 的成熟路线。',
-        note: '对比 Native vs Electron 架构时用',
-        source: 'ChatGPT',
-        sourceType: 'ai',
-        originApp: 'ChatGPT',
-        originTitle: 'Electron 与原生能力混合架构讨论',
-        originUrl: 'https://chatgpt.com/',
-        originBundleID: '',
-        form: '小句',
-        topic: '架构设计',
-        createdAt: now - 1000 * 60 * 90
-      },
-      {
-        id: q4,
-        text: '当阅读网页和写作都在同一个右侧工作台里发生，鼠标划选文字即可零错字提取原文、上下文与出处链接，不再被 OCR 截断困扰。',
-        context: '以前跨应用截屏识字容易把行首字母截断。当阅读网页和写作都在同一个右侧工作台里发生，鼠标划选文字即可零错字提取原文、上下文与出处链接，不再被 OCR 截断困扰。',
-        note: '',
-        source: '网页阅读',
-        sourceType: 'web',
-        originApp: 'NoefLare 内置浏览器',
-        originTitle: '从截屏 OCR 到内置浏览器 DOM 摘录',
-        originUrl: 'https://developer.mozilla.org/',
-        originBundleID: '',
-        form: '小句',
-        topic: 'AI-Native 产品',
-        createdAt: now - 1000 * 60 * 60 * 22
-      },
-      {
-        id: q5,
-        text: '一个意图，全局只保留一个入口按钮——砍掉重复入口，界面才会有呼吸感。',
-        context: '减法比加法难十倍。一个意图，全局只保留一个入口按钮——砍掉重复入口，界面才会有呼吸感。',
-        note: 'UI 大瘦身原则',
-        source: '燃料捕捉',
-        sourceType: 'screen',
-        originApp: 'Cindy',
-        originTitle: '设计评审记录',
-        originUrl: '',
-        originBundleID: '',
-        form: '小句',
-        topic: '界面极简',
-        createdAt: now - 1000 * 60 * 60 * 26
-      }
-    ]
-    writeAtomic(CLIPS_FILE, starterClips)
+  if (!isSmokeMode) return
+  seedStarterData({
+    corpusFile: CORPUS_FILE,
+    legacyClipsFile: LEGACY_CLIPS_FILE,
+    draftsFile: DRAFTS_FILE,
+    writeAtomic
+  })
+}
 
-    if (!existsSync(DRAFTS_FILE)) {
-      const workId = crypto.randomUUID()
-      const starterDrafts = {
-        schema: 1,
-        active: workId,
-        works: [
-          {
-            id: workId,
-            title: '为什么新一代 AI 写作工具需要「左对话 + 右双栏画布」',
-            kind: 'article',
-            status: 'draft',
-            topic: 'AI-Native 产品',
-            folder: '',
-            updatedAt: now - 1000 * 60 * 5,
-            openedAt: now - 1000 * 60 * 5,
-            sources: {
-              [q1]: starterClips[0],
-              [q2]: starterClips[1]
-            },
-            versions: [],
-            doc: {
-              type: 'doc',
-              content: [
-                {
-                  type: 'paragraph',
-                  content: [
-                    { type: 'text', text: '做完 0.6 版本之后，我一直在反复追问自己一个问题：为什么把编辑器、语料库和 AI 并排摆在桌面上，用起来反而既不像极致的纯写作软件，也不像真正的 AI-Native 产品？' }
-                  ]
-                },
-                {
-                  type: 'paragraph',
-                  content: [
-                    { type: 'text', text: '直到把主次关系反转过来才想明白：' },
-                    {
-                      type: 'text',
-                      text: starterClips[0].text,
-                      marks: [{ type: 'shijuMark', attrs: { qid: q1 } }]
-                    }
-                  ]
-                },
-                {
-                  type: 'heading',
-                  attrs: { level: 2 },
-                  content: [{ type: 'text', text: '右栏可合可分：保留最有魔力的拖拽手感' }]
-                },
-                {
-                  type: 'paragraph',
-                  content: [
-                    { type: 'text', text: '把文章、语料和内置浏览器收进右侧统一工作台后，平时一栏清爽切换；需要对照素材码字时，一键开启「左右分屏」：' },
-                    {
-                      type: 'text',
-                      text: starterClips[1].text,
-                      marks: [{ type: 'shijuMark', attrs: { qid: q2 } }]
-                    },
-                    { type: 'text', text: ' 你可以现在就试试：把右侧语料栏里的任意卡片直接拖到这句话中间，或者把鼠标悬停在「已用」徽章上看看正文联动高亮。' }
-                  ]
-                }
-              ]
-            }
-          }
-        ]
-      }
-      writeAtomic(DRAFTS_FILE, starterDrafts)
-    }
-  }
+const WIN_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i
+function sanitizeFilename(raw, fallback = '未命名', maxLen = 60) {
+  let s = String(raw || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
+    .replace(/^\.+/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/, '')
+    .slice(0, maxLen)
+    .replace(/[. ]+$/, '')
+  if (!s) return fallback
+  if (WIN_RESERVED_NAME_RE.test(s)) s = '_' + s
+  return s
+}
+
+function resolveAppIcon() {
+  const candidates = process.platform === 'win32'
+    ? [join(ROOT_DIR, 'assets', 'NoefLare.ico'), join(ROOT_DIR, 'assets', 'NoefLare-Icons', 'png', 'core', 'ember', 'icon-128.png')]
+    : [join(ROOT_DIR, 'assets', 'NoefLare-Icons', 'png', 'core', 'ember', 'icon-128.png')]
+  return candidates.find(p => existsSync(p))
 }
 
 function writeAtomic(filePath, obj) {
   mkdirSync(dirname(filePath), { recursive: true })
   const tmp = filePath + '.tmp.' + process.pid + '.' + Date.now()
   writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8')
-  renameSync(tmp, filePath)
+  const delays = [15, 30, 50, 80, 120]
+  for (let i = 0; i <= delays.length; i++) {
+    try {
+      renameSync(tmp, filePath)
+      return
+    } catch (err) {
+      if (i < delays.length && (err?.code === 'EPERM' || err?.code === 'EACCES' || err?.code === 'EBUSY')) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delays[i])
+        continue
+      }
+      if (process.platform === 'win32') {
+        try {
+          copyFileSync(tmp, filePath)
+          unlinkSync(tmp)
+          return
+        } catch {}
+      }
+      try { unlinkSync(tmp) } catch {}
+      throw err
+    }
+  }
 }
 
 function readJson(filePath, fallback) {
@@ -207,8 +112,7 @@ function readJson(filePath, fallback) {
   }
 }
 
-// Convert ShijuLocal Swift clips.json (Apple CoreData epoch or ISO/timestamp) safely to JS format
-function normalizeClip(c) {
+function normalizeCorpusItem(c) {
   let createdAt = Number(c.createdAt)
   if (!createdAt && typeof c.date === 'number') {
     // Swift JSONEncoder default Date encoding is seconds since 2001-01-01 (978307200)
@@ -218,7 +122,7 @@ function normalizeClip(c) {
   return {
     id: String(c.id || crypto.randomUUID()),
     text: String(c.text || ''),
-    source: String(c.source || '燃料捕捉'),
+    source: String(c.source || '屏幕捕捉'),
     context: String(c.context || ''),
     note: String(c.note || ''),
     form: c.form || '',
@@ -232,15 +136,115 @@ function normalizeClip(c) {
   }
 }
 
+let corpusMigrated = false
+function ensureCorpusMigrated() {
+  if (corpusMigrated) return
+  corpusMigrated = true
+  const hasCanonical = existsSync(CORPUS_FILE)
+  const hasLegacyClips = existsSync(LEGACY_CLIPS_FILE)
+  const hasLegacyFuel = existsSync(LEGACY_FUEL_FILE)
+  if (hasCanonical && !hasLegacyFuel) return
+  const byId = new Map()
+  const collect = arr => {
+    for (const raw of (Array.isArray(arr) ? arr : [])) {
+      if (!raw || !String(raw.text || '').trim()) continue
+      const item = normalizeCorpusItem(raw)
+      if (!byId.has(item.id)) byId.set(item.id, item)
+    }
+  }
+  if (hasCanonical) collect(readJson(CORPUS_FILE, []))
+  if (hasLegacyClips) {
+    const raw = readJson(LEGACY_CLIPS_FILE, [])
+    collect(Array.isArray(raw) ? raw : raw?.clips)
+  }
+  if (hasLegacyFuel) {
+    const raw = readJson(LEGACY_FUEL_FILE, { items: [] })
+    collect(raw?.items)
+  }
+  if (byId.size > 0 || !hasCanonical) {
+    const merged = [...byId.values()].sort((a, b) => b.createdAt - a.createdAt)
+    writeAtomic(CORPUS_FILE, merged)
+  }
+}
+
 function loadClips() {
-  const raw = readJson(CLIPS_FILE, [])
-  return Array.isArray(raw) ? raw.map(normalizeClip) : []
+  ensureCorpusMigrated()
+  const target = existsSync(CORPUS_FILE) ? CORPUS_FILE : LEGACY_CLIPS_FILE
+  const raw = readJson(target, [])
+  const arr = Array.isArray(raw) ? raw : (raw?.items || raw?.clips || [])
+  return arr.map(normalizeCorpusItem)
+}
+
+let lastCorpusDigest = ''
+let corpusWatchTimer = null
+let corpusDirWatcher = null
+
+function readCorpusRawSafe() {
+  const target = existsSync(CORPUS_FILE) ? CORPUS_FILE : LEGACY_CLIPS_FILE
+  if (!existsSync(target)) return { ok: true, items: [], digest: 'empty' }
+  try {
+    const rawText = readFileSync(target, 'utf8')
+    const parsed = JSON.parse(rawText)
+    const arr = Array.isArray(parsed) ? parsed : (parsed?.items || parsed?.clips || [])
+    const items = arr.map(normalizeCorpusItem)
+    const digest = crypto.createHash('sha1').update(rawText).digest('hex')
+    return { ok: true, items, digest }
+  } catch {
+    // Mid-write or transiently torn JSON from external writer — skip safely without clearing UI state
+    return { ok: false, items: [], digest: '' }
+  }
+}
+
+function pushCorpusIfChanged(force = false) {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const res = readCorpusRawSafe()
+  if (!res.ok) return
+  if (!force && res.digest === lastCorpusDigest) return
+  lastCorpusDigest = res.digest
+  mainWindow.webContents.send('corpus:updated', res.items)
+}
+
+function scheduleCorpusPush(delayMs = 90) {
+  if (corpusWatchTimer) clearTimeout(corpusWatchTimer)
+  if (delayMs <= 0) {
+    corpusWatchTimer = null
+    pushCorpusIfChanged(false)
+    return
+  }
+  corpusWatchTimer = setTimeout(() => {
+    corpusWatchTimer = null
+    pushCorpusIfChanged(false)
+  }, delayMs)
+}
+
+function ensureCorpusWatcher() {
+  if (corpusDirWatcher) return corpusDirWatcher
+  try {
+    mkdirSync(DATA_DIR, { recursive: true })
+    corpusDirWatcher = watch(DATA_DIR, (_ev, filename) => {
+      if (!filename || filename === 'corpus.json' || filename === 'clips.json') {
+        scheduleCorpusPush(90)
+      }
+    })
+    corpusDirWatcher.on('error', () => {
+      try { corpusDirWatcher?.close() } catch {}
+      corpusDirWatcher = null
+    })
+  } catch {
+    corpusDirWatcher = null
+  }
+  return corpusDirWatcher
 }
 
 function saveClips(clips) {
-  writeAtomic(CLIPS_FILE, clips)
+  const serialized = JSON.stringify(clips, null, 2)
+  writeAtomic(CORPUS_FILE, clips)
+  lastCorpusDigest = crypto.createHash('sha1').update(serialized).digest('hex')
+  if (existsSync(LEGACY_CLIPS_FILE)) {
+    try { writeAtomic(LEGACY_CLIPS_FILE, clips) } catch {}
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('clips:updated', clips)
+    mainWindow.webContents.send('corpus:updated', clips)
   }
 }
 
@@ -249,6 +253,11 @@ function loadPrefs() {
     startup: 'split',
     icon: 'core',
     displayName: '本地用户',
+    avatarColor: '#c84b31',
+    splashEye: 'rest',
+    splashTheme: 'auto',
+    accounts: [],
+    activeAccountId: null,
     engine: 'magpie',
     ...readJson(PREFS_FILE, {})
   }
@@ -295,16 +304,52 @@ function sendAppEvent(type, payload = {}) {
   }
 }
 
-function igniteFeedback() {
-  sendAppEvent('ignite')
+let dockIconResetTimer = null
+function setDockIconState(state = 'rest') {
+  if (process.platform !== 'darwin' || !app.dock) return
+  const iconName = loadPrefs().icon === 'match' ? 'match' : 'core'
+  const p = join(ROOT_DIR, 'assets', `dock-${iconName}-${state}.png`)
+  if (existsSync(p)) app.dock.setIcon(nativeImage.createFromPath(p))
 }
 
-function addClipObject(input) {
-  const clip = normalizeClip({
+function igniteFeedback() {
+  sendAppEvent('ignite')
+  setDockIconState('open')
+  clearTimeout(dockIconResetTimer)
+  dockIconResetTimer = setTimeout(() => setDockIconState('rest'), 1850)
+}
+
+function isAllowedLocalPath(targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return false
+  const abs = resolve(targetPath)
+  let realTarget = abs
+  try { realTarget = realpathSync(abs) } catch {}
+  const baseName = realTarget.split(/[\\/]/).pop() || ''
+  if (/^\.(env|ssh|aws|gnupg|npmrc|netrc)/i.test(baseName)) return false
+  const roots = [DATA_DIR]
+  if (hearth?.authorizedRoots) {
+    for (const r of hearth.authorizedRoots) roots.push(r)
+  }
+  const spacesReg = readJson(join(DATA_DIR, 'hearth', 'spaces.json'), null)
+  if (Array.isArray(spacesReg?.spaces)) {
+    for (const s of spacesReg.spaces) {
+      if (s?.path) roots.push(s.path)
+    }
+  }
+  return roots.some(root => {
+    let realRoot = resolve(root)
+    try { realRoot = realpathSync(realRoot) } catch {}
+    const rel = relative(realRoot, realTarget)
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+  })
+}
+
+async function addClipObject(input) {
+  const clip = normalizeCorpusItem({
     id: input.id || crypto.randomUUID(),
     text: String(input.text || '').trim(),
     note: String(input.note || ''),
-    source: input.source || (input.sourceType === 'web' ? '网页阅读' : input.sourceType === 'manual' ? '手动录入' : '燃料捕捉'),
+    source: input.source || (input.sourceType === 'web' ? '网页阅读' : input.sourceType === 'manual' ? '手动录入' : '屏幕捕捉'),
     context: String(input.context || ''),
     sourceType: input.sourceType || 'screen',
     originApp: String(input.originApp || ''),
@@ -316,11 +361,24 @@ function addClipObject(input) {
     createdAt: input.createdAt || Date.now()
   })
   if (!clip.text) return { ok: false, clip: null }
-  const clips = loadClips()
-  const dup = clips.find(x => x.text === clip.text && x.source === clip.source && x.originUrl === clip.originUrl)
+  const existing = loadClips()
+  const dup = existing.find(x => x.text === clip.text && x.source === clip.source && x.originUrl === clip.originUrl)
   if (dup) return { ok: false, clip: dup }
-  clips.unshift(clip)
-  saveClips(clips)
+  if (hearth?.isReady()) {
+    try {
+      const added = await hearth.callKernel('corpus.add', clip)
+      const synced = normalizeCorpusItem(added || clip)
+      undoCaptureIds.push(synced.id)
+      if (undoCaptureIds.length > 25) undoCaptureIds.shift()
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('corpus:updated', loadClips())
+      }
+      igniteFeedback()
+      return { ok: true, clip: synced }
+    } catch { /* fallback to atomic write below */ }
+  }
+  existing.unshift(clip)
+  saveClips(existing)
   undoCaptureIds.push(clip.id)
   if (undoCaptureIds.length > 25) undoCaptureIds.shift()
   igniteFeedback()
@@ -333,8 +391,55 @@ function ensureHearth() {
     rootDir: ROOT_DIR,
     dataDir: DATA_DIR,
     getCredential: (provider) => getSecret(provider),
+    onHostRequest: async (method, params) => {
+      if (method === 'host/corpusUpdate' || method === 'host/fuelUpdate') {
+        if (hearth?.isReady()) {
+          const patch = { ref: params.id }
+          if (params.topic !== undefined) patch.topic = String(params.topic).trim()
+          if (params.note !== undefined) patch.note = String(params.note)
+          const updated = await hearth.callKernel('corpus.update', patch)
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('corpus:updated', loadClips())
+          }
+          return { ok: true, id: updated?.id || params.id }
+        }
+        const clips = loadClips()
+        const idx = clips.findIndex(x => x.id === params.id)
+        if (idx < 0) throw new Error('未找到该条语料')
+        const patch = {}
+        if (params.topic !== undefined) patch.topic = String(params.topic).trim()
+        if (params.note !== undefined) patch.note = String(params.note)
+        clips[idx] = normalizeCorpusItem({ ...clips[idx], ...patch })
+        saveClips(clips)
+        return { ok: true, id: clips[idx].id }
+      }
+      if (method === 'host/browserOpen') {
+        if (params.url) {
+          sendAppEvent('browser-open-url', { url: params.url, title: params.title || '', switchTab: true })
+        }
+        return { ok: true }
+      }
+      if (method === 'host/getBrowserState') {
+        if (!mainWindow || mainWindow.isDestroyed()) return null
+        try {
+          return await mainWindow.webContents.executeJavaScript('window.__noeflareBrowserState ? window.__noeflareBrowserState() : null')
+        } catch {
+          return null
+        }
+      }
+      if (method === 'host/browserRead') {
+        if (!mainWindow || mainWindow.isDestroyed()) throw new Error('主窗口不可用')
+        return await mainWindow.webContents.executeJavaScript(
+          'window.__noeflareExtractBrowserPage ? window.__noeflareExtractBrowserPage() : Promise.reject(new Error("右侧内置浏览器当前没有打开网页"))'
+        )
+      }
+      throw new Error('unsupported host method: ' + method)
+    },
     deliver: (msg) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
+        if (msg?.method === 'corpus/changed') {
+          scheduleCorpusPush(msg?.params?.action === 'external' ? 90 : 0)
+        }
         mainWindow.webContents.send('hearth:message', msg)
       }
     }
@@ -347,15 +452,21 @@ function ensureCaptureBridge() {
   if (captureBridge) return captureBridge
   captureBridge = new FuelCaptureBridge({
     rootDir: ROOT_DIR,
-    onClip: (clip) => {
-      const { ok, clip: saved } = addClipObject(clip)
-      if (ok) {
-        sendAppEvent('toast', { message: `🔥 已收录燃料：${saved.text.slice(0, 22)}${saved.text.length > 22 ? '…' : ''}` })
+    onClip: async (clip) => {
+      const { ok, clip: saved } = await addClipObject(clip)
+      if (ok && saved) {
+        sendAppEvent('toast', { message: `🔥 已收录语料：${saved.text.slice(0, 22)}${saved.text.length > 22 ? '…' : ''}` })
       }
     },
-    onUndo: (id) => {
-      const clips = loadClips().filter(x => x.id !== id)
-      saveClips(clips)
+    onUndo: async (id) => {
+      if (hearth?.isReady()) {
+        await hearth.callKernel('corpus.remove', { ref: id }).catch(() => {})
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('corpus:updated', loadClips())
+        }
+      } else {
+        saveClips(loadClips().filter(x => x.id !== id))
+      }
       sendAppEvent('toast', { message: '已撤销上一条捕捉' })
     },
     onDone: (message) => {
@@ -379,13 +490,22 @@ function ensureCaptureBridge() {
 
 function createWindow() {
   const isMac = process.platform === 'darwin'
+  if (!isMac) Menu.setApplicationMenu(null)
+  const bootPrefs = loadPrefs()
+  const bootTheme = readJson(DRAFTS_FILE, {}).theme || 'ink'
+  const bootDark = bootPrefs.splashTheme === 'dark' || (bootPrefs.splashTheme !== 'light' && bootTheme === 'night')
+  const bootBg = bootDark ? '#110f0d' : '#faf9f6'
+  nativeTheme.themeSource = bootTheme === 'night' ? 'dark' : 'light'
   mainWindow = new BrowserWindow({
-    width: 1420,
-    height: 880,
-    minWidth: 960,
-    minHeight: 600,
+    width: 1360,
+    height: 860,
+    minWidth: 920,
+    minHeight: 580,
+    show: false,
     title: 'NoefLare',
-    backgroundColor: '#070812',
+    icon: resolveAppIcon(),
+    backgroundColor: bootBg,
+    autoHideMenuBar: !isMac,
     titleBarStyle: isMac ? 'hiddenInset' : 'default',
     trafficLightPosition: isMac ? { x: 14, y: 14 } : undefined,
     webPreferences: {
@@ -394,6 +514,12 @@ function createWindow() {
       nodeIntegration: false,
       webviewTag: true,
       sandbox: false
+    }
+  })
+
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show()
     }
   })
 
@@ -413,10 +539,10 @@ function createWindow() {
   })
 
   const htmlFile = join(ROOT_DIR, 'dist-web', 'index.html')
-  mainWindow.loadFile(htmlFile)
+  const smokeIdx = process.argv.indexOf('--smoke-capture')
+  mainWindow.loadFile(htmlFile, smokeIdx >= 0 ? { query: { smoke: '1', nosplash: '1' } } : undefined)
 
   // Optional visual & functional self-check when launched with --smoke-capture <dir>
-  const smokeIdx = process.argv.indexOf('--smoke-capture')
   if (smokeIdx >= 0 && process.argv[smokeIdx + 1]) {
     const outDir = process.argv[smokeIdx + 1]
     mkdirSync(outDir, { recursive: true })
@@ -430,62 +556,273 @@ function createWindow() {
     mainWindow.webContents.once('did-finish-load', async () => {
       const wait = ms => new Promise(r => setTimeout(r, ms))
       const snap = async name => {
-        await wait(450)
+        await wait(420)
         const img = await mainWindow.webContents.capturePage()
         writeFileSync(join(outDir, name), img.toPNG())
       }
       try {
-        // 0. Capture V3 splash screen while open-eyed flame spirit & environment check are visible (~2.6s)
-        await wait(2600)
-        await snap('v3-00-splash.png')
-
-        // Wait for ready + Hearth connect AND splash fadeout completion
         for (let i = 0; i < 60; i++) {
-          const done = await mainWindow.webContents.executeJavaScript('document.body.dataset.ready === "true" && !document.querySelector(\'canvas[role="status"]\')')
-          if (done) break
+          const ready = await mainWindow.webContents.executeJavaScript('document.body.dataset.ready === "true" && !!window.__nfNoe?.connected')
+          if (ready) break
           await wait(250)
         }
-        await wait(500)
-        mainWindow.setSize(1280, 800)
-        await wait(400)
+        mainWindow.setSize(1360, 860)
+        await wait(450)
 
-        const metrics = await mainWindow.webContents.executeJavaScript(`(() => {
-          const vw = window.innerWidth;
-          const outBtn = document.getElementById('output')?.getBoundingClientRect();
-          const studio = document.getElementById('studio')?.getBoundingClientRect();
-          const lib = document.getElementById('library')?.getBoundingClientRect();
-          const sideBrandImg = document.querySelector('.nf-side-brand img');
-          const emptyLogoImg = document.querySelector('.nf-empty-logo');
+        if (process.argv.includes('--smoke-splashes')) {
+          const cases = [
+            { name: 'splash-01-light-rest.png', opts: { eye: 'rest', theme: 'light' } },
+            { name: 'splash-02-dark-rest.png',  opts: { eye: 'rest', theme: 'dark' } },
+            { name: 'splash-03-light-wake.png', opts: { eye: 'wake', theme: 'light' } },
+            { name: 'splash-04-dark-wake.png',  opts: { eye: 'wake', theme: 'dark' } }
+          ]
+          for (const c of cases) {
+            await mainWindow.webContents.executeJavaScript(`window.__replayNoefLareSplash && window.__replayNoefLareSplash(${JSON.stringify(c.opts)}); void 0`)
+            await wait(650)
+            const img = await mainWindow.webContents.capturePage()
+            writeFileSync(join(outDir, c.name), img.toPNG())
+            await mainWindow.webContents.executeJavaScript(`document.querySelector('.nf-splash-v2')?.click()`)
+            await wait(450)
+          }
+          // Create quick account + capture Home screen + Settings -> 通用与外观 to verify new icon & unified card
+          await mainWindow.webContents.executeJavaScript(`(() => {
+            const input = document.querySelector('.nf-onboard-field input[type="text"]');
+            if (input) {
+              const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+              setter.call(input, '测试创作者');
+              input.dispatchEvent(new Event('input', { bubbles: true }));
+              document.querySelector('.nf-onboard-submit')?.click();
+            }
+          })()`)
+          await wait(350)
+          const grant = ensureHearth().home()
+          await mainWindow.webContents.executeJavaScript(`(async () => {
+            const s = await window.__nfNoe.request('space.mount', ${JSON.stringify(grant)});
+            window.__nfNoe.spaces = await window.__nfNoe.request('space.list');
+            await window.__nfNoe.selectSpace(s.id);
+            window.dispatchEvent(new Event('workspace'));
+          })()`)
+          await wait(450)
+          await snap('splash-05-home.png')
+          await mainWindow.webContents.executeJavaScript(`window.dispatchEvent(new CustomEvent('open-settings', { detail: 'general' }))`)
+          await wait(450)
+          await mainWindow.webContents.executeJavaScript(`document.querySelector('.nf-splash-unified')?.scrollIntoView({ block: 'center' })`)
+          await snap('splash-06-settings.png')
+          console.log('SMOKE_SPLASHES=' + JSON.stringify({ ok: errors.length === 0, count: cases.length, errors }))
+          return
+        }
+
+        // Check if this is a second cold-boot verification run (account & space already persisted)
+        const isColdRebootCheck = process.argv.includes('--verify-cold-boot')
+        if (isColdRebootCheck) {
+          await wait(700)
+          const coldBootMetrics = await mainWindow.webContents.executeJavaScript(`(() => {
+            const homeStage = document.querySelector('.nf-home-stage');
+            const rightArea = document.getElementById('rightArea');
+            const rightVisible = rightArea && getComputedStyle(rightArea).display !== 'none';
+            return {
+              isHomeVisible: !!homeStage,
+              isRightHidden: !rightVisible,
+              bodyClasses: document.body.className
+            };
+          })()`)
+          await snap('07-cold-reboot-home.png')
+          console.log('SMOKE_COLD_BOOT=' + JSON.stringify({
+            ok: errors.length === 0 && coldBootMetrics.isHomeVisible && coldBootMetrics.isRightHidden,
+            coldBootMetrics, errors
+          }))
+          return
+        }
+
+        // 1. Fresh-user Account Sign-In Gate
+        const signInMetrics = await mainWindow.webContents.executeJavaScript(`(() => {
+          const dialog = document.querySelector('.nf-onboard-backdrop');
           return {
-            vw,
-            outputRight: outBtn ? Math.round(outBtn.right) : 0,
-            outputNotClipped: outBtn ? outBtn.right <= vw + 1 : false,
-            studioLeft: studio ? Math.round(studio.left) : 0,
-            libLeft: lib ? Math.round(lib.left) : 0,
-            editorIsLeftOfCorpus: studio && lib ? studio.left < lib.left : false,
-            hasSideBrandIcon: !!sideBrandImg,
-            hasEmptyLogoIcon: !!emptyLogoImg,
-            splashStillOpen: !!document.querySelector('canvas[role="status"]'),
-            refs: document.getElementById('refs')?.textContent || '',
-            quotesCount: document.querySelectorAll('#library article').length,
-            usedBadges: document.querySelectorAll('#library .used-badge:not([hidden])').length,
-            shijuMarks: document.querySelectorAll('#body .shiju-mark').length
+            shown: !!dialog,
+            hasNoSpace: window.__nfNoe.spaces.length === 0,
+            title: dialog?.querySelector('h1')?.innerText || ''
           };
         })()`)
-        await snap('v3-01-workspace-icons.png')
+        await snap('01-onboarding-signin.png')
 
-        // 2. Collapse AI chat into Codex nav pill
+        // Create a local account through the real form UI
         await mainWindow.webContents.executeJavaScript(`(() => {
-          const btn = document.querySelector('.nf-center-head button[title*="收缩为顶栏"]');
-          btn?.click();
+          const input = document.querySelector('.nf-onboard-field input[type="text"]');
+          if (!input) return;
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          setter.call(input, '测试创作者');
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          const submit = document.querySelector('.nf-onboard-submit');
+          if (submit) submit.click();
         })()`)
-        await wait(400)
-        const pillVisible = await mainWindow.webContents.executeJavaScript(`!!document.querySelector('.nf-pill-chat')`)
-        await snap('v3-02-chat-collapsed.png')
+        await wait(500)
 
-        console.log('SMOKE_V3_REPORT=' + JSON.stringify({
-          ok: errors.length === 0 && metrics.outputNotClipped && metrics.editorIsLeftOfCorpus && metrics.hasSideBrandIcon && !metrics.splashStillOpen && pillVisible,
-          metrics, pillVisible, errors
+        // 2. Guided Workspace Folder Picker (single-step Finder card, no silent AGENTS.md)
+        const workspaceStepMetrics = await mainWindow.webContents.executeJavaScript(`(() => {
+          const dialog = document.querySelector('.nf-onboard-backdrop');
+          const choiceCount = dialog?.querySelectorAll('.nf-onboard-choice').length || 0;
+          return {
+            shown: !!dialog,
+            heading: dialog?.querySelector('h2')?.innerText || '',
+            choiceCount,
+            mentionsAgentsMd: (dialog?.innerText || '').includes('AGENTS.md'),
+            noAutoSpace: window.__nfNoe.spaces.length === 0
+          };
+        })()`)
+        await snap('02-onboarding-workspace.png')
+
+        // Mount an isolated temp smoke workspace using Hearth host grant and verify NO AGENTS.md is auto-created!
+        const smokeGrant = ensureHearth().home()
+        const mountedInfo = await mainWindow.webContents.executeJavaScript(`(async () => {
+          const grant = ${JSON.stringify(smokeGrant)};
+          const s = await window.__nfNoe.request('space.mount', grant);
+          window.__nfNoe.spaces = await window.__nfNoe.request('space.list');
+          window.__nfDesk.db.lastSpace = s.id;
+          await window.__nfNoe.selectSpace(s.id);
+          window.dispatchEvent(new Event('workspace'));
+          return { path: s.path };
+        })()`)
+        const autoAgentsCreated = existsSync(join(mountedInfo.path, 'AGENTS.md'))
+        await wait(600)
+
+        // 3. Default Centered Home + click 「新会话」 creates a real session row in sidebar immediately + focuses composer!
+        await mainWindow.webContents.executeJavaScript(`document.querySelector('.nf-new-chat-btn')?.click()`)
+        await wait(550)
+        const homeMetrics = await mainWindow.webContents.executeJavaScript(`(() => {
+          const btn = document.querySelector('.nf-new-chat-btn');
+          const kbd = btn?.querySelector('.nf-nav-kbd');
+          const onboardGone = !document.querySelector('.nf-onboard-backdrop');
+          const homeVisible = !!document.querySelector('.nf-home-stage');
+          const kbdOpacity = kbd ? parseFloat(getComputedStyle(kbd).opacity) : -1;
+          const activeTag = document.activeElement?.tagName || '';
+          const activeRow = document.querySelector('.nf-side-row.active');
+          const activeRowTitle = activeRow?.querySelector('.nf-row-title')?.textContent?.trim() || '';
+          const rowCount = document.querySelectorAll('.nf-side-row').length;
+          return {
+            onboardGone, homeVisible,
+            label: btn?.innerText?.trim() || '',
+            kbdHiddenAtRest: kbdOpacity === 0,
+            focusedTextareaOnClick: activeTag === 'TEXTAREA',
+            activeRowTitle,
+            rowCount
+          };
+        })()`)
+        // Collapse workspace, then click row's 「+」 button -> verify auto-expand + 2nd real session row!
+        await mainWindow.webContents.executeJavaScript(`document.querySelector('.nf-ws-toggle')?.click()`)
+        await wait(200)
+        await mainWindow.webContents.executeJavaScript(`document.querySelector('.nf-ws-act[title*="新建会话"]')?.click()`)
+        await wait(550)
+        const plusMetrics = await mainWindow.webContents.executeJavaScript(`(() => {
+          const rows = document.querySelectorAll('.nf-side-row').length;
+          const activeRowTitle = document.querySelector('.nf-side-row.active .nf-row-title')?.textContent?.trim() || '';
+          return { rowsAfterPlus: rows, activeRowTitle };
+        })()`)
+        await snap('03-new-session-created.png')
+
+        // 4. Open NewTabPanel -> verify ONE 「新建文稿」 card (no duplicate 新建口播脚本)
+        await mainWindow.webContents.executeJavaScript(`document.querySelector('.nf-pane-toggle')?.click()`)
+        await wait(400)
+        const newTabMetrics = await mainWindow.webContents.executeJavaScript(`(() => {
+          const text = document.getElementById('newTabSlot')?.innerText || '';
+          return {
+            hasUnifiedNewDoc: text.includes('新建文稿'),
+            hasDuplicateScriptCard: text.includes('新建口播脚本')
+          };
+        })()`)
+        await snap('04-newtab-deduped.png')
+
+        // 5. Create doc, type 3 paragraphs, switch to 口播 mode & verify IME typing + [data-tc] attribute decorations + compact toolbar!
+        await mainWindow.webContents.executeJavaScript(`document.querySelector('.nf-tool-item.is-primary')?.click()`)
+        await wait(700)
+        await mainWindow.webContents.executeJavaScript(`(() => {
+          const ed = window.__nfDesk?.studio?.editor;
+          if (ed) {
+            ed.commands.setContent('<p>第一段开场：写不出好开头，往往是因为你太早讲道理了。先给读者一个具体的动作和画面。</p><p>第二段展开：我们把一个日常观察拆成三个短句，每句话控制在二十个字以内，口播念起来就会特别顺畅。</p><p>第三段收尾：如果你也想测试口播节奏，直接点右上角的口播按钮，每一段左边都会实时算出时间码。</p>');
+          }
+          document.getElementById('kindToggle')?.click();
+        })()`)
+        await wait(350)
+        // Simulate real Chinese IME composition typing into ProseMirror while in 口播 mode
+        const imeMetrics = await mainWindow.webContents.executeJavaScript(`(() => {
+          const ed = window.__nfDesk?.studio?.editor;
+          const pm = document.querySelector('#body .ProseMirror');
+          if (!ed || !pm) return { ok: false };
+          ed.commands.focus('end');
+          pm.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+          ed.commands.insertContent(' 中文输入测试');
+          pm.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文输入测试' }));
+          const ps = Array.from(pm.querySelectorAll('p'));
+          const widgetChildren = ps.filter(p => p.querySelector('.nf-para-tc, [contenteditable="false"]')).length;
+          const titleRect = document.getElementById('title')?.getBoundingClientRect();
+          const barRect = document.getElementById('mini')?.getBoundingClientRect();
+          const rightTools = document.getElementById('editorRightTools');
+          return {
+            ok: ed.getText().includes('中文输入测试') && widgetChildren === 0,
+            typedPresent: ed.getText().includes('中文输入测试'),
+            widgetChildren,
+            noTitleOverlap: !!(titleRect && barRect && titleRect.top >= barRect.bottom - 2),
+            toolbarOverflow: rightTools ? (rightTools.scrollWidth > rightTools.clientWidth + 2) : false
+          };
+        })()`)
+        await wait(350)
+        const scriptModeMetrics = await mainWindow.webContents.executeJavaScript(`(() => {
+          const studio = document.getElementById('studio');
+          const timeBtn = document.getElementById('speakTime');
+          const tcs = Array.from(document.querySelectorAll('#studio.is-script #body .ProseMirror > [data-tc]')).map(n => n.getAttribute('data-tc'));
+          return {
+            isScriptClass: !!studio?.classList.contains('is-script'),
+            speakTimeVisible: !!(timeBtn && !timeBtn.hidden),
+            speakTimeText: timeBtn?.textContent || '',
+            timecodeCount: tcs.length,
+            timecodes: tcs
+          };
+        })()`)
+        await snap('05-editor-script-timecodes.png')
+
+        // 6. Open Articles Gallery (文章库), verify menu says 「删除文章」 (NOT 「移到回收站」), then delete article & verify disk/index/tab cleanup!
+        await mainWindow.webContents.executeJavaScript(`(() => {
+          const btn = Array.from(document.querySelectorAll('#sidebarHost .nf-nav-item')).find(b => b.innerText.includes('文章库'));
+          if (btn) btn.click();
+        })()`)
+        await wait(500)
+        const deleteMenuMetrics = await mainWindow.webContents.executeJavaScript(`(() => {
+          const dot = document.querySelector('.dotMenu');
+          if (dot) dot.click();
+          const menuText = document.getElementById('menu')?.innerText || '';
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          return {
+            hasDeleteAction: menuText.includes('删除文章'),
+            hasOldRecycleBin: menuText.includes('移到回收站')
+          };
+        })()`)
+        await wait(250)
+        const deleteResult = await mainWindow.webContents.executeJavaScript(`(async () => {
+          const noe = window.__nfNoe;
+          const cur = window.__nfDesk?.current;
+          const spacePath = noe.space.path;
+          const rel = cur?.hlink?.rel || noe.rows[0]?.rel || '';
+          const workId = cur?.hlink?.id || noe.rows[0]?.id || '';
+          const target = cur?.hlink ? cur : { hlink: { spaceId: noe.space.id, id: workId, rel }, id: workId };
+          await noe.deleteWork(target);
+          window.dispatchEvent(new CustomEvent('article-deleted', { detail: { workId, localId: cur?.id || '' } }));
+          return {
+            spacePath,
+            rel,
+            rowsRemaining: noe.rows.filter(r => r.rel !== 'AGENTS.md').length
+          };
+        })()`)
+        await wait(300)
+        const fileGoneOnDisk = !deleteResult.rel || !existsSync(join(deleteResult.spacePath, deleteResult.rel))
+        const openTabsAfterDel = await mainWindow.webContents.executeJavaScript(`document.querySelectorAll('#canvasHead .nf-tab').length`)
+        await snap('06-gallery-after-delete.png')
+
+        console.log('SMOKE_V101_REPORT=' + JSON.stringify({
+          ok: errors.length === 0
+            && homeMetrics.onboardGone && homeMetrics.homeVisible && homeMetrics.rowCount === 1 && homeMetrics.activeRowTitle === '新会话' && homeMetrics.focusedTextareaOnClick
+            && plusMetrics.rowsAfterPlus === 2 && plusMetrics.activeRowTitle === '新会话'
+            && deleteMenuMetrics.hasDeleteAction && !deleteMenuMetrics.hasOldRecycleBin
+            && fileGoneOnDisk && deleteResult.rowsRemaining === 0 && openTabsAfterDel === 0,
+          homeMetrics, plusMetrics, deleteMenuMetrics, fileGoneOnDisk, rowsRemaining: deleteResult.rowsRemaining, openTabsAfterDel, errors
         }))
       } catch (e) {
         console.error('SMOKE_FAILED', e)
@@ -501,25 +838,38 @@ function createWindow() {
 }
 
 function setupTrayAndShortcuts() {
+  const isMac = process.platform === 'darwin'
+  const capKeyLabel = isMac ? '⌥⇧S' : 'Alt+Shift+S'
+  const searchKeyLabel = isMac ? '⌥⇧L' : 'Alt+Shift+L'
   try {
-    const iconPath = join(ROOT_DIR, 'assets', 'NoefLare-Icons', 'png', 'core', 'ember', 'icon-48.png')
+    const iconPath = isMac
+      ? join(ROOT_DIR, 'assets', 'NoefLare-Icons', 'png', 'core', 'ember', 'icon-rest-48.png')
+      : (resolveAppIcon() || join(ROOT_DIR, 'assets', 'NoefLare-Icons', 'png', 'core', 'ember', 'icon-rest-48.png'))
     if (existsSync(iconPath)) {
-      const img = nativeImage.createFromPath(iconPath).resize({ width: 18, height: 18 })
+      const baseImg = nativeImage.createFromPath(iconPath)
+      const img = isMac ? baseImg.resize({ width: 18, height: 18 }) : baseImg
       tray = new Tray(img)
       tray.setToolTip('NoefLare · 思维燃烧')
+      const showMain = () => {
+        if (!mainWindow || mainWindow.isDestroyed()) createWindow()
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.show()
+        mainWindow.focus()
+      }
       const menu = Menu.buildFromTemplate([
-        { label: '打开 NoefLare 工作台', click: () => { mainWindow?.show(); mainWindow?.focus() } },
+        { label: '打开 NoefLare 工作台', click: showMain },
         { type: 'separator' },
-        { label: '燃料捕捉 (⌥⇧S)', click: () => triggerCapture('scan') },
+        { label: `燃料捕捉 (${capKeyLabel})`, click: () => triggerCapture('scan') },
         { label: '选择窗口/屏幕捕捉…', click: () => triggerCapture('pick') },
         { label: '试用连摘 (体验原生 OCR)', click: () => triggerCapture('practice') },
         { label: '打开图片识字…', click: () => pickImageForCapture() },
         { type: 'separator' },
-        { label: '搜索语料 (⌥⇧L)', click: () => { mainWindow?.show(); mainWindow?.focus(); sendAppEvent('focus-search') } },
+        { label: `搜索语料 (${searchKeyLabel})`, click: () => { showMain(); sendAppEvent('focus-search') } },
         { type: 'separator' },
         { label: '退出 NoefLare', click: () => app.quit() }
       ])
       tray.setContextMenu(menu)
+      if (!isMac) tray.on('click', showMain)
     }
   } catch (e) {
     console.log('[Tray skipped]', e.message)
@@ -571,7 +921,7 @@ ipcMain.handle('window:control', (_e, action) => {
   return true
 })
 
-ipcMain.handle('shiju:op', async (_event, body = {}) => {
+ipcMain.handle('noeflare:op', async (_event, body = {}) => {
   const op = body.op
   switch (op) {
     case 'hearth': {
@@ -588,21 +938,22 @@ ipcMain.handle('shiju:op', async (_event, body = {}) => {
       return ensureHearth().home()
 
     case 'hearthPick': {
-      const create = !!body.create
       const res = await dialog.showOpenDialog(mainWindow, {
-        title: create ? '选择新创作空间的存放位置' : '打开已有文件夹作为创作空间',
+        title: '选择或新建工作区文件夹',
+        buttonLabel: '选择为工作区',
         properties: ['openDirectory', 'createDirectory']
       })
       if (res.canceled || !res.filePaths[0]) return null
-      return ensureHearth().authorize(res.filePaths[0], body.name, create)
+      return ensureHearth().authorize(res.filePaths[0], body.name, false)
     }
 
     case 'load':
       return {
+        corpus: loadClips(),
         quotes: loadClips(),
         db: readJson(DRAFTS_FILE, { schema: 1, works: [], active: '' }),
         layout: loadLayout(),
-        workspace: { root: join(DATA_DIR, 'Spaces', '日常散稿'), files: [] },
+        workspace: { root: '', files: [] },
         prefs: loadPrefs()
       }
 
@@ -625,30 +976,44 @@ ipcMain.handle('shiju:op', async (_event, body = {}) => {
       const next = { ...prev, ...body }
       delete next.op
       writeAtomic(PREFS_FILE, next)
-      if (process.platform === 'darwin' && app.dock) {
-        const iconName = next.icon === 'match' ? 'match' : 'core'
-        const p = join(ROOT_DIR, 'assets', 'NoefLare-Icons', 'png', iconName, 'ember', 'icon-512.png')
-        if (existsSync(p)) app.dock.setIcon(nativeImage.createFromPath(p))
-      }
+      setDockIconState('rest')
       return true
     }
 
     case 'storeSuggestion': {
-      const { ok } = addClipObject(body)
+      const { ok } = await addClipObject(body)
       return ok
     }
 
     case 'update': {
+      if (hearth?.isReady()) {
+        try {
+          const updated = normalizeCorpusItem(await hearth.callKernel('corpus.update', { ...body, ref: body.id }))
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('corpus:updated', loadClips())
+          }
+          return updated
+        } catch { /* fallback below */ }
+      }
       const clips = loadClips()
       const idx = clips.findIndex(x => x.id === body.id)
-      if (idx < 0) throw new Error('未找到这条摘录。')
-      const updated = normalizeClip({ ...clips[idx], ...body })
+      if (idx < 0) throw new Error('未找到这条语料。')
+      const updated = normalizeCorpusItem({ ...clips[idx], ...body })
       clips[idx] = updated
       saveClips(clips)
       return updated
     }
 
     case 'remove': {
+      if (hearth?.isReady()) {
+        try {
+          await hearth.callKernel('corpus.remove', { ref: body.id })
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('corpus:updated', loadClips())
+          }
+          return true
+        } catch { /* fallback below */ }
+      }
       const clips = loadClips().filter(x => x.id !== body.id)
       saveClips(clips)
       return true
@@ -674,7 +1039,7 @@ ipcMain.handle('shiju:op', async (_event, body = {}) => {
     case 'write': {
       const text = String(body.text || '')
       if (!text) return false
-      const safeTitle = String(body.title || '未命名').replace(/[/:\\]/g, '-').slice(0, 60) + '.md'
+      const safeTitle = sanitizeFilename(body.title, '未命名', 60) + '.md'
       if (body.vault) {
         let dir = obsidianVault
         if (!dir || !existsSync(dir)) {
@@ -727,7 +1092,7 @@ ipcMain.handle('shiju:op', async (_event, body = {}) => {
       const existing = loadClips()
       let imported = 0
       for (const item of raw) {
-        const c = normalizeClip(item)
+        const c = normalizeCorpusItem(item)
         if (!c.text) continue
         if (!existing.some(e => e.id === c.id || (e.text === c.text && e.source === c.source))) {
           existing.push(c)
@@ -737,6 +1102,73 @@ ipcMain.handle('shiju:op', async (_event, body = {}) => {
       existing.sort((a, b) => b.createdAt - a.createdAt)
       saveClips(existing)
       return { imported, total: existing.length }
+    }
+
+    case 'saveArticleAsset': {
+      const assetsBase = body.spaceRoot && existsSync(body.spaceRoot)
+        ? join(body.spaceRoot, '.noeflare', 'assets')
+        : join(DATA_DIR, 'assets')
+      mkdirSync(assetsBase, { recursive: true })
+      let buf = null
+      let ext = '.png'
+      if (typeof body.dataUrl === 'string' && body.dataUrl.startsWith('data:image/')) {
+        const m = body.dataUrl.match(/^data:image\/([a-z0-9+.-]+);base64,(.+)$/i)
+        if (!m) throw new Error('图片格式无效')
+        const rawExt = m[1].toLowerCase().replace('jpeg', 'jpg').replace('svg+xml', 'svg')
+        ext = '.' + rawExt.replace(/[^a-z0-9]/g, '')
+        buf = Buffer.from(m[2], 'base64')
+      } else if (typeof body.filePath === 'string' && existsSync(body.filePath)) {
+        buf = readFileSync(body.filePath)
+        ext = extname(body.filePath).toLowerCase() || '.png'
+      }
+      if (!buf || !buf.length) throw new Error('没有可用的图片数据')
+      const hash = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16)
+      const fileName = `${hash}${ext}`
+      const dest = join(assetsBase, fileName)
+      if (!existsSync(dest)) writeFileSync(dest, buf)
+      return {
+        fileUrl: pathToFileURL(dest).href,
+        relPath: body.spaceRoot && existsSync(body.spaceRoot) ? `.noeflare/assets/${fileName}` : fileName,
+        name: String(body.name || fileName).replace(/\.[^.]+$/, '')
+      }
+    }
+
+    case 'pickArticleImage': {
+      const res = await dialog.showOpenDialog(mainWindow, {
+        title: '插入图片',
+        properties: ['openFile'],
+        filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] }]
+      })
+      if (res.canceled || !res.filePaths[0]) return null
+      const src = res.filePaths[0]
+      const buf = readFileSync(src)
+      const ext = extname(src).toLowerCase() || '.png'
+      const assetsBase = body.spaceRoot && existsSync(body.spaceRoot)
+        ? join(body.spaceRoot, '.noeflare', 'assets')
+        : join(DATA_DIR, 'assets')
+      mkdirSync(assetsBase, { recursive: true })
+      const hash = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16)
+      const fileName = `${hash}${ext}`
+      const dest = join(assetsBase, fileName)
+      if (!existsSync(dest)) copyFileSync(src, dest)
+      return {
+        fileUrl: pathToFileURL(dest).href,
+        relPath: body.spaceRoot && existsSync(body.spaceRoot) ? `.noeflare/assets/${fileName}` : fileName,
+        name: basename(src).replace(/\.[^.]+$/, '')
+      }
+    }
+
+    case 'pickSkillSource': {
+      const isWin = process.platform === 'win32'
+      const pickDir = isWin && body.mode === 'directory'
+      const opts = isWin
+        ? (pickDir
+            ? { title: '选择包含 SKILL.md 的技能文件夹', properties: ['openDirectory'] }
+            : { title: '选择技能文件 (SKILL.md / .md)', properties: ['openFile'], filters: [{ name: '技能文件 (SKILL.md / .md)', extensions: ['md', 'markdown'] }] })
+        : { title: '选择技能文件夹或 SKILL.md 文件', properties: ['openFile', 'openDirectory'], filters: [{ name: '技能文件 (SKILL.md / .md)', extensions: ['md', 'markdown'] }] }
+      const res = await dialog.showOpenDialog(mainWindow, opts)
+      if (res.canceled || !res.filePaths[0]) return null
+      return res.filePaths[0]
     }
 
     case 'captureStatus': {
@@ -751,11 +1183,106 @@ ipcMain.handle('shiju:op', async (_event, body = {}) => {
     case 'captureSettings':
       if (process.platform === 'darwin') {
         shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture')
+      } else if (process.platform === 'win32') {
+        shell.openExternal('ms-settings:regionlanguage')
       }
       return true
-    case 'revealApp':
-      shell.showItemInFolder(app.isPackaged ? dirname(dirname(dirname(process.execPath))) : ROOT_DIR)
+    case 'revealApp': {
+      const target = app.isPackaged
+        ? (process.platform === 'darwin' ? dirname(dirname(dirname(process.execPath))) : process.execPath)
+        : ROOT_DIR
+      shell.showItemInFolder(target)
       return true
+    }
+    case 'revealPath':
+      if (typeof body.path === 'string' && existsSync(body.path)) {
+        shell.showItemInFolder(body.path)
+        return true
+      }
+      return false
+
+    case 'listWorkspaceFiles': {
+      const root = body.spaceRoot
+      if (!root || !existsSync(root) || !isAllowedLocalPath(root)) return { root: root || '', entries: [] }
+      const SKIP = new Set(['.git', 'node_modules', '.noeflare', '.obsidian', '.trash', '.DS_Store'])
+      const IMG = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.heic'])
+      const PDF = new Set(['.pdf'])
+      const MD = new Set(['.md', '.markdown'])
+      const TXT = new Set(['.txt', '.csv', '.json', '.yaml', '.yml', '.xml', '.html', '.css', '.js', '.ts', '.py', '.srt', '.vtt'])
+      const AUDIO = new Set(['.mp3', '.m4a', '.wav', '.aac', '.ogg', '.flac'])
+      const VIDEO = new Set(['.mp4', '.mov', '.webm', '.m4v', '.mkv'])
+      const entries = []
+      const walk = (dir, relBase, depth) => {
+        if (depth > 5 || entries.length >= 800) return
+        let items = []
+        try { items = readdirSync(dir) } catch { return }
+        for (const name of items) {
+          if (entries.length >= 800) break
+          if (SKIP.has(name) || name.startsWith('._')) continue
+          const abs = join(dir, name)
+          let st
+          try { st = statSync(abs) } catch { continue }
+          const rel = relBase ? `${relBase}/${name}` : name
+          if (st.isDirectory()) {
+            entries.push({ name, rel, folder: relBase, absPath: abs, fileUrl: pathToFileURL(abs).href, isDir: true, ext: '', kind: 'dir', size: 0, mtimeMs: st.mtimeMs })
+            walk(abs, rel, depth + 1)
+          } else if (st.isFile()) {
+            const ext = extname(name).toLowerCase()
+            const kind = IMG.has(ext) ? 'image' : PDF.has(ext) ? 'pdf' : MD.has(ext) ? 'markdown' : TXT.has(ext) ? 'text' : AUDIO.has(ext) ? 'audio' : VIDEO.has(ext) ? 'video' : 'other'
+            entries.push({ name, rel, folder: relBase, absPath: abs, fileUrl: pathToFileURL(abs).href, isDir: false, ext, kind, size: st.size, mtimeMs: st.mtimeMs })
+          }
+        }
+      }
+      walk(root, '', 0)
+      return { root, entries }
+    }
+
+    case 'readLocalText': {
+      const absPath = body.absPath
+      if (!absPath || !existsSync(absPath)) throw new Error('找不到文件')
+      if (!isAllowedLocalPath(absPath)) throw new Error('无权访问工作区之外的文件')
+      const st = statSync(absPath)
+      if (!st.isFile()) throw new Error('不是普通文件')
+      if (st.size > 2 * 1024 * 1024) throw new Error('文件超过 2 MB，请用外部应用打开')
+      const maxBytes = Math.min(Number(body.maxBytes) || 40000, 120000)
+      const buf = readFileSync(absPath)
+      const truncated = buf.length > maxBytes
+      return { text: buf.subarray(0, maxBytes).toString('utf8'), truncated, size: st.size }
+    }
+
+    case 'trashLocalFile': {
+      const absPath = body.absPath
+      if (!absPath || !existsSync(absPath)) return { ok: true, missing: true }
+      if (!isAllowedLocalPath(absPath)) throw new Error('无权删除工作区之外的文件')
+      await shell.trashItem(absPath)
+      return { ok: true }
+    }
+
+    case 'importWorkspaceFiles': {
+      const root = body.spaceRoot
+      if (!root || !existsSync(root)) throw new Error('工作区目录不可用')
+      if (!isAllowedLocalPath(root)) throw new Error('无权写入未授权的目录')
+      const res = await dialog.showOpenDialog(mainWindow, {
+        title: '导入资料到当前工作区',
+        properties: ['openFile', 'multiSelections']
+      })
+      if (res.canceled || !res.filePaths.length) return { count: 0, files: [] }
+      const folder = String(body.folder || '').replace(/^[\\/]+|[\\/]+$/g, '')
+      const targetDir = folder ? join(root, folder) : root
+      mkdirSync(targetDir, { recursive: true })
+      const imported = []
+      for (const src of res.filePaths) {
+        const base = basename(src)
+        const ext = extname(base)
+        const stem = ext ? base.slice(0, -ext.length) : base
+        let dest = join(targetDir, base)
+        let n = 2
+        while (existsSync(dest)) { dest = join(targetDir, `${stem}-${n}${ext}`); n++ }
+        copyFileSync(src, dest)
+        imported.push(dest)
+      }
+      return { count: imported.length, files: imported }
+    }
     case 'scan':
       triggerCapture('scan')
       return true
@@ -770,7 +1297,14 @@ ipcMain.handle('shiju:op', async (_event, body = {}) => {
     case 'undoCapture': {
       const id = undoCaptureIds.pop()
       if (!id) return false
-      saveClips(loadClips().filter(x => x.id !== id))
+      if (hearth?.isReady()) {
+        await hearth.callKernel('corpus.remove', { ref: id }).catch(() => {})
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('corpus:updated', loadClips())
+        }
+      } else {
+        saveClips(loadClips().filter(x => x.id !== id))
+      }
       return true
     }
     case 'previewIgnition':
@@ -791,12 +1325,12 @@ ipcMain.handle('shiju:op', async (_event, body = {}) => {
       return true
     }
     case 'workspaceState':
-      return { root: join(DATA_DIR, 'Spaces', '日常散稿'), files: [] }
+      return { root: '', files: [] }
     case 'workspaceReveal':
-      shell.openPath(join(DATA_DIR, 'Spaces'))
+      shell.openPath(DATA_DIR)
       return true
     case 'workspaceChoose':
-      return { root: join(DATA_DIR, 'Spaces', '日常散稿'), files: [] }
+      return { root: '', files: [] }
     case 'workspaceOpen': {
       const pick = await dialog.showOpenDialog(mainWindow, {
         title: body.directory ? '导入文件夹副本' : '导入文稿副本',
@@ -818,8 +1352,7 @@ ipcMain.handle('shiju:op', async (_event, body = {}) => {
         provider: target,
         statuses: {
           deepseek: !!getSecret('deepseek'),
-          openai: !!getSecret('openai'),
-          custom: !!getSecret('custom')
+          gemini: !!getSecret('gemini')
         }
       }
     }
@@ -837,17 +1370,18 @@ ipcMain.handle('shiju:op', async (_event, body = {}) => {
       const target = String(body.provider || 'deepseek')
       const key = getSecret(target)
       if (!key) throw new Error(`尚未配置 ${target} API 密钥`)
-      let base = 'https://api.deepseek.com'
-      if (target === 'openai') base = 'https://api.openai.com/v1'
-      else if (target === 'custom') base = String(body.baseUrl || '').trim().replace(/\/+$/, '')
-      if (!base) throw new Error('请先填写自定义 API 地址 (Base URL)')
+      const base = target === 'gemini'
+        ? 'https://generativelanguage.googleapis.com/v1beta/openai'
+        : 'https://api.deepseek.com'
       const resp = await fetch(`${base}/models`, {
-        headers: { Authorization: 'Bearer ' + key }
+        headers: { Authorization: 'Bearer ' + key },
+        signal: AbortSignal.timeout(10000)
       })
       if (!resp.ok) throw new Error(`${target} 鉴权失败（HTTP ${resp.status}）`)
       return { ok: true }
     }
     case 'theme':
+      nativeTheme.themeSource = body.night ? 'dark' : 'light'
       return true
     default:
       throw new Error('暂不支持此操作：' + op)
@@ -858,11 +1392,9 @@ ipcMain.handle('shiju:op', async (_event, body = {}) => {
 app.setName('NoefLare')
 app.whenReady().then(() => {
   seedIfNeeded()
-  if (process.platform === 'darwin' && app.dock) {
-    const iconPath = join(ROOT_DIR, 'assets', 'NoefLare-Icons', 'png', 'core', 'ember', 'icon-512.png')
-    if (existsSync(iconPath)) app.dock.setIcon(nativeImage.createFromPath(iconPath))
-  }
+  setDockIconState('rest')
   ensureHearth()
+  ensureCorpusWatcher()
   ensureCaptureBridge()
   createWindow()
   setupTrayAndShortcuts()
@@ -873,8 +1405,11 @@ app.whenReady().then(() => {
 })
 
 app.on('will-quit', () => {
+  if (corpusWatchTimer) { clearTimeout(corpusWatchTimer); corpusWatchTimer = null }
+  try { corpusDirWatcher?.close() } catch {}
+  corpusDirWatcher = null
   globalShortcut.unregisterAll()
-  captureBridge?.cancel()
+  captureBridge?.dispose?.() || captureBridge?.cancel()
   hearth?.stop()
 })
 
