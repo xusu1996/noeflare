@@ -279,84 +279,357 @@ body:not(.platform-darwin) .nf-side-top { padding-left: 12px; }
   flex: none;
 }
 
-/* ── Cindy-style Partners Section ────────────────────────────────────────── */
-.nf-partners-sec {
+/* ── Zone 1 / Zone 2 Dual-Mode Sidebar (Alma-style Centered Partner + 2-Way Toggle) ── */
+.nf-side-zone-top {
   flex: none;
-  padding: 10px 10px 4px;
-  margin-top: 2px;
-  border-top: 1px solid var(--line-soft);
-}
-.nf-partners-head {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--faint);
-  padding: 0 8px 4px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.nf-partners-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
 }
-.nf-partner-row {
+.nf-side-zone-mid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line-soft);
+}
+.nf-partner-stage {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 14px 12px 10px;
+  gap: 6px;
+}
+.nf-partner-carousel {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 7px 8px;
-  border-radius: 10px;
-  text-align: left;
-  transition: background-color var(--dur-fast);
+  justify-content: center;
+  gap: 10px;
 }
-.nf-partner-row:hover { background: var(--sidebar-hover); }
-.nf-partner-row.active {
-  background: var(--sidebar-active);
-  box-shadow: 0 1px 3px rgba(20, 22, 32, 0.055);
+.nf-partner-arrow {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  background: transparent;
+  transition: background-color var(--dur-fast), color var(--dur-fast), transform var(--dur-fast);
 }
-.nf-partner-avatar {
-  width: 30px;
-  height: 30px;
+.nf-partner-arrow:hover {
+  background: var(--sidebar-hover);
+  color: var(--ink);
+}
+.nf-partner-arrow:active {
+  transform: scale(0.94);
+}
+.nf-partner-hero-avatar {
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
   flex: none;
   display: grid;
   place-items: center;
-  background: color-mix(in srgb, var(--point-soft) 72%, var(--panel));
-  border: 1px solid var(--point-border);
+  background: color-mix(in srgb, var(--point-soft) 68%, var(--panel));
+  border: 1.5px solid color-mix(in srgb, var(--point-border) 78%, var(--line));
+  box-shadow: 0 3px 12px rgba(24, 21, 18, 0.06);
+  transition: transform var(--dur-base) var(--ease-settle), border-color var(--dur-fast), box-shadow var(--dur-fast);
 }
-.nf-partner-meta {
-  min-width: 0;
-  flex: 1;
+.nf-partner-hero-avatar:hover {
+  transform: translateY(-1px) scale(1.03);
+  border-color: var(--point);
+  box-shadow: 0 5px 16px rgba(162, 63, 43, 0.14);
+}
+.nf-partner-hero-avatar.is-active {
+  border-color: var(--point);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--point-soft) 72%, transparent), 0 4px 14px rgba(162, 63, 43, 0.12);
+}
+.nf-partner-hero-meta {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-}
-.nf-partner-top {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  gap: 1px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 7px;
+  transition: background-color var(--dur-fast);
 }
-.nf-partner-top strong {
-  font-size: 13px;
-  font-weight: 500;
+.nf-partner-hero-meta:hover {
+  background: var(--sidebar-hover);
+}
+.nf-partner-hero-meta strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
   color: var(--ink);
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.nf-partner-top time {
-  font-size: 10.5px;
-  color: var(--faint);
-  flex: none;
-}
-.nf-partner-meta small {
+.nf-partner-hero-meta small {
   font-size: 11px;
   color: var(--muted);
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.nf-partner-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: -1px;
+}
+.nf-partner-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 99px;
+  padding: 0;
+  background: color-mix(in srgb, var(--ink) 20%, transparent);
+  transition: width var(--dur-fast), background-color var(--dur-fast);
+}
+.nf-partner-dot:hover {
+  background: color-mix(in srgb, var(--ink) 45%, transparent);
+}
+.nf-partner-dot.active {
+  width: 14px;
+  background: var(--point);
+}
+
+/* 2-Way Segmented Toggle [ 创作流 | 对话流 ] */
+.nf-flow-toggle {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  margin-top: 4px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--pale) 85%, transparent);
+  border: 1px solid var(--line-soft);
+}
+.nf-flow-tab {
+  position: relative;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  transition: background-color var(--dur-fast), color var(--dur-fast), box-shadow var(--dur-fast);
+}
+.nf-flow-tab:hover:not(.active) {
+  color: var(--ink);
+}
+.nf-flow-tab.active {
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(20, 22, 32, 0.08);
+}
+.nf-flow-run-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: var(--point-soft);
+  color: var(--point);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.nf-flow-run-badge em {
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+.nf-flow-run-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--point);
+  flex: none;
+  animation: nfPulse 1.3s ease-in-out infinite;
+}
+
+/* Mode List Container + Primary Flow CTA */
+.nf-flow-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.nf-flow-action-wrap {
+  padding: 2px 10px 6px;
+  flex: none;
+}
+.nf-flow-action-btn {
+  position: relative;
+  width: 100%;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9.5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(24, 21, 18, 0.035);
+  transition: background-color var(--dur-fast), border-color var(--dur-fast), box-shadow var(--dur-fast);
+}
+.nf-flow-action-btn:hover {
+  border-color: color-mix(in srgb, var(--point-border) 80%, var(--line));
+  background: color-mix(in srgb, var(--point-soft) 24%, var(--panel));
+  box-shadow: 0 2px 8px rgba(24, 21, 18, 0.055);
+}
+.nf-flow-action-btn svg {
+  color: var(--point);
+  flex: none;
+}
+.nf-flow-action-btn .nf-nav-kbd {
+  position: absolute;
+  right: 10px;
+  font: 10.5px var(--font-mono);
+  color: var(--faint);
+  opacity: 0;
+  transition: opacity var(--dur-fast);
+}
+.nf-flow-action-btn:hover .nf-nav-kbd,
+.nf-flow-action-btn:focus-visible .nf-nav-kbd {
+  opacity: 1;
+}
+
+/* Dialogue Flow Multi-Topic Session List */
+.nf-topic-scroll {
+  padding: 2px 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nf-topic-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 9px;
+  transition: background-color var(--dur-fast);
+}
+.nf-topic-row:hover {
+  background: var(--sidebar-hover);
+}
+.nf-topic-row.active {
+  background: var(--sidebar-active);
+  box-shadow: 0 1px 3px rgba(20, 22, 32, 0.055);
+}
+.nf-topic-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 33px;
+  padding: 0 9px;
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.nf-topic-ico {
+  color: var(--muted);
+  flex: none;
+}
+.nf-topic-row.active .nf-topic-ico {
+  color: var(--point);
+}
+.nf-topic-run-dot {
+  width: 7px;
+  height: 7px;
+  margin: 0 3px;
+  border-radius: 50%;
+  background: var(--point);
+  flex: none;
+  animation: nfPulse 1.3s ease-in-out infinite;
+}
+.nf-topic-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+}
+.nf-topic-row.active .nf-topic-title {
+  font-weight: 500;
+}
+.nf-topic-time {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  transition: opacity var(--dur-fast);
+}
+.nf-topic-row:hover .nf-topic-time,
+.nf-topic-row:focus-within .nf-topic-time {
+  opacity: 0;
+}
+.nf-topic-more {
+  position: absolute;
+  right: 5px;
+  top: 5px;
+  width: 23px;
+  height: 23px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity var(--dur-fast), background-color var(--dur-fast), color var(--dur-fast);
+}
+.nf-topic-row:hover .nf-topic-more,
+.nf-topic-row:focus-within .nf-topic-more {
+  opacity: 1;
+}
+.nf-topic-more:hover {
+  background: var(--line-soft);
+  color: var(--ink);
+}
+.nf-topic-rename-input {
+  width: 100%;
+  height: 31px;
+  margin: 1px 2px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--point-border);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12.5px;
+  outline: none;
+}
+.nf-topic-empty {
+  padding: 20px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  color: var(--faint);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+/* Remove extra top border on WorkspaceTreePanel inside Creation Flow */
+.nf-flow-panel.is-creation .nf-space-col-head {
+  margin-top: 0;
+  border-top: 0;
+  padding-top: 4px;
 }
 
 /* ── Prominent Creation Space Column Header ─────────────────────────────── */

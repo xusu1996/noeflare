@@ -232,26 +232,33 @@ registerUIPlugin({
   traceRenderers: [
     {
       id: 'trace-work-create',
-      match: s => (s.name === 'work.create' || s.name === 'work_create') && s.ok && !!s.result?.workId,
-      render: (s, idx, r) => (
-        <button
-          key={idx}
-          type="button"
-          className="nf-trow"
-          onClick={() => {
-            const host = getPluginHost()
-            if (r?.g) host.assertSpace(r.g)
-            return host.works.open(s.result.workId)
-          }}
-        >
-          <span className="nf-trow-ico"><FileText size={13} /></span>
-          <span className="nf-trow-main">
-            <span className="nf-trow-kind">新建文稿</span>
-            <span className="nf-trow-sep">·</span>
-            <span className="nf-trow-desc nf-trow-link">《{s.result.title}》</span>
-          </span>
-        </button>
-      ),
+      match: s => (s.name === 'work.create' || s.name === 'work_create') && s.ok && !!(s.result?.workId || s.result?.id),
+      render: (s, idx, r) => {
+        const workId = s.result.workId || s.result.id
+        const title = s.result.title || '新文稿'
+        const isPartner = String(r?.g?.spaceId || '').startsWith('partner:')
+        return (
+          <button
+            key={idx}
+            type="button"
+            className="nf-trow"
+            onClick={() => {
+              const host = getPluginHost()
+              const spaceId = s.result.spaceId || (isPartner ? host.workbench.spaceId : undefined)
+              window.dispatchEvent(new CustomEvent('open-article-tab', {
+                detail: { workId, spaceId, title },
+              }))
+            }}
+          >
+            <span className="nf-trow-ico"><FileText size={13} /></span>
+            <span className="nf-trow-main">
+              <span className="nf-trow-kind">新建文稿</span>
+              <span className="nf-trow-sep">·</span>
+              <span className="nf-trow-desc nf-trow-link">《{title}》</span>
+            </span>
+          </button>
+        )
+      },
     },
   ],
   commands: [

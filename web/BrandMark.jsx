@@ -87,3 +87,39 @@ export function BrandMark({ size = 22, variant = 'core', className = '', title, 
     />
   )
 }
+
+/**
+ * Renders a partner's avatar consistently across Sidebar, NoeCenter, and Settings.
+ * Supports built-in BrandMark presets (`core`, `match`) or custom initials (`initials:XX` or text).
+ */
+export function PartnerAvatar({ avatar = 'core', name = 'Noe', size = 24, interactive = false, className = '' }) {
+  const raw = String(avatar || 'core').trim()
+  if (!raw || raw === 'core' || raw === 'match') {
+    return <BrandMark size={size} variant={raw || 'core'} interactive={interactive} className={className} />
+  }
+  const text = raw.startsWith('initials:') ? raw.slice('initials:'.length).trim() : raw
+  const glyph = (text || String(name || 'N').trim() || 'N').slice(0, 2)
+  const fontSize = Math.max(11, Math.round(size * 0.48))
+  return (
+    <span
+      className={'nf-partner-initials ' + className}
+      style={{
+        width: size,
+        height: size,
+        fontSize,
+        lineHeight: 1,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontWeight: 600,
+        letterSpacing: '-0.02em',
+        color: 'var(--point)',
+        userSelect: 'none',
+        flex: 'none',
+      }}
+      aria-hidden="true"
+    >
+      {glyph}
+    </span>
+  )
+}

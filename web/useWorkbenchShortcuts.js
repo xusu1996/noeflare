@@ -26,6 +26,7 @@ export function useWorkbenchShortcuts({
   openWorksGallery,
   openPartner,
   openNewCreation,
+  onToggleSidebarFlow,
   onToggleOverview,
   onCycleOverview,
   onConfirmOverview,
@@ -165,6 +166,11 @@ export function useWorkbenchShortcuts({
         return
       }
       if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); setSidebarOpen(v => !v) }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        onToggleSidebarFlow?.()
+        return
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') {
         e.preventDefault()
         if (!e.repeat) openNewCreation?.()
@@ -184,6 +190,7 @@ export function useWorkbenchShortcuts({
       ['open-mode', onOpenMode],
       ['open-browser-tab', onOpenBrowserTab],
       ['open-artifact-tab', onOpenArtifactTab],
+      ['artifact-open-file', onOpenArtifactTab],
       ['open-article-tab', onOpenArticleTab],
       ['article-opened', onArticleOpened],
       ['work-materialized', onWorkMaterialized],
@@ -206,6 +213,6 @@ export function useWorkbenchShortcuts({
     }
   }, [
     openPartner, createWorkPage, openNewCreation, openWorkPage, openNewBrowserTab, openArtifactTab,
-    openWorksGallery, openSettings, closeSettings, currentSpaceId,
+    openWorksGallery, openSettings, closeSettings, currentSpaceId, onToggleSidebarFlow,
   ])
 }

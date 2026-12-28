@@ -475,6 +475,112 @@ button.nf-trow:disabled { cursor: default; opacity: 1; }
 .nf-deliv-btn.primary { background: var(--ink); color: var(--paper); border-color: var(--ink); font-weight: 500; padding: 0 11px; }
 .nf-deliv-btn.primary:hover { opacity: 0.88; background: var(--ink); color: var(--paper); }
 
+/* Dialogue-to-Creation Jump Card (partner:* -> work.create) */
+.nf-work-jump-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 13px;
+  border-radius: 13px;
+  text-align: left;
+  background: color-mix(in srgb, var(--point-soft) 28%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--point-border) 72%, var(--line));
+  box-shadow: var(--shadow-card);
+  transition: transform var(--dur-base) var(--ease-settle), border-color var(--dur-fast), box-shadow var(--dur-fast), background-color var(--dur-fast);
+}
+.nf-work-jump-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--point);
+  background: color-mix(in srgb, var(--point-soft) 45%, var(--panel));
+  box-shadow: var(--shadow-lift);
+}
+.nf-work-jump-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--point-soft);
+  color: var(--point);
+}
+.nf-work-jump-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nf-work-jump-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nf-work-jump-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nf-work-jump-cta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--point);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  transition: opacity var(--dur-fast);
+}
+.nf-work-jump-card:hover .nf-work-jump-cta {
+  opacity: 0.92;
+}
+
+/* Subagent Role Badges inside WorkTrace */
+.nf-subagent-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  background: var(--pale);
+  color: var(--ink);
+}
+.nf-subagent-badge.is-researcher {
+  background: rgba(58, 96, 143, 0.12);
+  color: #2f5585;
+}
+.nf-subagent-badge.is-logic-critic {
+  background: var(--point-soft);
+  color: var(--point);
+}
+.nf-subagent-badge.is-creator {
+  background: rgba(151, 98, 56, 0.14);
+  color: var(--note-fg);
+}
+.nf-subagent-badge.is-publisher {
+  background: var(--ok-bg);
+  color: var(--ok-fg);
+}
+[data-theme="night"] .nf-subagent-badge.is-researcher {
+  background: rgba(102, 156, 224, 0.18);
+  color: #96c2fa;
+}
+
 
 /* Codex 3-state floating composer bar & bottom-right flame bubble (Space Editor Mode ONLY, inside #studio!) */
 .nf-float-chat {

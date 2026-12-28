@@ -16,8 +16,15 @@ import {
 } from './noe-store.js'
 import { getTraceRenderer } from './workbench/registry.js'
 import { M, animateEnter, animateExit } from './motion.js'
-import { WorkTrace, DeliverableBar, extractDeliverables } from './TraceWidgets.jsx'
-export { WorkTrace } from './TraceWidgets.jsx'
+import { WORKBENCH_SPACE_ID } from './hearth-tasks.js'
+import {
+  WorkTrace, DeliverableBar, extractDeliverables,
+  SubagentRoleBadge, resolveSubagentRole, SUBAGENT_ROLE_META
+} from './TraceWidgets.jsx'
+export {
+  WorkTrace, DeliverableBar, extractDeliverables,
+  SubagentRoleBadge, resolveSubagentRole, SUBAGENT_ROLE_META
+} from './TraceWidgets.jsx'
 
 export const EFFORT_LABELS = { off: '不思考', low: '轻度', medium: '标准', high: '深度' }
 export const POLICY_LABELS = { suggest: '建议模式', draft: '协作模式', managed: '自主模式' }
@@ -586,11 +593,18 @@ export function AnswerTurn({ r, e, traceSteps, durationMs }) {
   const deliverables = useMemo(() => extractDeliverables(traceSteps || []), [traceSteps])
   const html = useMemo(() => linkifyWorkMentions(mdText(e.text), deliverables), [e.text, deliverables])
   const modelLabel = shortModelLabel('', e.model)
+  const isPartnerChat = String(r?.g?.spaceId || '').startsWith('partner:')
   const onMdClick = ev => {
     const btn = ev.target.closest?.('[data-open-work]')
     if (!btn) return
     const wid = btn.getAttribute('data-open-work')
-    if (wid) noe.openWork(wid).catch(err => toast(err?.message || '打开文稿失败'))
+    if (!wid) return
+    const hit = deliverables.find(item => item.kind === 'work' && item.workId === wid)
+    signal('open-article-tab', {
+      workId: wid,
+      spaceId: hit?.spaceId || (isPartnerChat ? WORKBENCH_SPACE_ID : (noe.space?.id || WORKBENCH_SPACE_ID)),
+      title: hit?.title || '',
+    })
   }
   return (
     <div className="noe-answer">
@@ -604,7 +618,7 @@ export function AnswerTurn({ r, e, traceSteps, durationMs }) {
             <small>{modelLabel}</small>
           </div>
           <div className="noe-md" onClick={onMdClick} dangerouslySetInnerHTML={{ __html: html }} />
-          <DeliverableBar deliverables={deliverables} autoOpenedIds={r?.autoOpenedWorkIds} />
+          <DeliverableBar deliverables={deliverables} autoOpenedIds={r?.autoOpenedWorkIds} isPartnerChat={isPartnerChat} />
           <div className="noe-actions">
             <Btn icon={Copy} label="复制" on={() => d.copy(e.text)} />
             <Btn icon={IconCorpus} label="存为语料" on={async () => {

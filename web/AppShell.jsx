@@ -11,12 +11,14 @@ import { SpaceFloatComposer } from './SpaceFloatComposer.jsx'
 import { SettingsView } from './SettingsModal.jsx'
 import { OnboardingGate, getActiveAccount } from './OnboardingGate.jsx'
 import { CommandPalette } from './CommandPalette.jsx'
-import { ImageLightbox } from './ImageLightbox.jsx'
+import { ImageLightbox, openImageLightbox } from './ImageLightbox.jsx'
+import { ArtifactPane, classifyArtifact, buildLocalPreviewUrl } from './ArtifactPane.jsx'
+import * as Dialog from '@radix-ui/react-dialog'
 import { OverlayHost } from './components/OverlayHost.tsx'
 import { WorkSessionSheet } from './components/WorkSessionSheet.tsx'
 import { PartnerRightDock } from './components/PartnerRightDock.tsx'
 import { WorkPreviewPane } from './components/WorkPreviewPane.tsx'
-import { LayoutGrid, PanelLeft, ChevronRight } from 'lucide-react'
+import { LayoutGrid, PanelLeft, ChevronRight, X } from 'lucide-react'
 import { NewCreationModal } from './components/NewCreationModal.tsx'
 import { WorkSpaceOverview, DerivePageModal, CompleteGroupModal } from './components/WorkSpaceOverview.tsx'
 import { WORKBENCH_SPACE_ID } from './hearth-tasks.js'
@@ -52,7 +54,10 @@ export function AppShell() {
   const [sidebarOpen, setSidebarOpen] = useState(d.layout?.sidebarOpen !== false)
   // Cold boot lands directly on Partner `Noe` full-screen view
   const [mode, setMode] = useState('partner') // 'partner' | 'work' | 'works' | 'corpus' | 'automation' | 'browser' | 'artifact' | 'settings'
+  const [sidebarFlow, setSidebarFlow] = useState('dialogue') // 'creation' | 'dialogue'
   const [activePartnerId, setActivePartnerId] = useState('noe')
+  const [activePartnerSessionMap, setActivePartnerSessionMap] = useState({})
+  const [workArtifactModal, setWorkArtifactModal] = useState(null)
   const [settingsTab, setSettingsTab] = useState('general')
   const [cmdOpen, setCmdOpen] = useState(false)
   const [pinnedKeys, setPinnedKeys] = useState(loadPinned)
@@ -95,6 +100,8 @@ export function AppShell() {
   const prevNonSettingsModeRef = useRef('partner')
   const modeRef = useRef(mode)
   modeRef.current = mode
+  const sidebarFlowRef = useRef(sidebarFlow)
+  sidebarFlowRef.current = sidebarFlow
   const activeWorkRef = useRef(activeWork)
   activeWorkRef.current = activeWork
   const completingWorksRef = useRef(new Set())
@@ -305,10 +312,63 @@ export function AppShell() {
     })
   }, [])
 
-  const openPartner = useCallback((pid = 'noe') => {
-    setActivePartnerId(pid || 'noe')
+  useEffect(() => {
+    const onPartnerChanged = () => {
+      const listP = noe.partners || []
+      if (listP.length && !listP.some(p => p.id === activePartnerId)) {
+        setActivePartnerId('noe')
+      }
+    }
+    const onArtifactDeleted = e => {
+      const p = e?.detail?.localPath
+      if (!p) return
+      setWorkArtifactModal(prev => (prev && prev.localPath === p ? null : prev))
+    }
+    window.addEventListener('partner-changed', onPartnerChanged)
+    window.addEventListener('artifact-deleted', onArtifactDeleted)
+    return () => {
+      window.removeEventListener('partner-changed', onPartnerChanged)
+      window.removeEventListener('artifact-deleted', onArtifactDeleted)
+    }
+  }, [activePartnerId])
+
+  const openPartner = useCallback((pid = 'noe', sessionId = undefined) => {
+    const nextPid = pid || 'noe'
+    setActivePartnerId(nextPid)
+    if (sessionId !== undefined) {
+      setActivePartnerSessionMap(prev => ({ ...prev, [nextPid]: sessionId }))
+    }
+    setSidebarFlow('dialogue')
     setMode('partner')
   }, [])
+
+  const selectPartner = useCallback((pid = 'noe') => {
+    const nextPid = pid || 'noe'
+    setActivePartnerId(nextPid)
+    noe.listPartnerSessions?.(nextPid).catch(() => {})
+  }, [])
+
+  const selectPartnerSession = useCallback((pid = 'noe', sessionId = '') => {
+    const nextPid = pid || 'noe'
+    setActivePartnerId(nextPid)
+    setActivePartnerSessionMap(prev => ({ ...prev, [nextPid]: sessionId || '' }))
+    setSidebarFlow('dialogue')
+    setMode('partner')
+  }, [])
+
+  const setFlowMode = useCallback(nextFlow => {
+    const target = nextFlow === 'creation' ? 'creation' : 'dialogue'
+    setSidebarFlow(target)
+    if (target === 'dialogue' && modeRef.current === 'work') {
+      setMode('partner')
+    } else if (target === 'creation' && modeRef.current === 'partner' && activeWorkRef.current.workId) {
+      setMode('work')
+    }
+  }, [])
+
+  const toggleSidebarFlow = useCallback(() => {
+    setFlowMode(sidebarFlowRef.current === 'creation' ? 'dialogue' : 'creation')
+  }, [setFlowMode])
 
   const openWorkPage = useCallback((spaceId, workId, title = '未命名文稿', opts = {}) => {
     if (!workId) return
@@ -320,10 +380,14 @@ export function AppShell() {
     else setCorpusOpen(false)
     if (opts.sessionId !== undefined) setActiveBoundSessionId(opts.sessionId)
     else setActiveBoundSessionId(null)
+    setSidebarFlow('creation')
     setMode('work')
     setOverviewOpen(false)
     if (opts.skipOpenWork !== true && noe.connected && !String(workId).startsWith('local:')) {
       noe.openWork(workId, targetSid).catch(() => {})
+      if (targetSid === WORKBENCH_SPACE_ID && !(noe.workbenchTasks || []).some(t => t.id === workId)) {
+        noe.refresh().catch(() => {})
+      }
     } else if (String(workId).startsWith('local:')) {
       const localWork = d.findDraft?.(workId)
       if (localWork && d.current !== localWork) d.openBound(localWork)
@@ -410,6 +474,7 @@ export function AppShell() {
       return [...prev, { key: id, type: 'web', url, title: label }]
     })
     setPartnerPanelOpen(true)
+    setSidebarFlow('dialogue')
     setMode('partner')
   }, [])
 
@@ -431,14 +496,32 @@ export function AppShell() {
 
   const openArtifactTab = useCallback((localPath, url = '', title = '') => {
     if (!localPath) return
-    const key = 'art:' + localPath
     const label = title || String(localPath).split(/[\\/]/).pop() || '文件预览'
+    const kind = classifyArtifact(localPath)
+    const previewUrl = url || buildLocalPreviewUrl(localPath)
+    // Hard Guardrail: in Creation Space (`mode === 'work'`), NEVER kick the user out to `mode === 'partner'`!
+    if (modeRef.current === 'work') {
+      if (kind === 'image') {
+        openImageLightbox([{ url: previewUrl, name: label, source: '创作产物预览' }], 0)
+        return
+      }
+      setWorkArtifactModal({
+        key: 'art:' + localPath,
+        localPath,
+        url: previewUrl,
+        title: label,
+        rev: Date.now(),
+      })
+      return
+    }
+    const key = 'art:' + localPath
     const rev = Date.now()
     setPartnerTabs(prev => (prev.some(t => t.key === key)
       ? prev.map(t => (t.key === key ? { ...t, url: url || t.url, title: label, rev } : t))
       : [...prev, { key, type: 'artifact', localPath, url, title: label, rev }]))
     setActivePartnerTabKey(key)
     setPartnerPanelOpen(true)
+    setSidebarFlow('dialogue')
     setMode('partner')
   }, [])
 
@@ -822,6 +905,7 @@ export function AppShell() {
     openWorksGallery,
     openPartner,
     openNewCreation,
+    onToggleSidebarFlow: toggleSidebarFlow,
     onToggleOverview: toggleOverview,
     onCycleOverview: cycleOverviewFocus,
     onConfirmOverview: confirmOverviewFocus,
@@ -911,6 +995,8 @@ export function AppShell() {
               <Sidebar
                 mode={mode}
                 onSetMode={nextMode => setMode(nextMode)}
+                sidebarFlow={sidebarFlow}
+                onSetSidebarFlow={setFlowMode}
                 sidebarOpen={sidebarOpen}
                 onToggleSidebar={() => setSidebarOpen(v => !v)}
                 onOpenSettings={openSettings}
@@ -923,7 +1009,10 @@ export function AppShell() {
                 onDeleteChildPage={page => run(() => handleDeleteChildPage(page))}
                 onPromoteChildPage={(cid, rid, title) => run(() => handlePromoteChildPage(cid, rid, title))}
                 activePartnerId={activePartnerId}
+                activePartnerSessionId={activePartnerSessionMap[activePartnerId] || ''}
+                onSelectPartner={selectPartner}
                 onOpenPartner={openPartner}
+                onSelectPartnerSession={selectPartnerSession}
                 activeWorkId={activeWork.workId}
                 activeBoundSessionId={activeBoundSessionId}
                 sessionSheetOpen={sessionSheetOpen}
@@ -952,6 +1041,8 @@ export function AppShell() {
                   sidebarOpen={sidebarOpen}
                   onToggleSidebar={() => setSidebarOpen(v => !v)}
                   partnerId={activePartnerId}
+                  sessionId={activePartnerSessionMap[activePartnerId] || ''}
+                  onSelectPartnerSession={selectPartnerSession}
                   isActiveView={mode === 'partner'}
                   partnerPanelOpen={partnerPanelOpen}
                   partnerTabCount={partnerTabs.length}
@@ -1126,6 +1217,33 @@ export function AppShell() {
       </div>
 
       <ImageLightbox />
+      <Dialog.Root open={!!workArtifactModal} onOpenChange={open => { if (!open) setWorkArtifactModal(null) }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="nf-radix-backdrop nf-art-modal-backdrop" />
+          <Dialog.Content className="nf-art-modal" aria-label={workArtifactModal?.title || '产物预览'}>
+            <div className="nf-art-modal-head">
+              <Dialog.Title className="nf-art-modal-title">{workArtifactModal?.title || '产物预览'}</Dialog.Title>
+              <span className="nf-art-modal-badge">就地预览 · 保留当前创作页</span>
+              <Dialog.Close asChild>
+                <button type="button" className="nf-icon-btn" aria-label="关闭预览">
+                  <X size={16} />
+                </button>
+              </Dialog.Close>
+            </div>
+            <div className="nf-art-modal-body">
+              {workArtifactModal && (
+                <ErrorBoundary name="产物就地预览">
+                  <ArtifactPane
+                    tabs={[workArtifactModal]}
+                    activeTabId={workArtifactModal.key}
+                    onBack={() => setWorkArtifactModal(null)}
+                  />
+                </ErrorBoundary>
+              )}
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
       {previewTarget && (
         <ErrorBoundary name="作品悬浮预览">
           <WorkPreviewPane

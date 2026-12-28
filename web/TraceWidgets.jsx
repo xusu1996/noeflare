@@ -2,15 +2,52 @@ import React, { useEffect, useId, useState } from 'react'
 import {
   ChevronRight, FolderOpen, Copy, Plug, CheckCircle2, Circle,
   Sparkles, Terminal, FileText, FileCode2, FolderSearch, Globe,
-  Zap, Wrench, HelpCircle, MessageSquare
+  Zap, Wrench, HelpCircle, MessageSquare, ArrowRight
 } from 'lucide-react'
 import { IconSubagent, IconCorpus } from './AppIcon.jsx'
 import { noe } from './hearth.js'
+import { WORKBENCH_SPACE_ID } from './hearth-tasks.js'
 import { desk as d } from './services/desk.js'
 import { toast } from './ui.js'
 import { store, signal } from './noe-store.js'
 import { getTraceRenderer } from './workbench/registry.js'
 import { MotionCollapse } from './motion.js'
+
+export const SUBAGENT_ROLE_META = {
+  researcher: { id: 'researcher', label: '调研与采集', tone: 'researcher' },
+  'logic-critic': { id: 'logic-critic', label: '逻辑与引文核查', tone: 'logic-critic' },
+  creator: { id: 'creator', label: '多形态衍生与视觉', tone: 'creator' },
+  publisher: { id: 'publisher', label: '多平台界面分发', tone: 'publisher' },
+}
+
+export function resolveSubagentRole(role = '', roleName = '', toolName = '') {
+  const raw = String(role || '').trim().toLowerCase().replace(/_/g, '-')
+  if (raw && SUBAGENT_ROLE_META[raw]) return SUBAGENT_ROLE_META[raw]
+  if (raw === 'critic' || raw === 'fact-checker' || raw === 'verifier') return SUBAGENT_ROLE_META['logic-critic']
+  if (raw === 'visual' || raw === 'designer' || raw === 'writer') return SUBAGENT_ROLE_META.creator
+  if (raw === 'publish' || raw === 'distributor') return SUBAGENT_ROLE_META.publisher
+  if (raw === 'research') return SUBAGENT_ROLE_META.researcher
+  const rn = String(roleName || '').trim()
+  if (rn) return { id: raw || 'custom', label: rn, tone: raw || 'researcher' }
+  const tn = String(toolName || '').replace(/_/g, '.').toLowerCase()
+  if (tn.includes('critic') || tn.includes('logic')) return SUBAGENT_ROLE_META['logic-critic']
+  if (tn.includes('creator') || tn.includes('visual')) return SUBAGENT_ROLE_META.creator
+  if (tn.includes('publish')) return SUBAGENT_ROLE_META.publisher
+  return SUBAGENT_ROLE_META.researcher
+}
+
+export function SubagentRoleBadge({ role = '', roleName = '', toolName = '' }) {
+  const meta = resolveSubagentRole(role, roleName, toolName)
+  return <span className={`nf-subagent-badge is-${meta.tone}`}>{meta.label}</span>
+}
+
+function workKindLabel(kind) {
+  if (kind === 'image_text') return '图文'
+  if (kind === 'video' || kind === 'script') return '视频脚本'
+  if (kind === 'short_post') return '短文'
+  if (kind === 'note') return '笔记'
+  return '长文'
+}
 
 const FLAME_PATH =
   'M 63.2,14.5 C 65.8,13.6 68.4,15.8 68.9,19.8 C 71.4,37.8 95.5,50.8 95.5,73.8 C 95.5,93.2 80.2,106.5 60,106.5 C 39.8,106.5 24.5,93.2 24.5,73.8 C 24.5,57.2 32.0,45.8 38.4,41.6 C 41.0,39.9 44.0,41.2 44.5,44.1 C 45.0,47.0 47.4,48.2 49.8,46.1 C 54.4,41.9 55.5,26.4 60.4,17.4 C 61.3,15.6 62.2,14.9 63.2,14.5 Z'
@@ -106,14 +143,18 @@ export function extractDeliverables(traceSteps = []) {
   for (const s of traceSteps) {
     if (s?.type !== 'tool' || !s.ok || !s.result) continue
     const norm = String(s.name || '').replace(/_/g, '.')
-    if (norm === 'work.create' && s.result.workId) {
-      const key = `work:${s.result.workId}`
+    const createdWorkId = s.result.workId || s.result.id
+    if (norm === 'work.create' && createdWorkId) {
+      const key = `work:${createdWorkId}`
       if (seen.has(key)) continue
       seen.add(key)
       out.push({
         kind: 'work',
         key,
-        workId: s.result.workId,
+        workId: createdWorkId,
+        spaceId: s.result.spaceId || '',
+        workKind: s.result.kind || 'article',
+        openWorkCard: !!s.result.openWorkCard,
         title: s.result.title || s.result.rel || '新文稿',
         rel: s.result.rel || '',
         absPath: s.result.absPath || '',
@@ -148,12 +189,17 @@ function fmtBytes(n) {
   return `${(n / 1024 / 1024).toFixed(1)} MB`
 }
 
-export function DeliverableBar({ deliverables = [], autoOpenedIds = null }) {
+export function DeliverableBar({ deliverables = [], autoOpenedIds = null, isPartnerChat = false }) {
   if (!deliverables.length) return null
 
   const openItem = item => {
     if (item.kind === 'work') {
-      noe.openWork(item.workId).catch(e => toast(e?.message || '打开文稿失败'))
+      const targetSpaceId = item.spaceId || (isPartnerChat || item.openWorkCard ? WORKBENCH_SPACE_ID : (noe.space?.id || WORKBENCH_SPACE_ID))
+      signal('open-article-tab', {
+        workId: item.workId,
+        spaceId: targetSpaceId,
+        title: item.title || '未命名文稿',
+      })
     } else if (item.absPath) {
       signal('artifact-open-file', { localPath: item.absPath, title: item.title, switchTab: true })
     }
@@ -173,6 +219,30 @@ export function DeliverableBar({ deliverables = [], autoOpenedIds = null }) {
   return (
     <div className="nf-deliv-bar">
       {deliverables.map(item => {
+        if (item.kind === 'work' && (isPartnerChat || item.openWorkCard)) {
+          return (
+            <button
+              key={item.key}
+              type="button"
+              className="nf-work-jump-card"
+              onClick={() => openItem(item)}
+            >
+              <span className="nf-work-jump-ico" aria-hidden="true">
+                <FileText size={16} />
+              </span>
+              <span className="nf-work-jump-info">
+                <strong className="nf-work-jump-title">已立项：《{item.title}》</strong>
+                <span className="nf-work-jump-sub">
+                  {workKindLabel(item.workKind)} · 已放入创作流待编辑
+                </span>
+              </span>
+              <span className="nf-work-jump-cta">
+                <span>进入创作流</span>
+                <ArrowRight size={14} />
+              </span>
+            </button>
+          )
+        }
         const autoOpened = item.kind === 'work' && autoOpenedIds?.has?.(item.workId)
         const metric = item.kind === 'work'
           ? (item.charCount ? `${item.charCount.toLocaleString()} 字` : '')
@@ -267,9 +337,12 @@ function ToolRow({ s, idx, r, displayMode }) {
   const lineRef = isRead && (s.args.offset || s.args.limit)
     ? `#L${s.args.offset || 1}-${(s.args.offset || 1) + (s.args.limit || 200) - 1}`
     : ''
-  const subArtifacts = norm === 'subagent.research' && Array.isArray(s.result?.artifacts)
+  const subArtifacts = norm.startsWith('subagent.') && Array.isArray(s.result?.artifacts)
     ? s.result.artifacts
     : null
+  const isSubagent = norm.startsWith('subagent.')
+  const subRole = s.args?.role || s.result?.role || s.role || ''
+  const subRoleName = s.result?.roleName || s.args?.roleName || s.roleName || ''
   const hasDetail = displayMode === 'detailed' || !s.ok || (subArtifacts && subArtifacts.length > 0)
   const [open, setOpen] = useState(false)
 
@@ -283,7 +356,11 @@ function ToolRow({ s, idx, r, displayMode }) {
       >
         <span className="nf-trow-ico"><Icon size={13} /></span>
         <span className="nf-trow-main">
-          <span className="nf-trow-kind">{label}</span>
+          {isSubagent ? (
+            <SubagentRoleBadge role={subRole} roleName={subRoleName} toolName={norm} />
+          ) : (
+            <span className="nf-trow-kind">{label}</span>
+          )}
           <span className="nf-trow-sep">·</span>
           <span className="nf-trow-desc">
             {desc}
@@ -387,7 +464,8 @@ export function WorkTrace({
   const reasonSteps = steps.filter(s => s.type === 'reasoning' && s.reasoning)
   const totalCount = toolSteps.length
   const hasTodo = Array.isArray(todo) && todo.length > 0
-  const hasBoxContent = steps.length > 0 || !!reasoningLive || hasTodo
+  const liveSubagent = live && r?.subagentStatus ? r.subagentStatus : null
+  const hasBoxContent = steps.length > 0 || !!reasoningLive || hasTodo || !!liveSubagent
 
   if (!live && !totalCount && !reasonSteps.length && !steps.some(s => s.type === 'approval')) {
     return null
@@ -399,7 +477,8 @@ export function WorkTrace({
 
   if (live) {
     const cleanActivity = String(activity || '').replace(/[…\.]+$/, '')
-    const showActiveRow = cleanActivity && cleanActivity !== '思考中' && cleanActivity !== '正在思考'
+    const subagentSummary = String(liveSubagent?.summary || liveSubagent?.step || '').replace(/[…\.]+$/, '')
+    const showActiveRow = cleanActivity && cleanActivity !== '思考中' && cleanActivity !== '正在思考' && (!liveSubagent || cleanActivity !== subagentSummary)
     const showFootInsideBox = !streamText && hasBoxContent
     const showSoloFoot = !hasBoxContent && !streamText
     const showOuterFoot = !!streamText
@@ -411,6 +490,18 @@ export function WorkTrace({
             {hasTodo && <TodoSection items={todo} />}
             {renderTraceStepsList(steps, r, displayMode)}
             {reasoningLive && <ReasoningRow text={reasoningLive} defaultOpen={displayMode === 'detailed'} />}
+            {liveSubagent && (
+              <div className="nf-trow is-active">
+                <span className="nf-trow-ico"><span className="nf-live-dot" /></span>
+                <span className="nf-trow-main">
+                  <SubagentRoleBadge role={liveSubagent.role} roleName={liveSubagent.roleName} />
+                  <span className="nf-trow-sep">·</span>
+                  <span className="nf-trow-desc">
+                    {liveSubagent.summary || liveSubagent.step || '正在后台协作执行…'}
+                  </span>
+                </span>
+              </div>
+            )}
             {showActiveRow && (
               <div className="nf-trow is-active">
                 <span className="nf-trow-ico"><span className="nf-live-dot" /></span>

@@ -527,6 +527,66 @@ async function refreshPartners() {
   }
 }
 
+async function listPartnerSessions(partnerId = 'noe') {
+  if (!client || !partnerId) return noe.partnerSessionsByPartner?.[partnerId] || []
+  const spaceId = `partner:${partnerId}`
+  let rows = []
+  try {
+    const res = await request('partner.sessions', { partnerId })
+    rows = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : [])
+  } catch {
+    try {
+      const fallback = await request('session.list', { spaceId, all: true })
+      rows = Array.isArray(fallback) ? fallback : []
+    } catch {
+      return noe.partnerSessionsByPartner?.[partnerId] || []
+    }
+  }
+  noe.partnerSessionsByPartner = { ...noe.partnerSessionsByPartner, [partnerId]: rows }
+  noe.sessionsBySpace = { ...noe.sessionsBySpace, [spaceId]: rows }
+  emit()
+  return rows
+}
+
+async function savePartner(payload = {}) {
+  if (!client) throw Error('Hearth 未连接')
+  const saved = await request('partner.save', payload)
+  const listP = await refreshPartners()
+  if (saved?.id && !listP.some(p => p.id === saved.id)) {
+    noe.partners = [...listP, saved]
+    emit()
+  }
+  emit('partner-changed', { action: 'save', partner: saved })
+  return saved
+}
+
+async function deletePartner(partnerId) {
+  if (!client) throw Error('Hearth 未连接')
+  if (!partnerId || partnerId === 'noe') throw Error('内置主伙伴 Noe 不可删除')
+  const res = await request('partner.delete', { partnerId })
+  if (Array.isArray(res?.partners)) {
+    noe.partners = res.partners
+  } else {
+    await refreshPartners()
+  }
+  const nextMap = { ...noe.partnerSessionsByPartner }
+  delete nextMap[partnerId]
+  noe.partnerSessionsByPartner = nextMap
+  emit()
+  emit('partner-changed', { action: 'delete', partnerId })
+  return res
+}
+
+async function subagentRoles() {
+  if (!client) return null
+  try {
+    const res = await request('subagent.roles')
+    return Array.isArray(res) ? res : (Array.isArray(res?.roles) ? res.roles : null)
+  } catch {
+    return null
+  }
+}
+
 async function refreshAutomations() {
   if (!client) return []
   try {
@@ -541,7 +601,10 @@ async function refreshAutomations() {
 
 async function newPartnerTopic(partnerId = 'noe', title = '') {
   const updated = await request('partner.newTopic', { partnerId, ...(title ? { title } : {}) })
-  await refreshPartners()
+  await Promise.all([
+    refreshPartners().catch(() => {}),
+    listPartnerSessions(partnerId).catch(() => {}),
+  ])
   return updated
 }
 
@@ -846,6 +909,11 @@ async function start() {
   on('im/updated', params => {
     window.dispatchEvent(new CustomEvent('nf-im-updated', { detail: params }))
   })
+  on('partner/changed', ev => {
+    refreshPartners().catch(() => {})
+    if (ev?.partnerId) listPartnerSessions(ev.partnerId).catch(() => {})
+    emit('partner-changed', ev)
+  })
   on('space/changed', ev => {
     window.dispatchEvent(new CustomEvent('nf-space-files-changed', { detail: ev }))
     const paths = ev?.paths
@@ -857,8 +925,13 @@ async function start() {
     sessionsListenerBound = true
     window.addEventListener('noe-sessions', e => {
       const sid = e.detail?.spaceId
-      if (sid && String(sid).startsWith('partner:')) refreshPartners().catch(() => {})
-      else refreshSessions(sid).catch(() => {})
+      if (sid && String(sid).startsWith('partner:')) {
+        const pid = String(sid).slice('partner:'.length)
+        refreshPartners().catch(() => {})
+        if (pid) listPartnerSessions(pid).catch(() => {})
+      } else {
+        refreshSessions(sid).catch(() => {})
+      }
     })
   }
   emit()
@@ -983,6 +1056,7 @@ export const noe = {
   desk: { items: [], pinned: [] },
   ideas: [],
   sessionsBySpace: {},
+  partnerSessionsByPartner: {},
   partners: [],
   automations: [],
   idea: null,
@@ -991,7 +1065,9 @@ export const noe = {
   settings: { speakingRate: 240, provider: 'magpie', policy: 'suggest', autoCompactTokens: 0, disabledSkills: [], includeSharedSkills: false },
   get work() { return d.current?.hlink || null },
   get linked() { return !!(noe.connected && d.current?.hlink) },
-  start, reconnect, request, call, on, refresh, refreshSessions, refreshPartners, refreshAutomations, newPartnerTopic, refreshWork, sync, mark, find, localDoc, conflict,
+  start, reconnect, request, call, on, refresh, refreshSessions, refreshPartners, refreshAutomations, newPartnerTopic,
+  savePartner, deletePartner, listPartnerSessions, subagentRoles,
+  refreshWork, sync, mark, find, localDoc, conflict,
   openWork, deleteWork, openSpace, selectSpace, mountSpace, mountDefaultSpace, createWork,
   completeWork, checkoutWork, clearCompletedReceipts, reopenWork, setTaskStage, deriveWork, promoteChildWork, reorderWorkbenchTasks,
   materializeWork, syncTitleFileName, renameWork, moveWorkToFolder, saveSnapshot,

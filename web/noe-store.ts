@@ -47,6 +47,7 @@ export interface NoeSettings {
   hiddenModels?: string[]
   disabledProviders?: string[]
   customProviders?: CustomProviderItem[]
+  subagentRoutes?: Record<string, { provider?: string; model?: string } | null>
   [key: string]: any
 }
 
@@ -506,6 +507,22 @@ export async function rename(r: NoeRecord): Promise<void> {
 
 export const busy = (r: NoeRecord | null | undefined): boolean => !!(r?.runId || r?.sending)
 
+export function isSessionBusy(spaceId: string, sessionId: string): boolean {
+  if (!spaceId || !sessionId) return false
+  return busy(records.get(sid(spaceId, sessionId)))
+}
+
+export function getRunningFlowCounts(): { creation: number; dialogue: number } {
+  let creation = 0
+  let dialogue = 0
+  for (const rec of records.values()) {
+    if (!busy(rec)) continue
+    if (String(rec.g?.spaceId || '').startsWith('partner:')) dialogue++
+    else creation++
+  }
+  return { creation, dialogue }
+}
+
 export async function archive(r: NoeRecord): Promise<void> {
   if (busy(r)) throw Error('请先停止该线程的任务。')
   if (!await dialog('移入废纸篓？', '「' + r.summary.title + '」将从对话列表中移除，稿件内容不受影响。', '移入废纸篓')) return
@@ -577,7 +594,14 @@ export async function send(g: NoeGroup, r: NoeRecord | null): Promise<void> {
   try {
     const doc = await freshDoc(g)
     ensureSelection(input.selection, doc)
-    const route = routeFor(input)
+    const isPartnerSpace = g.spaceId.startsWith('partner:')
+    const partnerObj = isPartnerSpace
+      ? (noe.partners || []).find((p: any) => p.spaceId === g.spaceId || `partner:${p.id}` === g.spaceId)
+      : null
+    const effectiveDraft: Partial<NoeDraft> = (!input.provider && !input.model && partnerObj?.route && (partnerObj.route.provider || partnerObj.route.model))
+      ? { ...input, provider: partnerObj.route.provider || '', model: partnerObj.route.model || '' }
+      : input
+    const route = routeFor(effectiveDraft)
     await checkRouteReady(route)
 
     // Resolve attached corpus items from Hearth canonical store when available, else inline safely
@@ -809,14 +833,17 @@ function runEvent(kind: string, ev: any): void {
     if (ev.reasoning) r.reasoning = ev.reasoning
   } else if (kind === 'tool') {
     r.activity = ev.status === 'started' ? '正在调用 ' + ev.name : (ev.summary || ev.error || '')
+    const createdWorkId = ev.result?.workId || ev.result?.id
     if (
       ev.status === 'done' &&
       ev.ok &&
       (ev.name === 'work.create' || ev.name === 'work_create') &&
-      ev.result?.workId &&
+      createdWorkId &&
+      !ev.result?.openWorkCard &&
+      !String(ev.spaceId || '').startsWith('partner:') &&
       ev.result?.openedInEditor !== false
     ) {
-      r.autoOpenedWorkIds = new Set([...(r.autoOpenedWorkIds || []), ev.result.workId])
+      r.autoOpenedWorkIds = new Set([...(r.autoOpenedWorkIds || []), createdWorkId])
     }
     if (ev.status !== 'started') {
       r.text = ''
@@ -824,7 +851,16 @@ function runEvent(kind: string, ev: any): void {
       load(r)
     }
   } else if (kind === 'subagent') {
-    r.subagentStatus = ev.status === 'done' || ev.status === 'error' ? null : ev
+    r.subagentStatus = ev.status === 'done' || ev.status === 'error'
+      ? null
+      : {
+          subagentId: ev.subagentId || '',
+          role: ev.role || 'researcher',
+          roleName: ev.roleName || '',
+          step: ev.step || '',
+          status: ev.status || 'running',
+          summary: ev.summary || '',
+        }
     if (ev.summary) r.activity = ev.summary
   } else if (kind === 'todo') {
     r.todo = ev.items

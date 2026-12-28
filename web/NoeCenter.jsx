@@ -9,11 +9,12 @@ import { noe } from './hearth.js'
 import { useWorkbenchVersion, notifyWorkbench, getWorkbenchBrowserState, extractWorkbenchBrowserPage } from './workbench/store.js'
 import { toast, report, run, openMenu } from './ui.js'
 import { fmtShortcut } from './platform.js'
-import { BrandMark } from './BrandMark.jsx'
+import { PartnerAvatar } from './BrandMark.jsx'
 import { openImageLightbox, SentImageStrip } from './ImageLightbox.jsx'
 import {
   Btn, ModelPicker, EffortPicker, PolicyPicker,
-  ProposalCard, InteractionDialog, WorkTrace, AnswerTurn, TurnMinimap, groupTurnEvents
+  ProposalCard, InteractionDialog, WorkTrace, AnswerTurn, TurnMinimap, groupTurnEvents,
+  DeliverableBar, extractDeliverables
 } from './ChatWidgets.jsx'
 import {
   store, subscribe, readVersion, update, signal, rpc, settings, newDraft,
@@ -42,6 +43,8 @@ export function NoeCenter({
   sidebarOpen = true,
   onToggleSidebar,
   partnerId = 'noe',
+  sessionId = '',
+  onSelectPartnerSession,
   isActiveView = true,
   partnerPanelOpen = false,
   partnerTabCount = 0,
@@ -76,7 +79,11 @@ export function NoeCenter({
     activeSessionId: '',
   }
   const spaceId = partner.spaceId || `partner:${partnerId}`
-  const activeSessionId = partner.activeSessionId || ''
+  const cachedPartnerSessions = noe.partnerSessionsByPartner?.[partner.id] || []
+  const validPropSessionId = sessionId && (!cachedPartnerSessions.length || cachedPartnerSessions.some(s => s.id === sessionId && !s.archived))
+    ? sessionId
+    : ''
+  const activeSessionId = validPropSessionId || partner.activeSessionId || cachedPartnerSessions[0]?.id || ''
 
   useEffect(() => {
     if (!connected) return
@@ -403,7 +410,7 @@ export function NoeCenter({
         </button>
       )}
       <span className="nf-partner-head-avatar">
-        <BrandMark size={18} variant={partner.avatar || 'core'} interactive={false} />
+        <PartnerAvatar avatar={partner.avatar || 'core'} name={partner.name} size={18} interactive={false} />
       </span>
       <span className="nf-chat-title-text nf-chat-title-static">{partner.name}</span>
       <span className="nf-partner-head-badge">{partner.role || '创作伙伴'}</span>
@@ -413,7 +420,9 @@ export function NoeCenter({
         className="nf-btn-soft"
         title="开启新话题（旧话题保留供检索）"
         onClick={() => run(async () => {
-          await noe.newPartnerTopic?.(partner.id)
+          const res = await noe.newPartnerTopic?.(partner.id)
+          const nextSid = res?.session?.id || res?.activeSessionId || ''
+          if (nextSid) onSelectPartnerSession?.(partner.id, nextSid)
           toast(`已与 ${partner.name} 开启新话题`)
           focusInput()
         })}
@@ -527,10 +536,10 @@ export function NoeCenter({
         <div className="nf-home-stage">
           <div className="nf-home-inner">
             <div className="nf-home-hero">
-              <BrandMark size={38} variant={partner.avatar || 'core'} className="nf-home-logo" title="点击互动" />
+              <PartnerAvatar avatar={partner.avatar || 'core'} name={partner.name} size={38} className="nf-home-logo" interactive={true} />
               <h1>{partner.name}</h1>
             </div>
-            <p className="nf-partner-home-sub">日常交流、选题碰撞、沉淀语料与调度自动化巡检</p>
+            <p className="nf-partner-home-sub">{partner.role ? `${partner.role} · ` : ''}日常交流、选题碰撞、沉淀语料与调度自动化巡检</p>
             {err && (
               <div className="noe-warn" role="alert">
                 {err}
@@ -640,7 +649,17 @@ export function NoeCenter({
                           if (p?.sessionId === r.id && p.spaceId === r.g.spaceId) return <ProposalCard key={b.key} data={p} />
                           return <small key={b.key} className="noe-step">{b.ev.summary}</small>
                         }
-                        if (b.kind === 'trace') return <WorkTrace key={b.key} steps={b.steps} durationMs={b.durationMs} r={r} />
+                        if (b.kind === 'trace') {
+                          const traceDelivs = extractDeliverables(b.steps || []).filter(it => it.kind === 'work')
+                          return (
+                            <React.Fragment key={b.key}>
+                              <WorkTrace steps={b.steps} durationMs={b.durationMs} r={r} />
+                              {traceDelivs.length > 0 && (
+                                <DeliverableBar deliverables={traceDelivs} autoOpenedIds={r?.autoOpenedWorkIds} isPartnerChat={true} />
+                              )}
+                            </React.Fragment>
+                          )
+                        }
                         if (b.kind === 'answer') return <AnswerTurn key={b.key} r={r} e={b.ev} traceSteps={b.traceSteps} durationMs={b.durationMs} />
                         if (b.kind === 'status') {
                           if (b.reason === 'cancelled') return <small key={b.key} className="noe-step">已停止</small>

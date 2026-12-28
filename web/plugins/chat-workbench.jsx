@@ -1,6 +1,7 @@
 import React from 'react'
 import { Zap, Plug, Globe } from 'lucide-react'
 import { IconNewChat, IconSubagent } from '../AppIcon.jsx'
+import { SubagentRoleBadge } from '../TraceWidgets.jsx'
 import { fmtShortcut } from '../platform.js'
 import { registerUIPlugin } from '../workbench/registry.js'
 
@@ -33,14 +34,19 @@ registerUIPlugin({
     },
     {
       id: 'trace-subagent',
-      match: s => s.name === 'subagent.research' || s.name === 'subagent_research',
+      match: s => {
+        const n = String(s.name || '').replace(/_/g, '.')
+        return n === 'subagent.research' || n.startsWith('subagent.')
+      },
       render: (s, idx) => {
-        const clean = String(s.summary || '已完成独立调研').replace(/^(?:派发|续聊)子智能体/, '')
+        const clean = String(s.summary || '已完成独立协作').replace(/^(?:派发|续聊)子智能体[：:\s]*/, '')
+        const role = s.args?.role || s.result?.role || s.role || ''
+        const roleName = s.result?.roleName || s.args?.roleName || s.roleName || ''
         return (
           <div key={idx} className={'nf-trow' + (s.ok ? '' : ' is-soft-err')}>
             <span className="nf-trow-ico"><IconSubagent size={13} /></span>
             <span className="nf-trow-main">
-              <span className="nf-trow-kind">子智能体</span>
+              <SubagentRoleBadge role={role} roleName={roleName} toolName={s.name} />
               <span className="nf-trow-sep">·</span>
               <span className="nf-trow-desc">{clean}</span>
             </span>

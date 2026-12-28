@@ -42,6 +42,71 @@
 .nf-lb-dim { opacity: 0.78; font-variant-numeric: tabular-nums; }
 .nf-lb-bar button { padding: 2px 9px; border-radius: 999px; background: rgba(255, 255, 255, 0.18); color: #fff; font-size: 11px; }
 
+/* In-Place Artifact Modal Preview (Creation Space Guardrail: keeps mode === 'work' intact) */
+.nf-art-modal-backdrop {
+  background: rgba(18, 17, 15, 0.44);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  z-index: 920;
+}
+.nf-art-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 930;
+  width: min(90vw, 1080px);
+  height: min(86vh, 820px);
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  outline: none;
+}
+.nf-art-modal-head {
+  flex: none;
+  height: 44px;
+  padding: 0 12px 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--paper);
+}
+.nf-art-modal-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nf-art-modal-badge {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--pale);
+  flex: none;
+}
+.nf-art-modal-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.nf-art-modal-body .nf-art-shell {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nf-fl-a *, .nf-burn-copy, .nf-live-dot { animation: none !important; }
   .nf-burn-copy { color: var(--point); background: none; }
