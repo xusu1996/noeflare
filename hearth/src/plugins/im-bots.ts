@@ -1372,19 +1372,23 @@ export class ImBotsService extends Service {
         fail('E_PROVIDER', '微信确认响应缺少 bot_token')
       }
       await this.ctx.host.setCredential(CRED_WECHAT_TOKEN, botToken)
-      cfg.wechat.ownerUserId = String(data.ilink_user_id || data.user_id || '').trim()
+      cfg.wechat.ownerUserId = String(data.ilink_user_id || data.user_id || data.from_user_id || '').trim()
       cfg.wechat.accountId = String(data.ilink_bot_id || data.bot_id || '').trim()
       cfg.wechat.baseUrl = normalizeUrl(data.baseurl || baseUrl, DEFAULT_WECHAT_BASE_URL)
       cfg.wechat.enabled = true
       cfg.wechat.getUpdatesBuf = ''
       await this.saveConfig(cfg)
-      this.wechatLastError = ''
+      this.wechatLastError = cfg.wechat.ownerUserId
+        ? ''
+        : '扫码确认响应缺少 ownerUserId，已启用安全拒收（请重新扫码绑定）'
       this.wechatLastActiveAt = now()
       this.pushLog({
         channel: 'wechat',
         direction: 'system',
         route: 'control',
-        summary: `微信扫码登录成功${cfg.wechat.accountId ? `（${cfg.wechat.accountId}）` : ''}`,
+        summary: cfg.wechat.ownerUserId
+          ? `微信扫码登录成功${cfg.wechat.accountId ? `（${cfg.wechat.accountId}）` : ''}`
+          : '微信扫码成功但响应缺少 ownerUserId，已启用 fail-closed 拒收所有消息',
       })
       this.startWechatLoop()
       await this.emitUpdated()
@@ -1550,8 +1554,20 @@ export class ImBotsService extends Service {
     if (!msg || Number(msg.message_type) !== 1) return
     const fromUserId = String(msg.from_user_id || '').trim()
     if (!fromUserId) return
-    // Strictly ignore messages outside owner whitelist when configured
-    if (cfg.wechat.ownerUserId && fromUserId !== cfg.wechat.ownerUserId) return
+    // Fail-closed: strictly require a bound ownerUserId whitelist and exact sender match.
+    if (!cfg.wechat.ownerUserId || fromUserId !== cfg.wechat.ownerUserId) {
+      this.pushLog({
+        channel: 'wechat',
+        direction: 'system',
+        senderId: fromUserId,
+        route: 'control',
+        summary: !cfg.wechat.ownerUserId
+          ? '安全拦截：未绑定 ownerUserId 白名单，已拒收消息'
+          : '安全拦截：非授权发送者消息已忽略',
+      })
+      void this.emitUpdated()
+      return
+    }
 
     const dedupKey = String(msg.message_id || msg.seq || '')
     if (dedupKey && pushBoundedSet(this.wechatSeenIds, dedupKey)) return
@@ -2026,8 +2042,31 @@ export class ImBotsService extends Service {
     }
   }
 
-  async wecomTest(): Promise<{ok: true}> {
-    return this.wecomPush('NoefLare 企业微信机器人连接测试成功 ✓', 'text')
+  async wecomTest(overrideUrl?: string): Promise<{ok: true}> {
+    const raw = typeof overrideUrl === 'string' ? overrideUrl.trim() : ''
+    if (!raw) {
+      return this.wecomPush('NoefLare 企业微信机器人连接测试成功 ✓', 'text')
+    }
+    let parsed: URL
+    try { parsed = new URL(raw) } catch { fail('E_INVALID', '无效的企业微信 Webhook URL') }
+    const host = parsed!.hostname.toLowerCase()
+    if (parsed!.protocol !== 'https:' || !(host === 'qyapi.weixin.qq.com' || host.endsWith('.weixin.qq.com'))) {
+      fail('E_INVALID', '测试 Webhook URL 必须为合法的企业微信 HTTPS 地址（https://qyapi.weixin.qq.com/...）')
+    }
+    const text = 'NoefLare 企业微信机器人连接测试成功 ✓'
+    const resp = await fetch(parsed!.toString(), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json; charset=utf-8'},
+      body: JSON.stringify({msgtype: 'text', text: {content: text}}),
+      signal: AbortSignal.timeout(12_000),
+    })
+    const data: any = await resp.json().catch(() => null)
+    if (!resp.ok || (data && typeof data.errcode === 'number' && data.errcode !== 0)) {
+      throw new Error(`企业微信推送失败（errcode=${data?.errcode ?? resp.status}）：${data?.errmsg || resp.statusText}`)
+    }
+    this.pushLog({channel: 'wecom', direction: 'out', route: 'push', summary: '[临时测试] ' + text})
+    await this.emitUpdated()
+    return {ok: true}
   }
 }
 
@@ -2055,7 +2094,7 @@ export const imBotsPlugin = {
 
     m('im.wecomSave', p => ctx.imBots.wecomSave(p || {}), '保存企业微信群机器人 Webhook（存入钥匙串）')
     m('im.wecomDisconnect', () => ctx.imBots.wecomDisconnect(), '断开企业微信机器人并清除钥匙串中的 Webhook')
-    m('im.wecomTest', () => ctx.imBots.wecomTest(), '发送企业微信群机器人连通性测试消息')
+    m('im.wecomTest', p => ctx.imBots.wecomTest(typeof p?.webhookUrl === 'string' ? p.webhookUrl : undefined), '发送企业微信群机器人连通性测试消息（支持可选临时 webhookUrl，不覆盖钥匙串）')
 
     ctx.tools.register({
       name: 'im.pushWecom',

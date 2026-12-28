@@ -820,15 +820,15 @@ function normalizeImStatus(raw) {
       defaultTag: String(routing.defaultTag ?? s.defaultTag ?? ''),
     },
     wechat: {
-      connected: Boolean(wx.connected || wx.loggedIn || wx.bound || wx.hasToken || wx.accountId),
+      connected: Boolean(wx.connected || wx.loggedIn || wx.bound || wx.hasToken || wx.accountId || wx.configured || wx.state === 'connected' || wx.state === 'connecting'),
       enabled: Boolean(wx.enabled),
-      running: Boolean(wx.running || wx.polling),
+      running: Boolean(wx.running || wx.polling || wx.state === 'connected' || wx.state === 'connecting'),
       ownerUserId: String(wx.ownerUserId || wx.accountId || ''),
-      expired: Boolean(wx.expired || wx.sessionExpired),
+      expired: Boolean(wx.expired || wx.sessionExpired || wx.state === 'expired'),
       error: String(wx.error || wx.lastError || ''),
     },
     feishu: {
-      connected: Boolean(fs.connected || fs.running),
+      connected: Boolean(fs.connected || fs.running || fs.state === 'connected'),
       configured: Boolean(fs.configured || fs.appId || fs.hasSecret),
       enabled: Boolean(fs.enabled),
       appId: String(fs.appId || ''),
@@ -843,7 +843,7 @@ function normalizeImStatus(raw) {
       error: String(fs.error || fs.lastError || ''),
     },
     wecom: {
-      configured: Boolean(wc.configured || wc.hasWebhook || wc.enabled),
+      configured: Boolean(wc.configured || wc.hasWebhook || wc.enabled || wc.state === 'connected'),
       enabled: Boolean(wc.enabled),
       webhookHint: String(wc.webhookHint || wc.maskedUrl || ''),
       error: String(wc.error || wc.lastError || ''),
