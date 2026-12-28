@@ -160,7 +160,17 @@ export async function createKernel(opts: KernelOptions) {
 
   const allowOfflineTest = opts.defaults?.provider === 'offline'
   let settings = await ctx.settings.get()
-  const validProviders = new Set(['magpie', 'deepseek', 'gemini', ...(settings.customProvider?.enabled ? ['custom'] : []), ...(allowOfflineTest ? ['offline'] : [])])
+  const enabledCustomIds = (settings.customProviders || [])
+    .filter(cp => cp?.enabled && cp.baseURL && cp.models?.length)
+    .map(cp => cp.id)
+  const validProviders = new Set([
+    'magpie',
+    'deepseek',
+    'gemini',
+    ...enabledCustomIds,
+    ...(settings.customProvider?.enabled ? ['custom'] : []),
+    ...(allowOfflineTest ? ['offline'] : []),
+  ])
   if (!validProviders.has(settings.provider)) {
     settings = await ctx.settings.update({provider: 'magpie', model: magpieFlash})
   } else if (settings.provider === 'deepseek' && ['deepseek-chat', 'deepseek-reasoner'].includes(settings.model)) {
@@ -199,27 +209,41 @@ export async function createKernel(opts: KernelOptions) {
         models: geminiModels, defaultModel: geminiModels[0], credential: 'gemini',
       }))
 
-      let customDispose: (() => void) | null = null
-      const syncCustomProvider = (s: KernelSettings) => {
-        if (customDispose) { customDispose(); customDispose = null }
+      const customDisposers = new Map<string, () => void>()
+      const reservedIds = new Set(['magpie', 'deepseek', 'gemini', 'offline'])
+      const disposeAllCustom = () => {
+        for (const [id, dispose] of customDisposers.entries()) {
+          try { dispose() } catch {}
+          clearProviderContextWindows(id)
+        }
+        customDisposers.clear()
         clearProviderContextWindows('custom')
-        const cp = s?.customProvider
-        if (cp?.enabled && cp.baseURL && cp.models?.length) {
-          setProviderContextWindow('custom', cp.models, cp.contextWindow)
-          customDispose = c.llm.register(openaiCompatible(c, {
-            id: 'custom',
+      }
+      const syncCustomProviders = (s: KernelSettings) => {
+        disposeAllCustom()
+        const list = Array.isArray(s?.customProviders)
+          ? s.customProviders
+          : (s?.customProvider ? [{id: 'custom', ...s.customProvider}] : [])
+        for (const cp of list) {
+          const id = String(cp?.id || '').trim()
+          if (!id || reservedIds.has(id) || customDisposers.has(id)) continue
+          if (!cp?.enabled || !cp.baseURL || !cp.models?.length) continue
+          setProviderContextWindow(id, cp.models, cp.contextWindow)
+          const dispose = c.llm.register(openaiCompatible(c, {
+            id,
             label: cp.label || '自定义兼容通道',
             baseURL: cp.baseURL,
             models: cp.models,
             defaultModel: cp.models[0],
-            credential: cp.requiresKey ? 'custom' : undefined,
-            remote: !/^https?:\/\/(127\.0\.0\.1|localhost)/i.test(cp.baseURL),
+            credential: cp.requiresKey ? id : undefined,
+            remote: !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(cp.baseURL),
           }))
+          customDisposers.set(id, dispose)
         }
       }
-      syncCustomProvider(settings)
-      c.on('settings/updated' as any, syncCustomProvider)
-      c.effect(() => () => { if (customDispose) { customDispose(); customDispose = null }; clearProviderContextWindows('custom') }, 'llm:custom-cleanup')
+      syncCustomProviders(settings)
+      c.on('settings/updated' as any, syncCustomProviders)
+      c.effect(() => () => disposeAllCustom(), 'llm:custom-cleanup')
 
       if (allowOfflineTest) c.llm.register(scriptedProvider())
       for (const make of opts.providers || []) c.llm.register(make(c))

@@ -12,11 +12,24 @@ export interface ModelProfile {
   [key: string]: unknown
 }
 
+export interface CustomProviderItem {
+  id: string
+  enabled: boolean
+  label: string
+  baseURL: string
+  models: string[]
+  contextWindow: number
+  requiresKey: boolean
+}
+
 export interface ProviderEntry {
   id: string
   label: string
   defaultModel?: string
   modelProfiles?: ModelProfile[]
+  custom?: boolean
+  requiresKey?: boolean
+  baseURL?: string
   [key: string]: any
 }
 
@@ -31,6 +44,9 @@ export interface NoeSettings {
   autoCompactTokens?: number
   disabledSkills?: string[]
   includeSharedSkills?: boolean
+  hiddenModels?: string[]
+  disabledProviders?: string[]
+  customProviders?: CustomProviderItem[]
   [key: string]: any
 }
 
@@ -278,11 +294,20 @@ export function routeFor(draft?: Partial<NoeDraft>): { provider: string; model: 
 export async function checkRouteReady(route: { provider: string; model: string }): Promise<boolean> {
   const match = store.providers.find(p => p.id === route.provider)
   if (!match) throw Error('未找到当前模型服务，请在设置中检查。')
-  if (['deepseek', 'gemini'].includes(route.provider)) {
-    const st = await d.call('aiStatus', { provider: route.provider })
-    if (!st?.configured) {
+  const isCustom = route.provider === 'custom' || route.provider.startsWith('custom:')
+  const customItem = isCustom
+    ? (store.settings.customProviders || []).find(cp => cp.id === route.provider)
+    : undefined
+  const needsKey = ['deepseek', 'gemini'].includes(route.provider)
+    || (isCustom && (customItem ? !!customItem.requiresKey : !!match.requiresKey))
+  if (needsKey) {
+    const st = await d.call('aiStatus', { provider: route.provider, providers: [route.provider] })
+    const configured = st?.statuses && route.provider in st.statuses
+      ? !!st.statuses[route.provider]
+      : !!st?.configured
+    if (!configured) {
       signal('open-settings', 'ai')
-      throw Error(`请先在「模型与服务」中配置 ${match.label} 的 API 密钥。`)
+      throw Error(`请先在「模型供应商」中配置 ${match.label} 的 API 密钥。`)
     }
   }
   return true

@@ -123,6 +123,48 @@ export function WorkspacePicker({ disabled, compact = false }) {
   )
 }
 
+const keyStatusCache = { ts: 0, statuses: {} }
+const KEY_CACHE_TTL_MS = 5000
+
+if (typeof window !== 'undefined' && !window.__nfModelKeyCacheBound) {
+  window.__nfModelKeyCacheBound = true
+  const clearCache = () => { keyStatusCache.ts = 0; keyStatusCache.statuses = {} }
+  window.addEventListener('ai-key-changed', clearCache)
+  window.addEventListener('noe-settings', clearCache)
+}
+
+async function resolveProviderKeyStatuses(providerIds) {
+  const uniqueIds = [...new Set((providerIds || []).filter(Boolean))]
+  if (!uniqueIds.length) return {}
+  const now = Date.now()
+  const fresh = now - keyStatusCache.ts < KEY_CACHE_TTL_MS
+  if (fresh && uniqueIds.every(id => id in keyStatusCache.statuses)) {
+    return keyStatusCache.statuses
+  }
+  const merged = { ...keyStatusCache.statuses }
+  try {
+    const res = await d.call('aiStatus', { provider: uniqueIds[0], providers: uniqueIds })
+    if (res?.statuses && typeof res.statuses === 'object') {
+      Object.assign(merged, res.statuses)
+    }
+    if (uniqueIds[0] && !(uniqueIds[0] in merged)) {
+      merged[uniqueIds[0]] = !!res?.configured
+    }
+  } catch {}
+  for (const id of uniqueIds) {
+    if (id in merged) continue
+    try {
+      const single = await d.call('aiStatus', { provider: id })
+      merged[id] = !!single?.configured
+    } catch {
+      merged[id] = false
+    }
+  }
+  keyStatusCache.ts = now
+  keyStatusCache.statuses = merged
+  return merged
+}
+
 export function ModelPicker({ draft, disabled, onSelect, compact = false }) {
   const { provider, model } = routeFor(draft)
   const profile = modelProfileFor(provider, model)
@@ -136,6 +178,22 @@ export function ModelPicker({ draft, disabled, onSelect, compact = false }) {
     if (!store.providers.length && noe.connected) {
       await settings().catch(() => {})
     }
+    const disabledSet = new Set(Array.isArray(store.settings?.disabledProviders) ? store.settings.disabledProviders : [])
+    const hiddenSet = new Set(Array.isArray(store.settings?.hiddenModels) ? store.settings.hiddenModels : [])
+    const customMap = new Map(
+      (Array.isArray(store.settings?.customProviders) ? store.settings.customProviders : []).map(cp => [cp.id, cp])
+    )
+    const providerNeedsKey = p => {
+      if (p.id === 'deepseek' || p.id === 'gemini') return true
+      if (p.id === 'custom' || p.id.startsWith('custom:')) {
+        const cp = customMap.get(p.id)
+        return cp ? !!cp.requiresKey : !!p.requiresKey
+      }
+      return false
+    }
+    const keyIds = store.providers.filter(providerNeedsKey).map(p => p.id)
+    const keyStatuses = keyIds.length ? await resolveProviderKeyStatuses(keyIds) : {}
+
     const rows = []
     const detailFor = (provId, mId) => {
       const win = fmtContextBadge(modelProfileFor(provId, mId)?.contextWindow)
@@ -146,10 +204,26 @@ export function ModelPicker({ draft, disabled, onSelect, compact = false }) {
       const badges = [...new Set(ids.map(mId => fmtContextBadge(modelProfileFor(provId, mId)?.contextWindow)).filter(Boolean))]
       return badges.join(' / ')
     }
+    const isCurrentRoute = (provId, mId) => provider === provId && model === mId
+    let shownCurrent = false
+
     for (const p of store.providers) {
+      const provDisabled = disabledSet.has(p.id)
+      const missingKey = providerNeedsKey(p) && !keyStatuses[p.id]
+      const provBlocked = provDisabled || missingKey
+      const visibleIds = (p.models || []).filter(mId => {
+        if (isCurrentRoute(p.id, mId)) return true
+        if (provBlocked) return false
+        if (hiddenSet.has(`${p.id}:${mId}`)) return false
+        return true
+      })
+      if (!visibleIds.length) continue
+      if (visibleIds.some(mId => isCurrentRoute(p.id, mId))) shownCurrent = true
+
       if (p.id === 'magpie') {
-        const dsIds = (p.models || []).filter(id => id.startsWith('deepseek/'))
-        const gIds = (p.models || []).filter(id => id.startsWith('google/'))
+        const dsIds = visibleIds.filter(id => id.startsWith('deepseek/'))
+        const gIds = visibleIds.filter(id => id.startsWith('google/'))
+        const otherIds = visibleIds.filter(id => !id.startsWith('deepseek/') && !id.startsWith('google/'))
         if (dsIds.length) {
           const dsWin = groupWindowBadge('magpie', dsIds)
           rows.push(`DeepSeek（本机网关${dsWin ? ` · ${dsWin}` : ''}）`)
@@ -164,17 +238,28 @@ export function ModelPicker({ draft, disabled, onSelect, compact = false }) {
             rows.push([shortModelLabel('magpie', m), () => apply('magpie', m), detailFor('magpie', m)])
           }
         }
+        if (otherIds.length) {
+          const oWin = groupWindowBadge('magpie', otherIds)
+          rows.push(`Magpie 其他模型${oWin ? `（${oWin}）` : ''}`)
+          for (const m of otherIds) {
+            rows.push([shortModelLabel('magpie', m), () => apply('magpie', m), detailFor('magpie', m)])
+          }
+        }
       } else {
         rows.push(p.label)
-        for (const m of (p.models || [])) {
+        for (const m of visibleIds) {
           rows.push([shortModelLabel(p.id, m), () => apply(p.id, m), detailFor(p.id, m)])
         }
       }
     }
+    if (!shownCurrent && provider && model) {
+      rows.unshift([shortModelLabel(provider, model), () => apply(provider, model), detailFor(provider, model)])
+      rows.unshift('当前模型')
+    }
     if (!store.providers.length) {
       rows.push(['重新连接并加载模型…', () => (noe.reconnect?.() || Promise.resolve()).then(() => settings()).catch(report)])
     }
-    rows.push(null, ['模型与上下文设置…', () => signal('open-settings', 'ai')])
+    rows.push(null, ['管理模型供应商…', () => signal('open-settings', 'ai')])
     openMenu(anchor, rows, true)
   }
   return (

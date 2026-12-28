@@ -140,8 +140,15 @@ export const coreRuntimePlugin = {
     // ---- models & usage ----
     m('llm.providers', async () => {
       const s = await ctx.settings.get()
+      const customMap = new Map((s.customProviders || []).map(cp => [cp.id, cp]))
+      const providers = ctx.llm.list().map(p => {
+        const cp = customMap.get(p.id)
+        return cp
+          ? {...p, custom: true, requiresKey: !!cp.requiresKey, baseURL: cp.baseURL}
+          : p
+      })
       return {
-        providers: ctx.llm.list(),
+        providers,
         catalog: MODEL_CATALOG,
         activeProfile: resolveModelProfile(s.model, s.provider),
         settings: s,
