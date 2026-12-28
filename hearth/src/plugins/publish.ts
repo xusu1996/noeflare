@@ -6,7 +6,7 @@ import {homedir, tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {promisify} from 'node:util'
 import {fail} from '../core/errors.ts'
-import {now, readJSON, shortId, truncate, writeJSON} from '../core/util.ts'
+import {KeyedMutex, now, readJSON, sha, shortId, truncate, writeJSON} from '../core/util.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -81,6 +81,12 @@ export interface PublishDispatchInput {
   text?: string
   markdown?: string
   images?: string[]
+  workId?: string
+}
+
+export interface PublishDispatchBatchInput {
+  workId?: string
+  items: PublishDispatchInput[]
 }
 
 export interface PublishDispatchResult {
@@ -88,6 +94,7 @@ export interface PublishDispatchResult {
   engine: 'ego' | 'builtin'
   platformId: string
   url: string
+  taskSpaceName?: string
   filledTitle?: boolean
   filledBody?: boolean
   uploadedImages?: number
@@ -217,6 +224,45 @@ const DEFAULT_SETTINGS: PublishSettings = {
   target: 'auto',
   taskSpaceName: 'noeflare-publish',
   platforms: {},
+}
+
+const PUBLISH_PLATFORM_IDS = PUBLISH_PLATFORMS.map(p => p.id)
+
+/**
+ * Derive an isolated `ego-browser` taskSpace name for a specific work so concurrent
+ * creation spaces never overwrite or reuse each other's draft tabs.
+ * When `workId` is omitted/empty, returns `baseName` unchanged for backward compatibility.
+ */
+export function resolveTaskSpaceName(baseName: string, workId?: string): string {
+  const base = String(baseName || 'noeflare-publish').trim().slice(0, 64) || 'noeflare-publish'
+  const rawWork = String(workId || '').trim()
+  if (!rawWork) return base
+
+  const cleaned = rawWork
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+
+  let workSlug: string
+  if (!cleaned) {
+    workSlug = sha(rawWork, 12)
+  } else if (cleaned.length <= 24) {
+    workSlug = cleaned
+  } else {
+    const prefix = cleaned.slice(0, 15).replace(/-+$/g, '') || cleaned.slice(0, 15)
+    workSlug = `${prefix}-${sha(rawWork, 8)}`
+  }
+
+  const maxTotal = 64
+  const maxBaseLen = Math.max(1, maxTotal - 1 - workSlug.length)
+  const safeBase = base
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, maxBaseLen)
+    .replace(/-+$/g, '') || 'publish'
+
+  return `${safeBase}-${workSlug}`.slice(0, maxTotal)
 }
 
 /**
@@ -678,8 +724,8 @@ function buildEgoDispatchBatchScript(payloadPath: string): string {
   return `
 const fs = await import("node:fs/promises");
 const payload = JSON.parse(await fs.readFile(${pathLit}, "utf8"));
-const spaceName = payload.taskSpaceName || "noeflare-publish";
-async function acquireTask() {
+const defaultSpaceName = payload.taskSpaceName || "noeflare-publish";
+async function acquireTask(spaceName) {
   try {
     return await useTaskSpace(spaceName);
   } catch {
@@ -691,12 +737,19 @@ async function acquireTask() {
   }
 }
 ${EGO_FILL_HELPER_JS}
-const task = await acquireTask();
-const usedLabels = new Set();
+const taskCache = new Map();
+async function getTaskEntry(spaceName) {
+  const key = spaceName || defaultSpaceName;
+  if (!taskCache.has(key)) {
+    taskCache.set(key, { task: await acquireTask(key), usedLabels: new Set() });
+  }
+  return taskCache.get(key);
+}
 const results = [];
 for (const item of (Array.isArray(payload.items) ? payload.items : [])) {
   try {
-    results.push(await fillSingleItem(task, item, usedLabels));
+    const entry = await getTaskEntry(item?.taskSpaceName || defaultSpaceName);
+    results.push(await fillSingleItem(entry.task, item, entry.usedLabels));
   } catch (err) {
     results.push({ ok: false, platformId: item?.platformId || "", url: item?.url || "", error: String(err?.message || err) });
   }
@@ -724,6 +777,7 @@ function extractMarkerJson<T>(stdout: string): T | null {
 export class PublishService extends Service {
   static inject = ['rpc', 'host', 'llm', 'settings', 'memory', 'works']
   private file: string
+  private dispatchLock = new KeyedMutex()
 
   constructor(ctx: Context, opts: {dataDir: string}) {
     super(ctx, 'publish')
@@ -909,8 +963,10 @@ export class PublishService extends Service {
     }
   }
 
-  private prepareDispatchPayload(cfg: PublishSettings, input: PublishDispatchInput) {
+  private prepareDispatchPayload(cfg: PublishSettings, input: PublishDispatchInput, fallbackWorkId?: string) {
     const platform = this.getPlatform(cfg, String(input?.platformId || ''))
+    const effectiveWorkId = input?.workId ?? fallbackWorkId
+    const taskSpaceName = resolveTaskSpaceName(cfg.taskSpaceName, effectiveWorkId)
     const cleanTitle = sanitizeForPublish(String(input?.title || ''))
     const rawMarkdown = typeof input?.markdown === 'string' ? input.markdown : ''
     const rawText = typeof input?.text === 'string' ? input.text : ''
@@ -936,8 +992,9 @@ export class PublishService extends Service {
 
     return {
       platform,
+      taskSpaceName,
       payload: {
-        taskSpaceName: cfg.taskSpaceName,
+        taskSpaceName,
         platformId: platform.id,
         url: platform.editorUrl,
         title: cleanTitle,
@@ -974,180 +1031,189 @@ export class PublishService extends Service {
   }
 
   async dispatch(input: PublishDispatchInput): Promise<PublishDispatchResult> {
-    const cfg = await this.loadConfig()
-    if (!cfg.enabled) {
-      fail('E_INVALID', '半自动多平台分发已在设置中关闭，请先在「设置 → 自动操作」中开启。')
-    }
-    const {platform, payload} = this.prepareDispatchPayload(cfg, input)
-
-    const egoPath = await detectEgoBrowser()
-    const useEgo = cfg.target === 'ego' || (cfg.target === 'auto' && !!egoPath)
-
-    if (useEgo) {
-      if (!egoPath) {
-        fail('E_UNAVAILABLE', '未检测到 ego lite / ego-browser，请在「设置 → 自动操作」中切换为「自动优先」或「仅内置浏览器」。')
+    return this.dispatchLock.run('publish:browser', async () => {
+      const cfg = await this.loadConfig()
+      if (!cfg.enabled) {
+        fail('E_INVALID', '半自动多平台分发已在设置中关闭，请先在「设置 → 自动操作」中开启。')
       }
-      const payloadFile = join(tmpdir(), `noeflare-publish-${shortId('pub')}-${now()}.json`)
-      try {
-        await writeFile(payloadFile, JSON.stringify(payload), {encoding: 'utf8', mode: 0o600})
-        const script = buildEgoDispatchScript(payloadFile)
-        const {stdout} = await execFileAsync(egoPath!, ['nodejs', '-e', script], {
-          timeout: 60_000,
-          maxBuffer: 4 * 1024 * 1024,
-        })
-        const parsed = extractMarkerJson<any>(stdout) || {}
-        const needsLogin = !!parsed.needsLogin
-        return {
-          ok: true,
-          engine: 'ego',
-          platformId: platform.id,
-          url: parsed.url || platform.editorUrl,
-          filledTitle: !!parsed.filledTitle,
-          filledBody: !!parsed.filledBody,
-          uploadedImages: Number(parsed.uploadedImages || 0),
-          needsLogin,
-          message: needsLogin
-            ? `已在 ego lite 打开 ${platform.name}，检测到未登录状态，请先完成登录后再填充。`
-            : `已在 ego lite 的「${cfg.taskSpaceName}」空间打开 ${platform.name} 草稿（不会自动点击发布按钮）。`,
+      const {platform, taskSpaceName, payload} = this.prepareDispatchPayload(cfg, input)
+
+      const egoPath = await detectEgoBrowser()
+      const useEgo = cfg.target === 'ego' || (cfg.target === 'auto' && !!egoPath)
+
+      if (useEgo) {
+        if (!egoPath) {
+          fail('E_UNAVAILABLE', '未检测到 ego lite / ego-browser，请在「设置 → 自动操作」中切换为「自动优先」或「仅内置浏览器」。')
         }
-      } finally {
-        await rm(payloadFile, {force: true}).catch(() => {})
-      }
-    }
-
-    return this.dispatchSingleBuiltin(platform, payload)
-  }
-
-  async dispatchBatch(input: {items: PublishDispatchInput[]}): Promise<PublishDispatchBatchResult> {
-    const cfg = await this.loadConfig()
-    if (!cfg.enabled) {
-      fail('E_INVALID', '半自动多平台分发已在设置中关闭，请先在「设置 → 自动操作」中开启。')
-    }
-    if (!Array.isArray(input?.items) || input.items.length === 0) {
-      fail('E_INVALID', '请至少选择一个目标发布平台')
-    }
-
-    const egoPath = await detectEgoBrowser()
-    const useEgo = cfg.target === 'ego' || (cfg.target === 'auto' && !!egoPath)
-    if (useEgo && !egoPath) {
-      fail('E_UNAVAILABLE', '未检测到 ego lite / ego-browser，请在「设置 → 自动操作」中切换为「自动优先」或「仅内置浏览器」。')
-    }
-
-    const prepared: Array<{platform: PublishPlatform, payload: any}> = []
-    const results: PublishDispatchResult[] = []
-    const orderSlots: Array<{kind: 'ok', idx: number} | {kind: 'err', result: PublishDispatchResult}> = []
-
-    for (const item of input.items) {
-      try {
-        const p = this.prepareDispatchPayload(cfg, item)
-        orderSlots.push({kind: 'ok', idx: prepared.length})
-        prepared.push(p)
-      } catch (e: any) {
-        orderSlots.push({
-          kind: 'err',
-          result: {
-            ok: false,
-            engine: useEgo ? 'ego' : 'builtin',
-            platformId: String(item?.platformId || ''),
-            url: '',
-            message: e?.message || String(e),
-          },
-        })
-      }
-    }
-
-    if (useEgo) {
-      const egoResultsByIdx: PublishDispatchResult[] = []
-      if (prepared.length > 0) {
-        const payloadFile = join(tmpdir(), `noeflare-publish-batch-${shortId('pubb')}-${now()}.json`)
-        const batchPayload = {
-          taskSpaceName: cfg.taskSpaceName,
-          items: prepared.map(x => x.payload),
-        }
+        const payloadFile = join(tmpdir(), `noeflare-publish-${shortId('pub')}-${now()}.json`)
         try {
-          await writeFile(payloadFile, JSON.stringify(batchPayload), {encoding: 'utf8', mode: 0o600})
-          const script = buildEgoDispatchBatchScript(payloadFile)
-          const timeoutMs = Math.min(180_000, Math.max(60_000, prepared.length * 30_000))
+          await writeFile(payloadFile, JSON.stringify(payload), {encoding: 'utf8', mode: 0o600})
+          const script = buildEgoDispatchScript(payloadFile)
           const {stdout} = await execFileAsync(egoPath!, ['nodejs', '-e', script], {
-            timeout: timeoutMs,
-            maxBuffer: 8 * 1024 * 1024,
+            timeout: 60_000,
+            maxBuffer: 4 * 1024 * 1024,
           })
-          const parsed = extractMarkerJson<{ok?: boolean, results?: any[]}>(stdout) || {}
-          const rawList = Array.isArray(parsed.results) ? parsed.results : []
-          for (let i = 0; i < prepared.length; i++) {
-            const {platform} = prepared[i]
-            const r = rawList[i] || {}
-            if (r.ok === false) {
-              egoResultsByIdx.push({
-                ok: false,
-                engine: 'ego',
-                platformId: platform.id,
-                url: r.url || platform.editorUrl,
-                message: r.error || `${platform.name} 填充失败`,
-              })
-            } else {
-              const needsLogin = !!r.needsLogin
-              egoResultsByIdx.push({
-                ok: true,
-                engine: 'ego',
-                platformId: platform.id,
-                url: r.url || platform.editorUrl,
-                filledTitle: !!r.filledTitle,
-                filledBody: !!r.filledBody,
-                uploadedImages: Number(r.uploadedImages || 0),
-                needsLogin,
-                message: needsLogin
-                  ? `已在 ego lite 打开 ${platform.name}，检测到未登录状态，请先完成登录后再填充。`
-                  : `已在 ego lite 的「${cfg.taskSpaceName}」空间打开 ${platform.name} 草稿（不会自动点击发布按钮）。`,
-              })
-            }
+          const parsed = extractMarkerJson<any>(stdout) || {}
+          const needsLogin = !!parsed.needsLogin
+          return {
+            ok: true,
+            engine: 'ego',
+            platformId: platform.id,
+            url: parsed.url || platform.editorUrl,
+            taskSpaceName,
+            filledTitle: !!parsed.filledTitle,
+            filledBody: !!parsed.filledBody,
+            uploadedImages: Number(parsed.uploadedImages || 0),
+            needsLogin,
+            message: needsLogin
+              ? `已在 ego lite 打开 ${platform.name}，检测到未登录状态，请先完成登录后再填充。`
+              : `已在 ego lite 的「${taskSpaceName}」空间打开 ${platform.name} 草稿（不会自动点击发布按钮）。`,
           }
         } finally {
           await rm(payloadFile, {force: true}).catch(() => {})
         }
       }
+
+      return this.dispatchSingleBuiltin(platform, payload)
+    })
+  }
+
+  async dispatchBatch(input: PublishDispatchBatchInput): Promise<PublishDispatchBatchResult> {
+    if (!Array.isArray(input?.items) || input.items.length === 0) {
+      fail('E_INVALID', '请至少选择一个目标发布平台')
+    }
+
+    return this.dispatchLock.run('publish:browser', async () => {
+      const cfg = await this.loadConfig()
+      if (!cfg.enabled) {
+        fail('E_INVALID', '半自动多平台分发已在设置中关闭，请先在「设置 → 自动操作」中开启。')
+      }
+
+      const egoPath = await detectEgoBrowser()
+      const useEgo = cfg.target === 'ego' || (cfg.target === 'auto' && !!egoPath)
+      if (useEgo && !egoPath) {
+        fail('E_UNAVAILABLE', '未检测到 ego lite / ego-browser，请在「设置 → 自动操作」中切换为「自动优先」或「仅内置浏览器」。')
+      }
+
+      const prepared: Array<{platform: PublishPlatform, taskSpaceName: string, payload: any}> = []
+      const results: PublishDispatchResult[] = []
+      const orderSlots: Array<{kind: 'ok', idx: number} | {kind: 'err', result: PublishDispatchResult}> = []
+
+      for (const item of input.items) {
+        try {
+          const p = this.prepareDispatchPayload(cfg, item, input.workId)
+          orderSlots.push({kind: 'ok', idx: prepared.length})
+          prepared.push(p)
+        } catch (e: any) {
+          orderSlots.push({
+            kind: 'err',
+            result: {
+              ok: false,
+              engine: useEgo ? 'ego' : 'builtin',
+              platformId: String(item?.platformId || ''),
+              url: '',
+              message: e?.message || String(e),
+            },
+          })
+        }
+      }
+
+      if (useEgo) {
+        const egoResultsByIdx: PublishDispatchResult[] = []
+        if (prepared.length > 0) {
+          const batchTaskSpaceName = resolveTaskSpaceName(cfg.taskSpaceName, input.workId)
+          const payloadFile = join(tmpdir(), `noeflare-publish-batch-${shortId('pubb')}-${now()}.json`)
+          const batchPayload = {
+            taskSpaceName: batchTaskSpaceName,
+            items: prepared.map(x => x.payload),
+          }
+          try {
+            await writeFile(payloadFile, JSON.stringify(batchPayload), {encoding: 'utf8', mode: 0o600})
+            const script = buildEgoDispatchBatchScript(payloadFile)
+            const timeoutMs = Math.min(180_000, Math.max(60_000, prepared.length * 30_000))
+            const {stdout} = await execFileAsync(egoPath!, ['nodejs', '-e', script], {
+              timeout: timeoutMs,
+              maxBuffer: 8 * 1024 * 1024,
+            })
+            const parsed = extractMarkerJson<{ok?: boolean, results?: any[]}>(stdout) || {}
+            const rawList = Array.isArray(parsed.results) ? parsed.results : []
+            for (let i = 0; i < prepared.length; i++) {
+              const {platform, taskSpaceName} = prepared[i]
+              const r = rawList[i] || {}
+              if (r.ok === false) {
+                egoResultsByIdx.push({
+                  ok: false,
+                  engine: 'ego',
+                  platformId: platform.id,
+                  url: r.url || platform.editorUrl,
+                  taskSpaceName,
+                  message: r.error || `${platform.name} 填充失败`,
+                })
+              } else {
+                const needsLogin = !!r.needsLogin
+                egoResultsByIdx.push({
+                  ok: true,
+                  engine: 'ego',
+                  platformId: platform.id,
+                  url: r.url || platform.editorUrl,
+                  taskSpaceName,
+                  filledTitle: !!r.filledTitle,
+                  filledBody: !!r.filledBody,
+                  uploadedImages: Number(r.uploadedImages || 0),
+                  needsLogin,
+                  message: needsLogin
+                    ? `已在 ego lite 打开 ${platform.name}，检测到未登录状态，请先完成登录后再填充。`
+                    : `已在 ego lite 的「${taskSpaceName}」空间打开 ${platform.name} 草稿（不会自动点击发布按钮）。`,
+                })
+              }
+            }
+          } finally {
+            await rm(payloadFile, {force: true}).catch(() => {})
+          }
+        }
+        for (const slot of orderSlots) {
+          results.push(slot.kind === 'ok' ? egoResultsByIdx[slot.idx] : slot.result)
+        }
+        return {
+          ok: results.length > 0 && results.every(r => r.ok),
+          engine: 'ego',
+          results,
+        }
+      }
+
+      const builtinResultsByIdx: PublishDispatchResult[] = []
+      for (const {platform, payload} of prepared) {
+        try {
+          builtinResultsByIdx.push(await this.dispatchSingleBuiltin(platform, payload))
+        } catch (e: any) {
+          builtinResultsByIdx.push({
+            ok: false,
+            engine: 'builtin',
+            platformId: platform.id,
+            url: platform.editorUrl,
+            message: e?.message || String(e),
+          })
+        }
+      }
       for (const slot of orderSlots) {
-        results.push(slot.kind === 'ok' ? egoResultsByIdx[slot.idx] : slot.result)
+        results.push(slot.kind === 'ok' ? builtinResultsByIdx[slot.idx] : slot.result)
       }
       return {
         ok: results.length > 0 && results.every(r => r.ok),
-        engine: 'ego',
+        engine: 'builtin',
         results,
       }
-    }
-
-    const builtinResultsByIdx: PublishDispatchResult[] = []
-    for (const {platform, payload} of prepared) {
-      try {
-        builtinResultsByIdx.push(await this.dispatchSingleBuiltin(platform, payload))
-      } catch (e: any) {
-        builtinResultsByIdx.push({
-          ok: false,
-          engine: 'builtin',
-          platformId: platform.id,
-          url: platform.editorUrl,
-          message: e?.message || String(e),
-        })
-      }
-    }
-    for (const slot of orderSlots) {
-      results.push(slot.kind === 'ok' ? builtinResultsByIdx[slot.idx] : slot.result)
-    }
-    return {
-      ok: results.length > 0 && results.every(r => r.ok),
-      engine: 'builtin',
-      results,
-    }
+    })
   }
 }
 
 /**
- * Cordis Vertical Plugin: Multi-Platform Semi-Automated Publishing RPCs.
+ * Cordis Vertical Plugin: Multi-Platform Semi-Automated Publishing RPCs & Agent Tools.
  * Mount in `kernel.ts` with: `await ctx.plugin(publishPlugin, { dataDir: opts.dataDir })`
  */
 export const publishPlugin = {
   name: 'plugin-publish',
-  inject: ['rpc', 'publish'],
+  inject: ['rpc', 'publish', 'tools'],
   apply(ctx: Context, _opts: {dataDir?: string} = {}) {
     const svc = ctx.publish
 
@@ -1160,5 +1226,142 @@ export const publishPlugin = {
     m('publish.adapt', p => svc.adapt(p || {}), '读取写作档案并调用模型将长文改写为适合短图文平台的标题、正文与标签')
     m('publish.dispatch', p => svc.dispatch(p || {}), '剥离 [@q-...] 引用标记并向 ego lite 或内置浏览器半自动填充草稿（绝不自动发布）')
     m('publish.dispatchBatch', p => svc.dispatchBatch(p || {}), '批量向多个平台打开或复用独立标签页并半自动填充草稿（单轮 ego-browser 批处理，绝不自动发布）')
+
+    ctx.tools.register({
+      name: 'publish.status',
+      plugin: 'plugin-publish',
+      risk: 'read',
+      description: '查询多平台半自动分发状态、ego lite 可用性、默认任务空间名及支持的平台列表。',
+      parameters: {
+        type: 'object',
+        properties: {},
+      },
+      async run() {
+        return svc.status()
+      },
+      summarize: (_args, res) =>
+        res?.egoAvailable
+          ? `分发就绪（ego lite · ${res.platforms?.length || 0} 平台）`
+          : `分发状态（${res?.target || 'auto'} · ${res?.platforms?.length || 0} 平台）`,
+    })
+
+    ctx.tools.register({
+      name: 'publish.adapt',
+      plugin: 'plugin-publish',
+      risk: 'read',
+      timeoutMs: 90_000,
+      description: '将文稿或指定文本改写为适合目标平台的标题、正文与话题标签（自动剥离 [@q-...] 引用标记；未传 content/title 时默认读取当前绑定稿件）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          workId: {type: 'string', description: '待改写稿件 ID，默认当前对话绑定稿件'},
+          spaceId: {type: 'string', description: '稿件所属创作空间 ID，默认当前空间'},
+          platformId: {type: 'string', enum: [...PUBLISH_PLATFORM_IDS], description: '目标平台 ID（默认 xiaohongshu）'},
+          title: {type: 'string', maxLength: 300, description: '可选：覆盖原文标题'},
+          content: {type: 'string', maxLength: 60000, description: '可选：覆盖原文正文'},
+          tone: {type: 'string', maxLength: 120, description: '可选：目标改写语气'},
+        },
+      },
+      async run(args, t) {
+        return svc.adapt({
+          workId: args.workId ?? t.workId ?? undefined,
+          spaceId: args.spaceId ?? t.spaceId,
+          platformId: args.platformId,
+          title: args.title,
+          content: args.content,
+          tone: args.tone,
+        })
+      },
+      summarize: a => `改写适配 ${a.platformId || 'xiaohongshu'}`,
+    })
+
+    ctx.tools.register({
+      name: 'publish.dispatch',
+      plugin: 'plugin-publish',
+      risk: 'write',
+      timeoutMs: 180_000,
+      description: '向单个目标平台的编辑器打开或复用按稿件隔离的草稿标签页并自动填充标题、正文与配图（跨选题自动串行排队；严格只填草稿，绝不点击发布/提交按钮）。',
+      parameters: {
+        type: 'object',
+        required: ['platformId'],
+        properties: {
+          platformId: {type: 'string', enum: [...PUBLISH_PLATFORM_IDS], description: '目标发布平台 ID'},
+          title: {type: 'string', maxLength: 300, description: '草稿标题'},
+          markdown: {type: 'string', maxLength: 100000, description: 'Markdown 格式正文（自动去除 [@q-...] 引用标记）'},
+          text: {type: 'string', maxLength: 100000, description: '纯文本正文'},
+          html: {type: 'string', maxLength: 150000, description: '富文本 HTML 正文'},
+          images: {type: 'array', items: {type: 'string'}, maxItems: 9, description: '本地图片绝对路径列表（最多 9 张）'},
+          workId: {type: 'string', description: '关联稿件 ID（用于隔离 ego lite 任务空间与标签页，默认当前稿件）'},
+        },
+      },
+      async run(args, t) {
+        const res = await svc.dispatch({
+          platformId: args.platformId,
+          title: args.title,
+          markdown: args.markdown,
+          text: args.text,
+          html: args.html,
+          images: args.images,
+          workId: args.workId ?? t.workId ?? undefined,
+        })
+        const safetyNotice = '安全声明：仅已填充草稿，未点击任何发布/提交按钮，请由作者人工复核后再发布。'
+        return {
+          ...res,
+          autoPublished: false,
+          safetyNotice,
+          message: res.message?.includes('不会自动点击发布')
+            ? res.message
+            : `${res.message ? res.message + ' ' : ''}${safetyNotice}`,
+        }
+      },
+      summarize: a => `填充 ${a.platformId} 草稿（不自动发布）`,
+    })
+
+    ctx.tools.register({
+      name: 'publish.dispatchBatch',
+      plugin: 'plugin-publish',
+      risk: 'write',
+      timeoutMs: 300_000,
+      description: '批量向多个目标平台打开按稿件隔离的草稿标签页并填充标题、正文与配图（跨选题自动串行排队；严格只填草稿，绝不点击发布/提交按钮）。',
+      parameters: {
+        type: 'object',
+        required: ['items'],
+        properties: {
+          workId: {type: 'string', description: '关联稿件 ID（用于隔离 ego lite 任务空间与标签页，默认当前稿件）'},
+          items: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 8,
+            description: '目标平台草稿列表',
+            items: {
+              type: 'object',
+              required: ['platformId'],
+              properties: {
+                platformId: {type: 'string', enum: [...PUBLISH_PLATFORM_IDS], description: '目标发布平台 ID'},
+                title: {type: 'string', maxLength: 300, description: '草稿标题'},
+                markdown: {type: 'string', maxLength: 100000, description: 'Markdown 格式正文'},
+                text: {type: 'string', maxLength: 100000, description: '纯文本正文'},
+                html: {type: 'string', maxLength: 150000, description: '富文本 HTML 正文'},
+                images: {type: 'array', items: {type: 'string'}, maxItems: 9, description: '本地图片绝对路径列表（最多 9 张）'},
+                workId: {type: 'string', description: '可选：单条覆盖稿件 ID'},
+              },
+            },
+          },
+        },
+      },
+      async run(args, t) {
+        const res = await svc.dispatchBatch({
+          workId: args.workId ?? t.workId ?? undefined,
+          items: args.items,
+        })
+        const safetyNotice = '安全声明：全部平台仅已填充草稿，未点击任何发布/提交按钮，请由作者人工复核后再发布。'
+        return {
+          ...res,
+          autoPublished: false,
+          safetyNotice,
+        }
+      },
+      summarize: a => `批量填充 ${Array.isArray(a.items) ? a.items.length : 0} 平台草稿（不自动发布）`,
+    })
   },
 }
