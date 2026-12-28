@@ -35,6 +35,10 @@ export interface CustomProviderConfig {
   requiresKey: boolean
 }
 
+export interface CustomProviderItem extends CustomProviderConfig {
+  id: string
+}
+
 export interface KernelSettings {
   schema: 3
   policy: PolicyPreset
@@ -51,8 +55,11 @@ export interface KernelSettings {
   autoCompactTokens: number
   disabledSkills: string[]
   includeSharedSkills: boolean
+  hiddenModels: string[]
+  disabledProviders: string[]
   permissions: KernelPermissions
   customProvider: CustomProviderConfig
+  customProviders: CustomProviderItem[]
 }
 
 const DEFAULT_CUSTOM_PROVIDER: CustomProviderConfig = {
@@ -62,6 +69,65 @@ const DEFAULT_CUSTOM_PROVIDER: CustomProviderConfig = {
   models: ['qwen3:32b'],
   contextWindow: 131_072,
   requiresKey: false,
+}
+
+const RESERVED_PROVIDER_IDS = new Set(['magpie', 'deepseek', 'gemini', 'offline'])
+
+function normalizeStringList(val: unknown): string[] {
+  if (!Array.isArray(val)) return []
+  return [...new Set(val.map(x => String(x || '').trim()).filter(Boolean))]
+}
+
+function normalizeCustomProviderId(raw: unknown, fallback = 'custom'): string {
+  const s = String(raw || '').trim().toLowerCase()
+  if (!s) return fallback
+  if (s === 'custom') return 'custom'
+  const slugSource = s.startsWith('custom:') ? s.slice('custom:'.length) : s
+  const slug = slugSource.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
+  if (!slug || slug === 'custom') return 'custom'
+  const candidate = `custom:${slug}`
+  return RESERVED_PROVIDER_IDS.has(candidate) ? fallback : candidate
+}
+
+function normalizeCustomProviderItem(cp: any, fallback: CustomProviderItem = {id: 'custom', ...DEFAULT_CUSTOM_PROVIDER}): CustomProviderItem {
+  const id = normalizeCustomProviderId(cp?.id ?? fallback.id, fallback.id)
+  const rawModels = Array.isArray(cp?.models)
+    ? cp.models.map((x: any) => String(x || '').trim()).filter(Boolean)
+    : (typeof cp?.models === 'string'
+      ? cp.models.split(/[,\n]/).map((x: string) => x.trim()).filter(Boolean)
+      : fallback.models)
+  const models = [...new Set<string>(rawModels)]
+  const ctxWin = Number(cp?.contextWindow)
+  return {
+    id,
+    enabled: cp?.enabled === undefined ? fallback.enabled : Boolean(cp.enabled),
+    label: String(cp?.label ?? fallback.label).trim().slice(0, 64) || DEFAULT_CUSTOM_PROVIDER.label,
+    baseURL: String(cp?.baseURL ?? fallback.baseURL).trim().replace(/\/+$/, ''),
+    models: models.length ? models.slice(0, 40) : ['custom-model'],
+    contextWindow: Number.isFinite(ctxWin) && ctxWin >= 8192 ? Math.min(Math.round(ctxWin), 2_000_000) : fallback.contextWindow,
+    requiresKey: cp?.requiresKey === undefined ? fallback.requiresKey : Boolean(cp.requiresKey),
+  }
+}
+
+function stripProviderId(item: CustomProviderItem): CustomProviderConfig {
+  return {
+    enabled: item.enabled,
+    label: item.label,
+    baseURL: item.baseURL,
+    models: [...item.models],
+    contextWindow: item.contextWindow,
+    requiresKey: item.requiresKey,
+  }
+}
+
+function isCustomProviderModified(cp: CustomProviderConfig): boolean {
+  if (cp.enabled) return true
+  if (cp.baseURL !== DEFAULT_CUSTOM_PROVIDER.baseURL) return true
+  if (cp.label !== DEFAULT_CUSTOM_PROVIDER.label) return true
+  if (cp.contextWindow !== DEFAULT_CUSTOM_PROVIDER.contextWindow) return true
+  if (cp.requiresKey !== DEFAULT_CUSTOM_PROVIDER.requiresKey) return true
+  if (cp.models.join(',') !== DEFAULT_CUSTOM_PROVIDER.models.join(',')) return true
+  return false
 }
 
 const DEFAULT_PERMISSIONS: KernelPermissions = {
@@ -87,8 +153,11 @@ const DEFAULTS: KernelSettings = {
   autoCompactTokens: 0,
   disabledSkills: [],
   includeSharedSkills: false,
+  hiddenModels: [],
+  disabledProviders: [],
   permissions: DEFAULT_PERMISSIONS,
   customProvider: DEFAULT_CUSTOM_PROVIDER,
+  customProviders: [],
 }
 
 /** User-tunable kernel preferences, validated on write. Secrets never live here. */
@@ -122,17 +191,40 @@ export class Settings extends Service {
       const corpusPerm = typeof savedPerms.allowCorpusSearch === 'boolean'
         ? savedPerms.allowCorpusSearch
         : (typeof savedPerms.allowFuelSearch === 'boolean' ? savedPerms.allowFuelSearch : true)
+      const legacyCustom = stripProviderId(normalizeCustomProviderItem({
+        id: 'custom',
+        ...DEFAULT_CUSTOM_PROVIDER,
+        ...(this.defaults.customProvider || {}),
+        ...(saved.customProvider || {}),
+      }))
+      let customProviders: CustomProviderItem[]
+      if (Array.isArray(saved.customProviders)) {
+        const seen = new Set<string>()
+        customProviders = []
+        for (const raw of saved.customProviders) {
+          if (!raw || typeof raw !== 'object') continue
+          const item = normalizeCustomProviderItem(raw, {id: 'custom', ...DEFAULT_CUSTOM_PROVIDER})
+          if (seen.has(item.id)) continue
+          seen.add(item.id)
+          customProviders.push(item)
+        }
+      } else if (isCustomProviderModified(legacyCustom)) {
+        customProviders = [{id: 'custom', ...legacyCustom}]
+      } else {
+        customProviders = []
+      }
+      const primaryCustom = customProviders.find(x => x.id === 'custom')
+      const customProvider = primaryCustom ? stripProviderId(primaryCustom) : legacyCustom
       this.cache = {
         ...this.defaults,
         ...saved,
         schema: 3,
         autoCompactTokens,
         includeSharedSkills,
-        customProvider: {
-          ...DEFAULT_CUSTOM_PROVIDER,
-          ...(this.defaults.customProvider || {}),
-          ...(saved.customProvider || {}),
-        },
+        hiddenModels: normalizeStringList(saved.hiddenModels),
+        disabledProviders: normalizeStringList(saved.disabledProviders),
+        customProvider,
+        customProviders,
         permissions: {
           ...DEFAULT_PERMISSIONS,
           ...(this.defaults.permissions || {}),
@@ -188,6 +280,14 @@ export class Settings extends Service {
       if (patch.includeSharedSkills !== undefined) {
         next.includeSharedSkills = Boolean(patch.includeSharedSkills)
       }
+      if (patch.hiddenModels !== undefined) {
+        if (!Array.isArray(patch.hiddenModels)) fail('E_INVALID', 'hiddenModels 必须是数组')
+        next.hiddenModels = normalizeStringList(patch.hiddenModels)
+      }
+      if (patch.disabledProviders !== undefined) {
+        if (!Array.isArray(patch.disabledProviders)) fail('E_INVALID', 'disabledProviders 必须是数组')
+        next.disabledProviders = normalizeStringList(patch.disabledProviders)
+      }
       if (patch.permissions !== undefined && typeof patch.permissions === 'object') {
         const merged = {...next.permissions}
         const p = patch.permissions as any
@@ -203,20 +303,32 @@ export class Settings extends Service {
         }
         next.permissions = merged
       }
-      if (patch.customProvider !== undefined && typeof patch.customProvider === 'object') {
-        const cp = patch.customProvider as any
-        const models = Array.isArray(cp.models)
-          ? cp.models.map((x: any) => String(x || '').trim()).filter(Boolean)
-          : (typeof cp.models === 'string' ? cp.models.split(/[,\n]/).map((x: string) => x.trim()).filter(Boolean) : next.customProvider.models)
-        const ctxWin = Number(cp.contextWindow)
-        next.customProvider = {
-          enabled: cp.enabled === undefined ? next.customProvider.enabled : Boolean(cp.enabled),
-          label: String(cp.label ?? next.customProvider.label).trim().slice(0, 64) || DEFAULT_CUSTOM_PROVIDER.label,
-          baseURL: String(cp.baseURL ?? next.customProvider.baseURL).trim().replace(/\/+$/, ''),
-          models: models.length ? models.slice(0, 20) : ['custom-model'],
-          contextWindow: Number.isFinite(ctxWin) && ctxWin >= 8192 ? Math.min(Math.round(ctxWin), 2_000_000) : next.customProvider.contextWindow,
-          requiresKey: cp.requiresKey === undefined ? next.customProvider.requiresKey : Boolean(cp.requiresKey),
+      if (patch.customProviders !== undefined) {
+        if (!Array.isArray(patch.customProviders)) fail('E_INVALID', 'customProviders 必须是数组')
+        const prevMap = new Map((next.customProviders || []).map(x => [x.id, x]))
+        const nextList: CustomProviderItem[] = []
+        const seen = new Set<string>()
+        for (const raw of patch.customProviders) {
+          if (!raw || typeof raw !== 'object') continue
+          const fallbackId = normalizeCustomProviderId((raw as any).id, 'custom')
+          const fallback = prevMap.get(fallbackId) || {id: fallbackId, ...DEFAULT_CUSTOM_PROVIDER}
+          const item = normalizeCustomProviderItem(raw, fallback)
+          if (seen.has(item.id)) continue
+          seen.add(item.id)
+          nextList.push(item)
         }
+        next.customProviders = nextList
+        const primary = nextList.find(x => x.id === 'custom')
+        next.customProvider = primary ? stripProviderId(primary) : {...DEFAULT_CUSTOM_PROVIDER, enabled: false}
+      }
+      if (patch.customProvider !== undefined && typeof patch.customProvider === 'object') {
+        const updated = normalizeCustomProviderItem({...(patch.customProvider as any), id: 'custom'}, {id: 'custom', ...next.customProvider})
+        next.customProvider = stripProviderId(updated)
+        const list = [...(next.customProviders || [])]
+        const idx = list.findIndex(x => x.id === 'custom')
+        if (idx >= 0) list[idx] = updated
+        else list.push(updated)
+        next.customProviders = list
       }
       await writeJSON(this.file, next)
       this.cache = next

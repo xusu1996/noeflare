@@ -20,7 +20,7 @@ export const magpieFlash = 'deepseek/deepseek-flash'
 
 export interface ModelMeta {
   id: string
-  provider: 'magpie' | 'deepseek' | 'gemini'
+  provider: string
   label: string
   shortLabel: string
   family: 'deepseek' | 'gemini'
@@ -116,11 +116,16 @@ export function resolveModelProfile(modelId?: string, providerId?: string): Cont
   const dynamicWin = dynamicContextOverrides.get(id)
   const effectiveWin = providerWin ?? dynamicWin
   const shortFallback = id ? id.split('/').pop() || id : (isGemini ? 'Gemini' : 'DeepSeek')
+  const effectiveProvider = providerId || hit?.provider || 'magpie'
   const base: ModelMeta = hit
-    ? (effectiveWin ? {...hit, contextWindow: effectiveWin} : hit)
+    ? {
+        ...hit,
+        provider: effectiveProvider,
+        ...(effectiveWin ? {contextWindow: effectiveWin} : {}),
+      }
     : {
         id: id || 'unknown',
-        provider: (providerId === 'gemini' || providerId === 'deepseek' ? providerId : 'magpie'),
+        provider: effectiveProvider,
         label: id || (isGemini ? 'Gemini' : 'DeepSeek'),
         shortLabel: shortFallback,
         family: isGemini ? 'gemini' : 'deepseek',
