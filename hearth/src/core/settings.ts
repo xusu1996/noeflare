@@ -13,6 +13,14 @@ declare module 'cordis' {
 export type ReasoningEffort = 'off' | 'low' | 'medium' | 'high'
 export type StepDisplay = 'compact' | 'standard' | 'detailed'
 export type StepCollapse = 'after_done' | 'always_collapse' | 'always_expand'
+export type WorkMode = 'chat' | 'subagent' | 'swarm'
+
+const WORK_MODES = new Set<WorkMode>(['chat', 'subagent', 'swarm'])
+
+export function normalizeWorkMode(raw: unknown, fallback: WorkMode = 'subagent'): WorkMode {
+  const v = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  return WORK_MODES.has(v as WorkMode) ? (v as WorkMode) : fallback
+}
 
 export interface KernelPermissions {
   sendNotes: boolean
@@ -47,6 +55,7 @@ export interface RouteOverride {
 export interface KernelSettings {
   schema: 3
   policy: PolicyPreset
+  workMode: WorkMode
   provider: string
   model: string
   reasoningEffort: ReasoningEffort
@@ -186,6 +195,7 @@ const DEFAULT_PERMISSIONS: KernelPermissions = {
 const DEFAULTS: KernelSettings = {
   schema: 3,
   policy: 'suggest',
+  workMode: 'subagent',
   provider: 'magpie',
   model: 'deepseek/deepseek-flash',
   reasoningEffort: 'medium',
@@ -263,6 +273,7 @@ export class Settings extends Service {
         ...this.defaults,
         ...saved,
         schema: 3,
+        workMode: normalizeWorkMode(saved.workMode ?? this.defaults.workMode, 'subagent'),
         autoCompactTokens,
         includeSharedSkills,
         hiddenModels: normalizeStringList(saved.hiddenModels),
@@ -292,6 +303,12 @@ export class Settings extends Service {
       if (patch.policy !== undefined) {
         if (!['suggest', 'draft', 'managed'].includes(patch.policy)) fail('E_INVALID', '未知的自主程度')
         next.policy = patch.policy
+      }
+      if (patch.workMode !== undefined) {
+        if (typeof patch.workMode !== 'string' || !WORK_MODES.has(patch.workMode as WorkMode)) {
+          fail('E_INVALID', '未知的工作模式（仅支持 chat / subagent / swarm）')
+        }
+        next.workMode = patch.workMode as WorkMode
       }
       if (patch.provider !== undefined) next.provider = String(patch.provider)
       if (patch.model !== undefined) next.model = String(patch.model)

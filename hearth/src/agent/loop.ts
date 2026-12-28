@@ -12,7 +12,25 @@ import type {Route, LlmResponse} from './llm.ts'
 import type {PolicyPreset, ToolContext, ToolOutcome} from './tools.ts'
 import type {RunContext} from './prompt.ts'
 import {PERSONA} from './prompt.ts'
-import type {ReasoningEffort} from '../core/settings.ts'
+import {normalizeWorkMode, type ReasoningEffort, type WorkMode} from '../core/settings.ts'
+
+const SWARM_PREFIX_RE = /^\/swarm(?:\s|$)/i
+
+export function detectSwarmPrefix(text?: string): boolean {
+  return SWARM_PREFIX_RE.test(String(text || '').trimStart())
+}
+
+export function resolveEffectiveWorkMode(
+  inputWorkMode?: WorkMode,
+  text?: string,
+  settingsWorkMode?: WorkMode,
+): WorkMode {
+  if (inputWorkMode && (inputWorkMode === 'chat' || inputWorkMode === 'subagent' || inputWorkMode === 'swarm')) {
+    return inputWorkMode
+  }
+  if (detectSwarmPrefix(text)) return 'swarm'
+  return normalizeWorkMode(settingsWorkMode, 'subagent')
+}
 
 export type SubagentRoleId = 'researcher' | 'logic-critic' | 'creator' | 'publisher'
 
@@ -216,6 +234,7 @@ export interface RunInput {
   route?: Route
   reasoningEffort?: ReasoningEffort
   policy?: PolicyPreset
+  workMode?: WorkMode
   maxSteps?: number
 }
 
@@ -237,6 +256,7 @@ interface ActiveRun {
   controller: AbortController
   startedAt: number
   route?: Route
+  workMode?: WorkMode
   done: Promise<RunResult>
 }
 
@@ -313,6 +333,9 @@ export class Agent extends Service {
 
   async start(input: RunInput) {
     if (!input?.text?.trim() && !input?.images?.length) fail('E_INVALID', '请输入要做的事')
+    if (input.workMode !== undefined && !['chat', 'subagent', 'swarm'].includes(input.workMode)) {
+      fail('E_INVALID', '未知的工作模式（仅支持 chat / subagent / swarm）')
+    }
     if (this.bySession.has(input.sessionId)) fail('E_BUSY', '这个对话正在进行中，请等待或先停止')
     const session = await this.ctx.sessions.read(input.spaceId, input.sessionId)
     const space = await this.ctx.spaces.get(input.spaceId)
@@ -474,6 +497,7 @@ export class Agent extends Service {
     parentRunId?: string
     parentSessionId?: string
     parentPolicy?: PolicyPreset
+    workMode?: WorkMode
     reasoningEffort?: ReasoningEffort
     route?: Route
     maxSteps?: number
@@ -484,6 +508,7 @@ export class Agent extends Service {
     const space = await this.ctx.spaces.get(input.spaceId)
     const signal = input.signal || new AbortController().signal
     const maxSteps = Math.min(Math.max(input.maxSteps || 12, 2), 24)
+    const startedAt = now()
 
     const existing = input.subagentId
       ? await this.ctx.sessions.readSubagentMessages(input.spaceId, input.subagentId).catch(() => null)
@@ -492,7 +517,10 @@ export class Agent extends Service {
     const role = normalizeSubagentRole(input.role || existing?.role || 'researcher')
     const roleDef = SUBAGENT_ROLES[role]
 
-    const parentRoute = input.parentRunId ? this.runs.get(input.parentRunId)?.route : undefined
+    const parentRun = input.parentRunId ? this.runs.get(input.parentRunId) : undefined
+    const parentRoute = parentRun?.route
+    const workMode: WorkMode = input.workMode || parentRun?.workMode || normalizeWorkMode(settings.workMode, 'subagent')
+    const taskTitle = truncate(String(input.task || '').trim(), 240)
     const configuredRoleRoute = settings.subagentRoutes?.[role]
     let route: Route = input.route || parentRoute || {provider: settings.provider, model: settings.model}
     if (!input.route && configuredRoleRoute && (configuredRoleRoute.provider || configuredRoleRoute.model)) {
@@ -525,7 +553,7 @@ export class Agent extends Service {
       signal,
       notify: () => {},
     }
-    const emitSubProgress = (step: number, status: 'started' | 'progress' | 'done' | 'error', summary: string) => {
+    const emitSubProgress = (step: number, status: 'started' | 'progress' | 'done' | 'error', summary: string, artifactsCount = 0) => {
       if (input.parentRunId || input.parentSessionId) {
         this.ctx.rpc.notify('run/subagent', {
           runId: input.parentRunId || null,
@@ -534,9 +562,14 @@ export class Agent extends Service {
           subagentId,
           role: roleDef.id,
           roleName: roleDef.name,
+          task: taskTitle,
           step,
           status,
           summary,
+          startedAt,
+          updatedAt: now(),
+          artifactsCount,
+          workMode,
         })
       }
       input.onProgress?.(summary)
@@ -710,7 +743,7 @@ export class Agent extends Service {
       })
       await this.ctx.sessions.saveSubagentMessages(input.spaceId, subagentId, messagesToPersist, role).catch(() => {})
       const artifacts = await scanScratchArtifacts(scratchDir)
-      emitSubProgress(steps, 'done', `[${roleDef.name}]完成（${steps} 轮 · ${artifacts.length ? `${artifacts.length} 项产物` : `${[...new Set(toolsUsed)].length} 类工具`}）`)
+      emitSubProgress(steps, 'done', `[${roleDef.name}]完成（${steps} 轮 · ${artifacts.length ? `${artifacts.length} 项产物` : `${[...new Set(toolsUsed)].length} 类工具`}）`, artifacts.length)
       return {subagentId, role, roleName: roleDef.name, report: finalReport || '未检索到相关有效信息。', steps, toolsUsed: [...new Set(toolsUsed)], scratchDir, artifacts, usage}
     } catch (e: any) {
       emitSubProgress(steps, 'error', `[${roleDef.name}]中断：${truncate(e?.message || String(e), 48)}`)
@@ -724,6 +757,8 @@ export class Agent extends Service {
     const notify = (method: string, params: any) => this.ctx.rpc.notify(method, {runId: run.id, sessionId, spaceId, ...params})
     const settings = await this.ctx.settings.get()
     const policy: PolicyPreset = input.policy || settings.policy
+    const workMode: WorkMode = resolveEffectiveWorkMode(input.workMode, input.text, settings.workMode)
+    run.workMode = workMode
     let route: Route = input.route || {provider: settings.provider, model: settings.model}
     if (!input.route && isPartnerSpaceId(spaceId)) {
       const pRoot = await this.ctx.spaces.root(spaceId).catch(() => '')
@@ -793,7 +828,7 @@ export class Agent extends Service {
       }
       const reasoningEffort = input.reasoningEffort || settings.reasoningEffort || 'medium'
       const rc: RunContext = {
-        spaceId, spaceName, workId, workTitle, workKind, workUpdatedAt, sessionId, policy, selection,
+        spaceId, spaceName, workId, workTitle, workKind, workUpdatedAt, sessionId, policy, workMode, selection,
         modelId: resolvedRoute.model, contextWindow: profile.contextWindow,
       }
       try {
@@ -843,7 +878,7 @@ export class Agent extends Service {
         },
         ...(firstTurn && /^新会话|^新对话|^新线程|^新构思/.test(session.header.title) ? [{type: 'title' as const, title: baseText.replace(/\s+/g, ' ').slice(0, 24)}] : []),
       ])
-      notify('run/started', {route: {provider: resolvedRoute.provider.id, model: resolvedRoute.model}, contextWindow: profile.contextWindow, policy, selection: selection || null})
+      notify('run/started', {route: {provider: resolvedRoute.provider.id, model: resolvedRoute.model}, contextWindow: profile.contextWindow, policy, workMode, selection: selection || null})
       const tctx: ToolContext = {
         spaceId, workId, sessionId, runId: run.id, policy, selection,
         contextWindow: profile.contextWindow, signal, notify,
@@ -939,7 +974,10 @@ export class Agent extends Service {
           pendingReminders = []
         }
 
-        const tools = this.ctx.tools.specs(tctx)
+        const allowedMainTools = workMode === 'chat'
+          ? this.ctx.tools.list().filter(t => t.name !== 'subagent.research').map(t => t.name)
+          : undefined
+        const tools = this.ctx.tools.specs(tctx, allowedMainTools)
         this.ctx.emit('agent/before-model', {runId: run.id, spaceId, sessionId, step, route, messages})
 
         const thinkStart = Date.now()
@@ -982,7 +1020,17 @@ export class Agent extends Service {
         }
 
         // Execute pure read-only batches concurrently; execute mutating/interactive batches sequentially
-        const execWithHooks = async (call: ToolCall): Promise<ToolOutcome> => this.ctx.tools.execute(call, tctx)
+        const execWithHooks = async (call: ToolCall): Promise<ToolOutcome> => {
+          if (workMode === 'chat' && this.ctx.tools.resolveName(call.name) === 'subagent.research') {
+            return {
+              ok: false,
+              denied: true,
+              error: '当前处于单聊模式（chat），禁止派发后台专职子智能体，请直接回应作者或使用基础只读工具。',
+              summary: 'subagent.research 在单聊模式下被禁用',
+            }
+          }
+          return this.ctx.tools.execute(call, tctx)
+        }
         const parallelBatch = toolCalls.length > 1 && toolCalls.every(c => this.ctx.tools.canParallelize(c, tctx))
         if (parallelBatch) {
           for (const call of toolCalls) {

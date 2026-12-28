@@ -1,5 +1,6 @@
 import {Context, Service} from 'cordis'
 import type {PolicyPreset} from './tools.ts'
+import type {WorkMode} from '../core/settings.ts'
 
 declare module 'cordis' {
   interface Context {
@@ -16,6 +17,7 @@ export interface RunContext {
   workUpdatedAt?: number
   sessionId: string | null
   policy: PolicyPreset
+  workMode?: WorkMode
   selection?: {workId: string, blockIds: string[], version: string}
   browserUrl?: string
   browserTitle?: string
@@ -98,3 +100,18 @@ export const PERSONA = `你是 Noe，NoefLare 里的全能研究型创作搭档�
    - 左侧主导航：新对话（${K_NEW}）、文章库、语料库；左下角用户卡打开设置（${K_SET}）。
    - 对话归档与删除：在左侧「工作区」会话上点归档图标（或 ${K_ARCH}）即可归档；点「工作区」右侧滑块筛选图标 →「筛选会话」切换到「全部对话（显示已归档）」或「仅显示已归档」，悬停已归档会话可一键恢复或彻底删除；工作区「···」菜单支持「清空已归档会话」。文章不设归档与软件内回收站，直接点「删除文章」即可移入 ${TRASH_NAME}并从工作区移除。
    - 分栏控制：${K_SIDE} 切换侧边栏，${K_FOCUS} 隐藏/显示对话栏，${K_RIGHT} 收起/展开右侧画布；所有分割线支持双向拖拉、磁吸折叠及收起后从边缘拖出。`
+
+export const SWARM_MODE_DIRECTIVE = `【蜂巢并行协同模式（Swarm Mode）】
+当前已激活「蜂巢模式」：你作为主控协调伙伴，处理复杂调研、多维度对比、核查润色或多形态交付请求时，应主动将整体目标拆解为多个互不依赖的并行子任务轨道，并在**同一轮**中并发调用多个 \`subagent_research\` 派发对应专职分身（\`researcher\` 调研采集、\`logic-critic\` 逻辑与引文核查、\`creator\` 多形态衍生与视觉、\`publisher\` 多平台界面分发）：
+- 只要任务可拆分为 2 个及以上独立子问题，务必在同一轮并行发起多个 \`subagent_research\`，切忌串行逐个等待；
+- 每个分身的 \`task\` 必须简洁明确、边界清晰，避免重复检索同一内容；
+- 各专职分身完成后，由你汇总关键发现、交叉比对分歧并向作者交付结构化结论与真实产物路径。`
+
+export const CHAT_MODE_DIRECTIVE = `【单聊模式（Chat Mode）】
+当前处于轻量单聊模式：后台专职子智能体已停用，请以低延迟、直接务实的方式快速回应作者，可按需使用基础只读检索工具，不要尝试派发子智能体。`
+
+export function renderWorkModeSection(workMode?: WorkMode): string | undefined {
+  if (workMode === 'swarm') return SWARM_MODE_DIRECTIVE
+  if (workMode === 'chat') return CHAT_MODE_DIRECTIVE
+  return undefined
+}

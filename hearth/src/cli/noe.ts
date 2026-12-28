@@ -10,7 +10,7 @@ import {isSafeReadOnlyCommand} from '../plugins/research-env.ts'
 import {validName, sanitizeFileStem} from '../core/util.ts'
 import {usageOf} from '../agent/llm.ts'
 import {spillTextIfNeeded} from '../agent/tools.ts'
-import {scanScratchArtifacts, isSubagentToolAllowed, normalizeSubagentRole} from '../agent/loop.ts'
+import {scanScratchArtifacts, isSubagentToolAllowed, normalizeSubagentRole, detectSwarmPrefix, resolveEffectiveWorkMode} from '../agent/loop.ts'
 import {decodeModifiedUtf7, decodeRfc2047, decodeMimeBody} from '../mcp-servers/mail-mime.ts'
 import {sanitizeForPublish} from '../plugins/publish.ts'
 import {encodeQrSvg, encodePbbp2Frame, decodePbbp2Frame} from '../plugins/im-bots.ts'
@@ -1847,6 +1847,167 @@ rl.on('line', line => {
         String(parentAfterDerive.body).includes('母本原始内容'),
         '12c 4 类专职子智能体注册表、别名兼容、独立模型路由、roleName 推送、work.derive 衍生子页与硬编码工具拦截均通过'
       )
+
+      // 12d. Work Modes (chat / subagent / swarm) + /swarm detection + enriched run/subagent + rich partner avatars
+      const sDefaultMode: any = await k12.call('settings.get', {})
+      let badWorkModeRejected = false
+      try {
+        await k12.call('settings.update', {workMode: 'invalid-mode'})
+      } catch (e: any) {
+        badWorkModeRejected = e?.code === 'E_INVALID'
+      }
+      await k12.call('settings.update', {workMode: 'swarm'})
+      const settingsJsonDisk = JSON.parse(readFileSync(join(data12, 'settings.json'), 'utf8'))
+      const sSwarmMode: any = await k12.call('settings.get', {})
+      await k12.call('settings.update', {workMode: 'chat'})
+      const sChatMode: any = await k12.call('settings.get', {})
+      await k12.call('settings.update', {workMode: 'subagent'})
+      const workModeSettingsOk = sDefaultMode.workMode === 'subagent'
+        && badWorkModeRejected
+        && sSwarmMode.workMode === 'swarm'
+        && settingsJsonDisk.workMode === 'swarm'
+        && sChatMode.workMode === 'chat'
+        && detectSwarmPrefix('/swarm 并行调研')
+        && !detectSwarmPrefix('/swarming 普通消息')
+        && resolveEffectiveWorkMode(undefined, '/swarm 调研', 'subagent') === 'swarm'
+        && resolveEffectiveWorkMode('chat', '/swarm 调研', 'swarm') === 'chat'
+
+      // Chat mode strictly excludes subagent.research from tools.specs() AND denies hallucinated calls;
+      // Subagent mode exposes subagent_research;
+      // /swarm prefix activates swarm mode, injects swarm directive, and emits enriched run/subagent notifications
+      const wmSess: any = await k12.call('session.create', {spaceId: 'workbench:default', workId: wbRootWork.id, title: '工作模式测试'})
+      const origChat12d = k12.ctx.llm.chat.bind(k12.ctx.llm)
+      let chatModeHadSubagentSpec = false
+      let chatModeDeniedHallucinatedCall = false
+      let subagentModeHadSubagentSpec = false
+      let swarmSystemHadDirective = false
+      try {
+        let modeStage: 'chat' | 'subagent' | 'swarm' = 'chat'
+        let stageTurn = 0
+        ;(k12.ctx.llm as any).chat = async (_route: any, req: any) => {
+          const toolNames = (req.tools || []).map((t: any) => t.name)
+          const sysText = String(req.messages?.[0]?.content || '')
+          if (modeStage === 'chat') {
+            stageTurn++
+            if (toolNames.includes('subagent_research')) chatModeHadSubagentSpec = true
+            if (stageTurn === 1) {
+              return {text: '', toolCalls: [{id: 'chat_bad_sub', name: 'subagent_research', args: {task: '偷跑子智能体'}}], usage: usageOf(null), model: 'mock'}
+            }
+            const toolMsg = [...req.messages].reverse().find((m: any) => m.role === 'tool')
+            try {
+              const parsed = JSON.parse(String(toolMsg?.content || '{}'))
+              if (parsed.ok === false && String(parsed.error || '').includes('单聊模式')) chatModeDeniedHallucinatedCall = true
+            } catch {}
+            return {text: '单聊直接回复完成', toolCalls: [], usage: usageOf(null), model: 'mock'}
+          }
+          if (modeStage === 'subagent') {
+            if (toolNames.includes('subagent_research')) subagentModeHadSubagentSpec = true
+            return {text: '子智能体模式回复完成', toolCalls: [], usage: usageOf(null), model: 'mock'}
+          }
+          if (modeStage === 'swarm') {
+            // Distinguish main coordinator call (has subagent_research tool) vs child subagent call (lacks it)
+            if (toolNames.includes('subagent_research')) {
+              stageTurn++
+              if (sysText.includes('蜂巢并行协同模式') && sysText.includes('subagent_research')) {
+                swarmSystemHadDirective = true
+              }
+              if (stageTurn === 1) {
+                return {
+                  text: '',
+                  toolCalls: [
+                    {id: 'sw_1', name: 'subagent_research', args: {role: 'researcher', task: '轨道A：资料采集'}},
+                    {id: 'sw_2', name: 'subagent_research', args: {role: 'logic-critic', task: '轨道B：逻辑核查'}},
+                  ],
+                  usage: usageOf(null),
+                  model: 'mock',
+                }
+              }
+              return {text: '蜂巢双轨汇总完成', toolCalls: [], usage: usageOf(null), model: 'mock'}
+            }
+            return {text: '子任务汇报完毕', toolCalls: [], usage: usageOf(null), model: 'mock'}
+          }
+          return origChat12d(_route, req)
+        }
+
+        modeStage = 'chat'; stageTurn = 0
+        const chatRun: any = await k12.call('agent.run', {spaceId: 'workbench:default', sessionId: wmSess.id, text: '快速回答', workMode: 'chat'})
+        await k12.ctx.agent.wait(chatRun.runId)
+
+        modeStage = 'subagent'; stageTurn = 0
+        const subModeRun: any = await k12.call('agent.run', {spaceId: 'workbench:default', sessionId: wmSess.id, text: '正常回答', workMode: 'subagent'})
+        await k12.ctx.agent.wait(subModeRun.runId)
+
+        modeStage = 'swarm'; stageTurn = 0
+        const swarmRun: any = await k12.call('agent.run', {spaceId: 'workbench:default', sessionId: wmSess.id, text: '/swarm 并行调研与逻辑核查'})
+        const swarmDone: any = await k12.ctx.agent.wait(swarmRun.runId)
+
+        const startedChatEvt = events12.find(e => e.method === 'run/started' && e.params?.runId === chatRun.runId)
+        const chatDeniedToolEvt = events12.find(e => e.method === 'run/tool' && e.params?.runId === chatRun.runId && e.params?.callId === 'chat_bad_sub' && e.params?.status === 'denied')
+        const startedSubEvt = events12.find(e => e.method === 'run/started' && e.params?.runId === subModeRun.runId)
+        const startedSwarmEvt = events12.find(e => e.method === 'run/started' && e.params?.runId === swarmRun.runId)
+        const swarmSubEvts = events12.filter(e => e.method === 'run/subagent' && e.params?.runId === swarmRun.runId)
+        const swarmDoneEvts = swarmSubEvts.filter(e => e.params?.status === 'done')
+        const enrichedFieldsOk = swarmDoneEvts.length === 2 && swarmSubEvts.every(e => {
+          const p = e.params || {}
+          return p.runId === swarmRun.runId
+            && p.sessionId === wmSess.id
+            && p.spaceId === 'workbench:default'
+            && typeof p.subagentId === 'string' && p.subagentId.length > 0
+            && typeof p.role === 'string'
+            && typeof p.roleName === 'string' && p.roleName.length > 0
+            && typeof p.task === 'string' && p.task.includes('轨道')
+            && typeof p.step === 'number'
+            && ['started', 'progress', 'done', 'error'].includes(p.status)
+            && typeof p.summary === 'string'
+            && typeof p.startedAt === 'number' && p.startedAt > 0
+            && typeof p.updatedAt === 'number' && p.updatedAt >= p.startedAt
+            && typeof p.artifactsCount === 'number' && p.artifactsCount >= 0
+            && p.workMode === 'swarm'
+        })
+
+        // Rich partner avatar formats: shape, emoji, initials, valid data:image/... (>32 chars), plus rejection of SVG & >120K
+        const validPngAvatar = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='
+        const pShape: any = await k12.call('partner.save', {name: '图形伙伴', avatar: 'shape:spark:#c2410c'})
+        const pEmoji: any = await k12.call('partner.save', {name: '表情伙伴', avatar: 'emoji:🦉'})
+        const pInitials: any = await k12.call('partner.save', {name: '首字伙伴', avatar: 'initials:林夏'})
+        const pImage: any = await k12.call('partner.save', {name: '头像图伙伴', avatar: validPngAvatar})
+        const listedAvatars: any[] = await k12.call('partner.list', {})
+        const imgAfterList = listedAvatars.find(p => p.id === pImage.id)
+        let svgAvatarRejected = false
+        try {
+          await k12.call('partner.save', {name: '危险SVG', avatar: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='})
+        } catch (e: any) {
+          svgAvatarRejected = e?.code === 'E_INVALID'
+        }
+        let hugeAvatarRejected = false
+        try {
+          await k12.call('partner.save', {name: '超大头像', avatar: 'data:image/png;base64,' + 'A'.repeat(120_100)})
+        } catch (e: any) {
+          hugeAvatarRejected = e?.code === 'E_INVALID'
+        }
+        for (const pid of [pShape.id, pEmoji.id, pInitials.id, pImage.id]) {
+          await k12.call('partner.delete', {partnerId: pid})
+        }
+        const richAvatarsOk = pShape.avatar === 'shape:spark:#c2410c'
+          && pEmoji.avatar === 'emoji:🦉'
+          && pInitials.avatar === 'initials:林夏'
+          && pImage.avatar === validPngAvatar
+          && imgAfterList?.avatar === validPngAvatar
+          && validPngAvatar.length > 32
+          && svgAvatarRejected
+          && hugeAvatarRejected
+
+        ok(
+          workModeSettingsOk &&
+          startedChatEvt?.params?.workMode === 'chat' && !chatModeHadSubagentSpec && chatModeDeniedHallucinatedCall && !!chatDeniedToolEvt &&
+          startedSubEvt?.params?.workMode === 'subagent' && subagentModeHadSubagentSpec &&
+          startedSwarmEvt?.params?.workMode === 'swarm' && swarmSystemHadDirective && swarmDone.reason === 'done' && enrichedFieldsOk &&
+          richAvatarsOk,
+          '12d Work Modes（chat/subagent/swarm 持久化、单聊禁用 subagent.research、/swarm 识别与增强 run/subagent 载荷）及富伙伴头像（shape/emoji/initials/data:image）均通过'
+        )
+      } finally {
+        ;(k12.ctx.llm as any).chat = origChat12d
+      }
     } finally {
       await k12.dispose()
       rmSync(root12, {recursive: true, force: true})

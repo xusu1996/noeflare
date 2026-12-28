@@ -31,6 +31,65 @@ export interface PartnerSummary extends PartnerProfile {
 }
 
 const PARTNER_ID_RE = /^[a-z0-9_-]{1,32}$/
+const AVATAR_IMAGE_DATA_URL_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i
+const AVATAR_IMAGE_MAX_CHARS = 120_000
+const AVATAR_SHAPE_RE = /^shape:([a-z0-9_-]{1,24})(?::(#[0-9a-f]{3,8}))?$/i
+
+export function normalizePartnerAvatar(raw: unknown, fallback = 'match', opts: {strict?: boolean} = {}): string {
+  const s = typeof raw === 'string' ? raw.trim() : ''
+  if (!s) return fallback
+
+  if (s === 'core' || s === 'match') return s
+
+  if (/^data:/i.test(s)) {
+    if (s.length > AVATAR_IMAGE_MAX_CHARS) {
+      if (opts.strict) fail('E_INVALID', `头像图片过大，请压缩后再上传（编码长度上限 ${AVATAR_IMAGE_MAX_CHARS} 字符）`)
+      return fallback
+    }
+    if (!AVATAR_IMAGE_DATA_URL_RE.test(s)) {
+      if (opts.strict) fail('E_INVALID', '仅支持 PNG / JPEG / WebP / GIF 格式的 Base64 图片头像')
+      return fallback
+    }
+    return s
+  }
+
+  if (/^shape:/i.test(s)) {
+    const m = AVATAR_SHAPE_RE.exec(s)
+    if (!m) {
+      if (opts.strict) fail('E_INVALID', '图形头像格式无效，应为 shape:<shapeId>:<#colorHex>')
+      return fallback
+    }
+    const shapeId = m[1].toLowerCase()
+    const color = m[2] ? m[2].toLowerCase() : ''
+    return color ? `shape:${shapeId}:${color}` : `shape:${shapeId}`
+  }
+
+  if (/^emoji:/i.test(s)) {
+    const val = s.slice(6).trim()
+    if (!val || /[\r\n\0<>]/.test(val) || val.length > 16) {
+      if (opts.strict) fail('E_INVALID', '表情头像格式无效')
+      return fallback
+    }
+    return `emoji:${val}`
+  }
+
+  if (/^initials:/i.test(s)) {
+    const val = s.slice(9).trim()
+    const chars = Array.from(val).slice(0, 2).join('')
+    if (!chars || /[\r\n\0<>]/.test(chars)) {
+      if (opts.strict) fail('E_INVALID', '首字母头像格式无效')
+      return fallback
+    }
+    return `initials:${chars}`
+  }
+
+  if (/^[a-z0-9_-]{1,32}$/i.test(s)) {
+    return s.toLowerCase()
+  }
+
+  if (opts.strict) fail('E_INVALID', '不支持的伙伴头像格式')
+  return fallback
+}
 
 const DEFAULT_PARTNERS: PartnerProfile[] = [
   {
@@ -81,7 +140,7 @@ function normalizePartnerProfile(raw: any): PartnerProfile | null {
     id,
     name: String(raw?.name || (isNoe ? 'Noe' : id)).trim().slice(0, 40) || (isNoe ? 'Noe' : id),
     role: String(raw?.role ?? (isNoe ? '创作伙伴' : '专属伙伴')).trim().slice(0, 40),
-    avatar: String(raw?.avatar || (isNoe ? 'core' : 'match')).trim().slice(0, 32) || (isNoe ? 'core' : 'match'),
+    avatar: normalizePartnerAvatar(raw?.avatar, isNoe ? 'core' : 'match'),
     route: normalizePartnerRoute(raw?.route),
     builtin: isNoe ? true : Boolean(raw?.builtin),
     createdAt: typeof raw?.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : 0,
@@ -228,7 +287,7 @@ export const partnersPlugin = {
           ? String(p.role).trim().slice(0, 40)
           : (existing?.role ?? (isNoe ? '创作伙伴' : '专属伙伴'))
         const avatar = p?.avatar !== undefined
-          ? String(p.avatar).trim().slice(0, 32) || (isNoe ? 'core' : 'match')
+          ? normalizePartnerAvatar(p.avatar, isNoe ? 'core' : 'match', {strict: true})
           : (existing?.avatar || (isNoe ? 'core' : 'match'))
         const route = p?.route !== undefined
           ? normalizePartnerRoute(p.route)

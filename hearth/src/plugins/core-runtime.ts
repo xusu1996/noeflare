@@ -3,7 +3,7 @@ import Schema from 'schemastery'
 import {fail} from '../core/errors.ts'
 import {PROTOCOL_VERSION} from '../protocol/rpc.ts'
 import {PRESETS} from '../agent/policy.ts'
-import {PERSONA, type RunContext} from '../agent/prompt.ts'
+import {PERSONA, renderWorkModeSection, type RunContext} from '../agent/prompt.ts'
 import {MODEL_CATALOG, magpieStatus, resolveModelProfile} from '../agent/deepseek.ts'
 import {inspectKernelFibers} from '../core/kernel.ts'
 
@@ -59,6 +59,7 @@ export const coreRuntimePlugin = {
           parallelTools: true,
           maxContextWindow: 1_048_576,
           policies: Object.keys(PRESETS),
+          workModes: ['chat', 'subagent', 'swarm'],
         },
         methods: ctx.rpc.list().filter(x => x.audience !== 'host').map(x => x.name),
       }
@@ -107,6 +108,7 @@ export const coreRuntimePlugin = {
       route: p.route,
       reasoningEffort: p.reasoningEffort,
       policy: p.policy,
+      workMode: p.workMode || undefined,
       maxSteps: p.maxSteps,
     }), '启动一次 Noe 任务，进度通过 run/* 通知推送')
 
@@ -240,6 +242,12 @@ export const coreRuntimePlugin = {
       order: 10,
       plugin: 'plugin-core-runtime',
       render: (rc: RunContext) => `当前自主程度：${PRESETS[rc.policy].label}。${PRESETS[rc.policy].description}`,
+    })
+    ctx.prompt.section({
+      id: 'work-mode',
+      order: 15,
+      plugin: 'plugin-core-runtime',
+      render: (rc: RunContext) => renderWorkModeSection(rc.workMode),
     })
     ctx.prompt.section({
       id: 'context',
