@@ -195,6 +195,7 @@ plist['CFBundlePackageType'] = 'APPL'
 plist['LSMinimumSystemVersion'] = '14.0'
 plist['LSMultipleInstancesProhibited'] = True
 plist['NSHighResolutionCapable'] = True
+plist['NSAppTransportSecurity'] = {'NSAllowsLocalNetworking': True}
 plist['NSScreenCaptureUsageDescription'] = '仅在你触发语料捕捉时截取一帧画面，在本机识字。'
 plist['CFBundleDocumentTypes'] = [{
     'CFBundleTypeRole': 'Viewer',
@@ -308,7 +309,14 @@ if [ "$NOTARIZE" -eq 1 ]; then
   xcrun stapler validate "$DMG_PATH"
   xcrun stapler staple "$APP_BUNDLE" || true
   spctl --assess --type execute --verbose=2 "$APP_BUNDLE" || true
+  ZIP_PATH="$OUT_DIR/${DISPLAY_NAME}-${VERSION}-mac-${ARCH}.zip"
+  echo "==> Packaging Squirrel.Mac auto-update ZIP: $ZIP_PATH"
+  rm -f "$ZIP_PATH" "${ZIP_PATH}.sha256" "${DMG_PATH}.sha256"
+  ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+  (cd "$OUT_DIR" && shasum -a 256 "$(basename "$DMG_PATH")" > "$(basename "$DMG_PATH").sha256")
+  (cd "$OUT_DIR" && shasum -a 256 "$(basename "$ZIP_PATH")" > "$(basename "$ZIP_PATH").sha256")
   echo "Notarized & stapled: $DMG_PATH"
+  echo "Auto-update ZIP: $ZIP_PATH"
 fi
 
 if [ "$INSTALL" -eq 1 ]; then

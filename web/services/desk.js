@@ -1024,6 +1024,15 @@ export const desk = {
     }
     return st
   },
+  async installUpdate() {
+    if (!native) return null
+    const st = await call('updateInstall')
+    if (st && typeof st === 'object') {
+      updateState = st
+      notify()
+    }
+    return st
+  },
   openUpdateRelease() {
     if (!native) return false
     return call('updateOpenRelease')

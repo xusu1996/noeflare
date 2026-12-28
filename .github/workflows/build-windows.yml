@@ -6,6 +6,9 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -28,12 +31,16 @@ jobs:
 
       - name: Build Hearth kernel & run selftest
         shell: pwsh
+        env:
+          NOEFLARE_CHANNEL: release
         run: |
           node hearth/Tools/bundle.mjs
           node hearth/dist/hearth.mjs selftest
 
       - name: Build Web bundle & generate Windows icon (if missing)
         shell: pwsh
+        env:
+          NOEFLARE_CHANNEL: release
         run: |
           if (-not (Test-Path 'assets/NoefLare.ico')) {
             node scripts/build-win-icons.mjs
@@ -50,9 +57,40 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path 'dist-release' -Filter '*.exe' | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)" | Set-Content -Path "$($_.FullName).sha256" -Encoding Ascii -NoNewline
+            Add-Content -Path "$($_.FullName).sha256" -Value "`n" -NoNewline
+          }
+          Get-ChildItem -Path 'dist-release'
+
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: NoefLare-Windows-x64
-          path: dist-release/*.exe
+          path: |
+            dist-release/*.exe
+            dist-release/*.exe.sha256
           if-no-files-found: error
+
+      - name: Attach Windows installers to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $files = @(Get-ChildItem -Path 'dist-release' -Include '*.exe','*.exe.sha256' -File | ForEach-Object { $_.FullName })
+          if ($files.Count -eq 0) {
+            throw "No Windows release binaries found in dist-release/"
+          }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @files --clobber
+          } else {
+            Write-Host "Release $tag does not exist yet; creating draft release with Windows installers..."
+            gh release create $tag @files --draft --title "NoefLare $tag" --notes "Automated Windows NSIS & Portable build for $tag"
+          }

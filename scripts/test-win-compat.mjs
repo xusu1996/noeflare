@@ -19,7 +19,7 @@ import {
   classifySourceType
 } from '../electron/capture-ocr-rules.mjs'
 import { detectChannel } from '../electron/channel.mjs'
-import { pickReleaseAsset } from '../electron/updater.mjs'
+import { parseSha256Digest, pickReleaseAsset, resolveInstallMode } from '../electron/updater.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(__dirname, '..')
@@ -181,13 +181,41 @@ test('Windows channel detection & release asset selection work for formal NoefLa
   assert.equal(detectChannel('win32', 'C:\\dev\\noeflare\\noeflaretest.exe', ''), 'test')
   assert.equal(detectChannel('win32', 'C:\\dev\\noeflare\\electron.exe', 'release'), 'release')
 
-  const picked = pickReleaseAsset([
+  const pickedPortable = pickReleaseAsset([
     { name: 'NoefLare-1.0.041-mac-arm64.dmg', browser_download_url: 'https://github.com/xusu1996/noeflare/releases/download/v1.0.041/NoefLare-1.0.041-mac-arm64.dmg', size: 160000000 },
     { name: 'NoefLare-1.0.041-win-x64-portable.zip.sha256', browser_download_url: 'https://github.com/xusu1996/noeflare/releases/download/v1.0.041/NoefLare-1.0.041-win-x64-portable.zip.sha256', size: 102 },
     { name: 'NoefLare-1.0.041-win-x64-portable.zip', browser_download_url: 'https://github.com/xusu1996/noeflare/releases/download/v1.0.041/NoefLare-1.0.041-win-x64-portable.zip', size: 120000000 },
   ], 'win32', 'x64')
-  assert.ok(picked)
-  assert.equal(picked.name, 'NoefLare-1.0.041-win-x64-portable.zip')
+  assert.ok(pickedPortable)
+  assert.equal(pickedPortable.name, 'NoefLare-1.0.041-win-x64-portable.zip')
+  assert.ok(pickedPortable.sha256Url.endsWith('.zip.sha256'))
+  assert.equal(resolveInstallMode(pickedPortable, 'win32'), 'manual')
+
+  const pickedNsis = pickReleaseAsset([
+    { name: 'NoefLare-1.0.042-win-x64-portable.zip', browser_download_url: 'https://github.com/xusu1996/noeflare/releases/download/v1.0.042/NoefLare-1.0.042-win-x64-portable.zip', size: 120000000 },
+    { name: 'NoefLare-Setup-1.0.042-x64.exe', browser_download_url: 'https://github.com/xusu1996/noeflare/releases/download/v1.0.042/NoefLare-Setup-1.0.042-x64.exe', size: 95000000 },
+    { name: 'NoefLare-Setup-1.0.042-x64.exe.sha256', browser_download_url: 'https://github.com/xusu1996/noeflare/releases/download/v1.0.042/NoefLare-Setup-1.0.042-x64.exe.sha256', size: 98 },
+  ], 'win32', 'x64')
+  assert.ok(pickedNsis)
+  assert.equal(pickedNsis.name, 'NoefLare-Setup-1.0.042-x64.exe')
+  assert.ok(pickedNsis.sha256Url.endsWith('Setup-1.0.042-x64.exe.sha256'))
+  assert.equal(resolveInstallMode(pickedNsis, 'win32'), 'auto')
+
+  const pickedMacAuto = pickReleaseAsset([
+    { name: 'NoefLare-1.0.042-mac-arm64.dmg', browser_download_url: 'https://github.com/xusu1996/noeflare/releases/download/v1.0.042/NoefLare-1.0.042-mac-arm64.dmg', size: 160000000 },
+    { name: 'NoefLare-1.0.042-mac-arm64.zip', browser_download_url: 'https://github.com/xusu1996/noeflare/releases/download/v1.0.042/NoefLare-1.0.042-mac-arm64.zip', size: 152000000 },
+    { name: 'NoefLare-1.0.042-mac-arm64.zip.sha256', browser_download_url: 'https://github.com/xusu1996/noeflare/releases/download/v1.0.042/NoefLare-1.0.042-mac-arm64.zip.sha256', size: 98 },
+  ], 'darwin', 'arm64', { preferAutoInstall: true })
+  assert.ok(pickedMacAuto)
+  assert.equal(pickedMacAuto.name, 'NoefLare-1.0.042-mac-arm64.zip')
+  assert.equal(resolveInstallMode(pickedMacAuto, 'darwin', { supportsMacAutoUpdate: true }), 'auto')
+  assert.equal(resolveInstallMode(pickedMacAuto, 'darwin', { supportsMacAutoUpdate: false }), 'manual')
+
+  assert.equal(
+    parseSha256Digest('78ECD120119FB483B31B782371243AF84FED704A09D1DD1C141C94577D5BDF6A  NoefLare.zip\n'),
+    '78ecd120119fb483b31b782371243af84fed704a09d1dd1c141c94577d5bdf6a'
+  )
+  assert.equal(parseSha256Digest('not-a-hash'), '')
 })
 
 test('ocr-worker.ps1 has UTF-8 BOM and required WinRT type preloads', () => {

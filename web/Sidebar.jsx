@@ -691,9 +691,13 @@ export function Sidebar({
               <span>
                 {updateState.downloading
                   ? `下载中 ${updateState.progress || 0}%`
-                  : updateState.downloadedPath
-                    ? '安装新版本'
-                    : '新版本'}
+                  : updateState.staging
+                    ? '准备安装…'
+                    : updateState.readyToInstall
+                      ? '重启更新'
+                      : updateState.downloadedPath
+                        ? '安装新版本'
+                        : '新版本'}
               </span>
               <span className="nf-update-tooltip" role="tooltip">
                 新版本：{updateState.latestVersion}

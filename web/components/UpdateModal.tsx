@@ -1,6 +1,6 @@
 import React from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Download, ExternalLink, FolderOpen, RefreshCw, Sparkles, X } from 'lucide-react'
+import { Download, ExternalLink, FolderOpen, RefreshCw, RotateCw, Sparkles, X } from 'lucide-react'
 import { isWin } from '../platform.js'
 import { desk as d } from '../services/desk.js'
 
@@ -12,9 +12,13 @@ export interface UpdateState {
   notes?: string
   publishedAt?: string
   releaseUrl?: string
-  asset?: { name: string; url: string; size?: number } | null
+  asset?: { name: string; url: string; size?: number; sha256Url?: string } | null
+  installMode?: 'auto' | 'manual'
+  silentUpgrade?: boolean
   checkedAt?: number
   downloading?: boolean
+  staging?: boolean
+  readyToInstall?: boolean
   progress?: number
   downloadedBytes?: number
   totalBytes?: number
@@ -47,16 +51,24 @@ export function UpdateModal({
 }) {
   if (!state) return null
   const downloading = !!state.downloading
+  const staging = !!state.staging
+  const readyToInstall = !!state.readyToInstall
+  const isAuto = state.installMode === 'auto'
+  const silentUpgrade = !!state.silentUpgrade
   const downloaded = !!state.downloadedPath
   const pct = Math.max(0, Math.min(100, Number(state.progress) || 0))
   const sizeLabel = formatSize(state.asset?.size || state.totalBytes)
   const dateLabel = formatDate(state.publishedAt)
   const isZipAsset = /\.zip$/i.test(state.downloadedPath || state.asset?.name || '')
-  const readyTip = isWin
-    ? (isZipAsset
-        ? '新版便携压缩包已下载完成，点击下方按钮在文件夹中查看，完整解压后覆盖原程序目录即可（文稿、语料与设置均保存在系统数据目录，不会丢失）。'
-        : '安装包已下载完成，点击下方按钮运行安装程序覆盖升级即可（本地文稿与语料不受影响）。')
-    : '安装包已下载完成，点击下方按钮打开后按提示拖入「应用程序」覆盖即可（本地文稿与语料不受影响）。'
+  const readyTip = readyToInstall
+    ? (silentUpgrade
+        ? '新版本已校验就绪，点击「重启并安装」将自动完成替换并重新启动 NoefLare（文稿、语料与设置不受影响）。'
+        : '新版安装程序已校验就绪，点击「启动安装向导」完成一次性安装后，后续版本均可一键静默升级重启（文稿、语料与设置不受影响）。')
+    : isWin
+      ? (isZipAsset
+          ? '新版便携压缩包已下载完成，点击下方按钮在文件夹中查看，完整解压后覆盖原程序目录即可（文稿、语料与设置均保存在系统数据目录，不会丢失）。'
+          : '安装包已下载完成，点击下方按钮运行安装程序覆盖升级即可（本地文稿与语料不受影响）。')
+      : '安装包已下载完成，点击下方按钮打开后按提示拖入「应用程序」覆盖即可（本地文稿与语料不受影响）。'
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -112,7 +124,15 @@ export function UpdateModal({
               </div>
             )}
 
-            {downloaded && !downloading && (
+            {staging && !downloading && (
+              <div className="nf-update-progress-wrap" role="status">
+                <div className="nf-update-progress-head">
+                  <span>正在校验签名并准备自动安装…</span>
+                </div>
+              </div>
+            )}
+
+            {(readyToInstall || downloaded) && !downloading && !staging && (
               <div className="nf-update-ready-tip">
                 {readyTip}
               </div>
@@ -148,13 +168,23 @@ export function UpdateModal({
                 <button
                   type="button"
                   className="nf-btn-pill-primary"
-                  disabled={downloading}
-                  onClick={() => d.downloadUpdate?.()}
+                  disabled={downloading || staging}
+                  onClick={() => (readyToInstall ? d.installUpdate?.() : d.downloadUpdate?.())}
                 >
                   {downloading ? (
                     <>
                       <RefreshCw size={13} className="nf-spin" />
                       <span>下载中 {pct}%</span>
+                    </>
+                  ) : staging ? (
+                    <>
+                      <RefreshCw size={13} className="nf-spin" />
+                      <span>准备安装…</span>
+                    </>
+                  ) : readyToInstall ? (
+                    <>
+                      <RotateCw size={13} />
+                      <span>{silentUpgrade ? '重启并安装' : '启动安装向导'}</span>
                     </>
                   ) : downloaded ? (
                     <>
@@ -164,7 +194,7 @@ export function UpdateModal({
                   ) : (
                     <>
                       <Download size={13} />
-                      <span>下载并安装</span>
+                      <span>{isAuto ? '下载并更新' : '下载安装包'}</span>
                     </>
                   )}
                 </button>

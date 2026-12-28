@@ -1,4 +1,6 @@
-import { app, BrowserWindow, webContents, ipcMain, globalShortcut, dialog, shell, clipboard, Menu, Tray, nativeImage, nativeTheme, safeStorage, protocol, session } from 'electron'
+import { app, autoUpdater, BrowserWindow, webContents, ipcMain, globalShortcut, dialog, shell, clipboard, Menu, Tray, nativeImage, nativeTheme, safeStorage, protocol, session } from 'electron'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, copyFileSync, unlinkSync, statSync, realpathSync, watch, createReadStream } from 'node:fs'
 import { readdir as readdirAsync, lstat as lstatAsync, rm as rmAsync } from 'node:fs/promises'
 import { Readable } from 'node:stream'
@@ -2312,6 +2314,8 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
       return await ensureUpdater().check({ force: body.force !== false })
     case 'updateDownload':
       return await ensureUpdater().downloadAndOpen()
+    case 'updateInstall':
+      return await ensureUpdater().installAndRestart()
     case 'updateOpenRelease':
       return ensureUpdater().openReleasePage()
     default:
@@ -2323,6 +2327,140 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
 const attachedBrowserWcs = new Set()
 let updater = null
 let updateCheckTimer = null
+let macUpdateStaged = false
+
+function isWindowsNsisInstall() {
+  if (process.platform !== 'win32') return false
+  return existsSync(join(dirname(process.execPath), 'Uninstall NoefLare.exe'))
+}
+
+function canUseMacAutoUpdate() {
+  return process.platform === 'darwin'
+    && app.isPackaged
+    && CHANNEL_INFO.channel === 'release'
+    && /\/Applications\/NoefLare\.app\//.test(process.execPath)
+}
+
+function stageMacSquirrelUpdate(zipPath, { version = '', releaseName = '', notes = '' } = {}) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    if (!canUseMacAutoUpdate()) {
+      rejectPromise(new Error('仅已安装到「应用程序」的正式版支持 macOS 原生自动更新'))
+      return
+    }
+    const token = crypto.randomBytes(16).toString('hex')
+    const stat = statSync(zipPath)
+    let settled = false
+    let timer = null
+
+    const server = createServer((req, res) => {
+      try {
+        const reqPath = String(req.url || '').split('?')[0]
+        if (reqPath === `/${token}/feed.json`) {
+          const addr = server.address()
+          const port = typeof addr === 'object' && addr ? addr.port : 0
+          const payload = JSON.stringify({
+            url: `http://127.0.0.1:${port}/${token}/update.zip`,
+            name: releaseName || version || 'NoefLare',
+            notes: notes || '',
+          })
+          res.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'content-length': Buffer.byteLength(payload),
+            'cache-control': 'no-store',
+          })
+          res.end(payload)
+          return
+        }
+        if (reqPath === `/${token}/update.zip`) {
+          res.writeHead(200, {
+            'content-type': 'application/zip',
+            'content-length': stat.size,
+            'cache-control': 'no-store',
+          })
+          createReadStream(zipPath).pipe(res)
+          return
+        }
+        res.writeHead(404)
+        res.end()
+      } catch {
+        try { res.writeHead(500); res.end() } catch {}
+      }
+    })
+
+    const cleanup = () => {
+      if (timer) { clearTimeout(timer); timer = null }
+      autoUpdater.removeListener('update-downloaded', onDownloaded)
+      autoUpdater.removeListener('update-not-available', onNotAvailable)
+      autoUpdater.removeListener('error', onError)
+      try { server.close() } catch {}
+    }
+
+    const done = (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (err) rejectPromise(err)
+      else resolvePromise(true)
+    }
+
+    const onDownloaded = () => {
+      macUpdateStaged = true
+      done(null)
+    }
+    const onNotAvailable = () => {
+      done(new Error('系统更新引擎判定当前已是相同版本'))
+    }
+    const onError = (err) => {
+      done(err instanceof Error ? err : new Error(String(err || 'Squirrel.Mac 校验失败')))
+    }
+
+    server.on('error', err => done(err))
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      const port = typeof addr === 'object' && addr ? addr.port : 0
+      if (!port) {
+        done(new Error('无法启动本地更新回环端口'))
+        return
+      }
+      timer = setTimeout(() => done(new Error('准备自动更新超时')), 120000)
+      timer.unref?.()
+      autoUpdater.once('update-downloaded', onDownloaded)
+      autoUpdater.once('update-not-available', onNotAvailable)
+      autoUpdater.once('error', onError)
+      try {
+        autoUpdater.setFeedURL({
+          url: `http://127.0.0.1:${port}/${token}/feed.json`,
+          serverType: 'json',
+        })
+        autoUpdater.checkForUpdates()
+      } catch (err) {
+        done(err)
+      }
+    })
+  })
+}
+
+async function applyVerifiedUpdate({ filePath, silentUpgrade }) {
+  if (process.platform === 'darwin' && macUpdateStaged) {
+    hearth?.stop()
+    setTimeout(() => autoUpdater.quitAndInstall(), 150)
+    return true
+  }
+  if (process.platform === 'win32' && /setup.*\.exe$/i.test(filePath)) {
+    const args = silentUpgrade ? ['/S', '--updated', '--force-run'] : ['--updated']
+    hearth?.stop()
+    await new Promise(r => setTimeout(r, 180))
+    const child = spawn(filePath, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: !!silentUpgrade,
+    })
+    child.unref()
+    app.quit()
+    return true
+  }
+  throw new Error('当前环境不支持自动静默安装')
+}
 
 function ensureUpdater() {
   if (!updater) {
@@ -2330,7 +2468,11 @@ function ensureUpdater() {
       currentVersion: CHANNEL_INFO.version,
       dataDir: DATA_DIR,
       repo: process.env.NOEFLARE_UPDATE_REPO || 'xusu1996/noeflare',
+      supportsMacAutoUpdate: canUseMacAutoUpdate(),
+      canSilentWindowsUpgrade: isWindowsNsisInstall,
       getDownloadsDir: () => app.getPath('downloads'),
+      stageMacUpdate: stageMacSquirrelUpdate,
+      applyUpdate: applyVerifiedUpdate,
       openPath: p => shell.openPath(p),
       showItemInFolder: p => shell.showItemInFolder(p),
       openExternal: u => shell.openExternal(u),

@@ -1,4 +1,5 @@
-import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import crypto from 'node:crypto'
+import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -12,7 +13,7 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
 ])
 
 /**
- * Parse versions like `v1.0.041`, `1.0.040`, `0.3.0-rc.4` into comparable numeric tuples.
+ * Parse versions like `v1.0.042`, `1.0.041`, `0.3.0-rc.4` into comparable numeric tuples.
  */
 export function parseVersion(raw) {
   const clean = String(raw || '').trim().replace(/^v/i, '')
@@ -29,7 +30,7 @@ export function parseVersion(raw) {
 
 /**
  * Returns >0 if `a > b`, <0 if `a < b`, 0 if equal.
- * Stable release (`1.0.041`) > prerelease (`1.0.041-rc.1`).
+ * Stable release (`1.0.042`) > prerelease (`1.0.042-rc.1`).
  */
 export function compareVersions(a, b) {
   const pa = parseVersion(a)
@@ -44,35 +45,7 @@ export function compareVersions(a, b) {
   return pa.pre.localeCompare(pb.pre, undefined, { numeric: true })
 }
 
-/**
- * Select the most suitable installer asset from GitHub Release assets for the active OS/arch.
- */
-export function pickReleaseAsset(assets = [], platform = process.platform, arch = process.arch) {
-  const list = Array.isArray(assets) ? assets.filter(a => a && typeof a.name === 'string' && typeof a.browser_download_url === 'string') : []
-  if (!list.length) return null
-
-  const find = re => list.find(a => re.test(a.name))
-  let hit = null
-  if (platform === 'darwin') {
-    if (arch === 'arm64') {
-      hit = find(/mac.*arm64.*\.dmg$/i) || find(/arm64.*\.dmg$/i) || find(/\.dmg$/i) || find(/mac.*arm64.*\.zip$/i) || find(/mac.*\.zip$/i)
-    } else {
-      hit = find(/mac.*(x64|intel).*\.dmg$/i) || find(/\.dmg$/i) || find(/mac.*(x64|intel).*\.zip$/i) || find(/mac.*\.zip$/i)
-    }
-  } else if (platform === 'win32') {
-    hit = find(/win.*portable.*\.zip$/i) || find(/win.*\.exe$/i) || find(/\.exe$/i) || find(/win.*\.zip$/i)
-  } else {
-    hit = find(/\.AppImage$/i) || find(/linux.*\.tar\.gz$/i)
-  }
-  if (!hit) return null
-  return {
-    name: hit.name,
-    url: hit.browser_download_url,
-    size: Number(hit.size) || 0,
-  }
-}
-
-function isAllowedGithubUrl(rawUrl) {
+export function isAllowedGithubUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl || ''))
     if (u.protocol !== 'https:') return false
@@ -82,6 +55,74 @@ function isAllowedGithubUrl(rawUrl) {
   }
 }
 
+function attachSha256Asset(hit, list) {
+  if (!hit) return null
+  const shaName = `${hit.name.toLowerCase()}.sha256`
+  const shaEntry = list.find(a => a.name.toLowerCase() === shaName)
+  return {
+    name: hit.name,
+    url: hit.browser_download_url,
+    size: Number(hit.size) || 0,
+    sha256Url: shaEntry && isAllowedGithubUrl(shaEntry.browser_download_url) ? shaEntry.browser_download_url : '',
+  }
+}
+
+/**
+ * Select the most suitable installer/update asset from GitHub Release assets for the active OS/arch.
+ *
+ * When `preferAutoInstall` is true:
+ * - macOS prefers Squirrel.Mac `.zip` (falls back to `.dmg` if zip is absent)
+ * - Windows prefers NSIS `Setup*.exe` (falls back to portable `.zip` / `.exe`)
+ */
+export function pickReleaseAsset(
+  assets = [],
+  platform = process.platform,
+  arch = process.arch,
+  { preferAutoInstall = true } = {},
+) {
+  const list = Array.isArray(assets)
+    ? assets.filter(a => a && typeof a.name === 'string' && typeof a.browser_download_url === 'string' && !/\.sha256$/i.test(a.name))
+    : []
+  if (!list.length) return null
+
+  const find = re => list.find(a => re.test(a.name))
+  let hit = null
+  if (platform === 'darwin') {
+    if (arch === 'arm64') {
+      const zip = find(/mac.*arm64.*\.zip$/i) || find(/arm64.*\.zip$/i) || find(/mac.*\.zip$/i)
+      const dmg = find(/mac.*arm64.*\.dmg$/i) || find(/arm64.*\.dmg$/i) || find(/\.dmg$/i)
+      hit = preferAutoInstall ? (zip || dmg) : (dmg || zip)
+    } else {
+      const zip = find(/mac.*(x64|intel).*\.zip$/i) || find(/mac.*\.zip$/i)
+      const dmg = find(/mac.*(x64|intel).*\.dmg$/i) || find(/\.dmg$/i)
+      hit = preferAutoInstall ? (zip || dmg) : (dmg || zip)
+    }
+  } else if (platform === 'win32') {
+    const setupExe = find(/setup.*x64.*\.exe$/i) || find(/setup.*\.exe$/i)
+    const portableZip = find(/win.*portable.*\.zip$/i)
+    const otherExe = find(/win.*\.exe$/i) || find(/\.exe$/i)
+    const otherZip = find(/win.*\.zip$/i)
+    hit = preferAutoInstall
+      ? (setupExe || portableZip || otherExe || otherZip)
+      : (portableZip || setupExe || otherExe || otherZip)
+  } else {
+    hit = find(/\.AppImage$/i) || find(/linux.*\.tar\.gz$/i)
+  }
+  return attachSha256Asset(hit, Array.isArray(assets) ? assets : [])
+}
+
+export function resolveInstallMode(asset, platform = process.platform, { supportsMacAutoUpdate = false } = {}) {
+  const name = String(asset?.name || '')
+  if (!name) return 'manual'
+  if (platform === 'darwin') {
+    return supportsMacAutoUpdate && /\.zip$/i.test(name) ? 'auto' : 'manual'
+  }
+  if (platform === 'win32') {
+    return /setup.*\.exe$/i.test(name) ? 'auto' : 'manual'
+  }
+  return 'manual'
+}
+
 function sanitizeAssetName(name) {
   return String(name || 'NoefLare-update')
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
@@ -89,20 +130,35 @@ function sanitizeAssetName(name) {
     .slice(0, 120) || 'NoefLare-update'
 }
 
+export function parseSha256Digest(rawText) {
+  const m = String(rawText || '').trim().match(/^([a-f0-9]{64})(?:\s|$)/i)
+  return m ? m[1].toLowerCase() : ''
+}
+
 /**
- * Zero-dependency GitHub Releases update checker & installer downloader.
+ * Zero-dependency GitHub Releases updater supporting:
+ * - macOS: native Squirrel.Mac (`autoUpdater`) one-click silent replace & relaunch via `.zip`
+ * - Windows: NSIS `Setup.exe` one-click silent in-place upgrade (`/S --updated --force-run`) & relaunch
+ * - Graceful fallback: manual `.dmg` open or `.zip` reveal when auto-install is unavailable
  */
 export function createUpdater({
   currentVersion,
   dataDir,
   repo = DEFAULT_REPO,
+  platform = process.platform,
+  arch = process.arch,
+  supportsMacAutoUpdate = false,
+  canSilentWindowsUpgrade = () => false,
   getDownloadsDir,
+  stageMacUpdate,
+  applyUpdate,
   openPath,
   showItemInFolder,
   openExternal,
   onStateChange,
 }) {
   const cacheFile = join(dataDir, 'update-cache.json')
+  const updatesDir = join(dataDir, 'updates')
   let activeDownload = null
 
   let state = {
@@ -114,8 +170,12 @@ export function createUpdater({
     publishedAt: '',
     releaseUrl: `https://github.com/${repo}/releases/latest`,
     asset: null,
+    installMode: 'manual', // 'auto' | 'manual'
+    silentUpgrade: false,
     checkedAt: 0,
     downloading: false,
+    staging: false,
+    readyToInstall: false,
     progress: 0,
     downloadedBytes: 0,
     totalBytes: 0,
@@ -129,6 +189,12 @@ export function createUpdater({
       const saved = JSON.parse(readFileSync(cacheFile, 'utf8'))
       if (saved && typeof saved === 'object') {
         const isStillNewer = saved.latestVersion && compareVersions(saved.latestVersion, state.currentVersion) > 0
+        const cachedAsset = isStillNewer ? (saved.asset || null) : null
+        const mode = resolveInstallMode(cachedAsset, platform, { supportsMacAutoUpdate })
+        const hasCachedFile = isStillNewer && saved.downloadedPath && existsSync(saved.downloadedPath)
+        // Note: macOS Squirrel staging lives in memory per session, so on cold restart we re-stage from cached zip on click;
+        // Windows Setup.exe on disk is directly ready to install after SHA-256 verification.
+        const winReadyOnDisk = platform === 'win32' && mode === 'auto' && hasCachedFile
         state = {
           ...state,
           checkedAt: Number(saved.checkedAt) || 0,
@@ -137,9 +203,12 @@ export function createUpdater({
           notes: isStillNewer ? String(saved.notes || '') : '',
           publishedAt: isStillNewer ? String(saved.publishedAt || '') : '',
           releaseUrl: isStillNewer && saved.releaseUrl ? String(saved.releaseUrl) : state.releaseUrl,
-          asset: isStillNewer ? (saved.asset || null) : null,
+          asset: cachedAsset,
+          installMode: mode,
+          silentUpgrade: mode === 'auto' && (platform === 'darwin' || !!canSilentWindowsUpgrade()),
           status: isStillNewer ? 'available' : 'up-to-date',
-          downloadedPath: isStillNewer && saved.downloadedPath && existsSync(saved.downloadedPath) ? String(saved.downloadedPath) : '',
+          downloadedPath: hasCachedFile ? String(saved.downloadedPath) : '',
+          readyToInstall: winReadyOnDisk,
         }
       }
     }
@@ -162,6 +231,18 @@ export function createUpdater({
         asset: state.asset,
         downloadedPath: state.downloadedPath,
       }, null, 2), 'utf8')
+    } catch {}
+  }
+
+  const pruneStaleUpdates = (keepFile) => {
+    try {
+      if (!existsSync(updatesDir)) return
+      for (const name of readdirSync(updatesDir)) {
+        const full = join(updatesDir, name)
+        if (full !== keepFile) {
+          try { unlinkSync(full) } catch {}
+        }
+      }
     } catch {}
   }
 
@@ -209,12 +290,16 @@ export function createUpdater({
       }
       const latestVersion = parsed.raw
       const hasNewer = compareVersions(latestVersion, state.currentVersion) > 0
-      const asset = pickReleaseAsset(data?.assets)
+      const preferAutoInstall = platform === 'win32' || (platform === 'darwin' && supportsMacAutoUpdate)
+      const asset = hasNewer ? pickReleaseAsset(data?.assets, platform, arch, { preferAutoInstall }) : null
+      const installMode = resolveInstallMode(asset, platform, { supportsMacAutoUpdate })
+      const silentUpgrade = installMode === 'auto' && (platform === 'darwin' || !!canSilentWindowsUpgrade())
       const releaseUrl = isAllowedGithubUrl(data?.html_url)
         ? String(data.html_url)
         : `https://github.com/${repo}/releases/latest`
       const keepDownloaded = hasNewer
         && state.latestVersion === latestVersion
+        && state.asset?.name === asset?.name
         && state.downloadedPath
         && existsSync(state.downloadedPath)
         ? state.downloadedPath
@@ -228,9 +313,12 @@ export function createUpdater({
         notes: String(data?.body || '').trim().slice(0, 8000),
         publishedAt: String(data?.published_at || ''),
         releaseUrl,
-        asset: hasNewer ? asset : null,
+        asset,
+        installMode,
+        silentUpgrade,
         checkedAt: now,
         downloadedPath: keepDownloaded,
+        readyToInstall: keepDownloaded ? (state.readyToInstall || (platform === 'win32' && installMode === 'auto')) : false,
         error: '',
       }
       persistCache()
@@ -259,12 +347,85 @@ export function createUpdater({
     return true
   }
 
-  const downloadAndOpen = async () => {
-    if (activeDownload) return activeDownload
-    if (state.downloadedPath && existsSync(state.downloadedPath)) {
-      await openDownloaded(state.downloadedPath)
+  const fetchExpectedSha256 = async (sha256Url) => {
+    if (!sha256Url || !isAllowedGithubUrl(sha256Url)) return ''
+    try {
+      const resp = await fetch(sha256Url, {
+        headers: { 'User-Agent': `NoefLare/${state.currentVersion}` },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15000),
+      })
+      if (!resp.ok) return ''
+      return parseSha256Digest(await resp.text())
+    } catch {
+      return ''
+    }
+  }
+
+  const stageDownloadedIfNeeded = async (destPath) => {
+    if (state.installMode !== 'auto') {
+      await openDownloaded(destPath)
       return getState()
     }
+
+    if (platform === 'darwin' && typeof stageMacUpdate === 'function') {
+      state = { ...state, staging: true, readyToInstall: false, error: '' }
+      emit()
+      try {
+        await stageMacUpdate(destPath, {
+          version: state.latestVersion,
+          releaseName: state.releaseName,
+          notes: state.notes,
+        })
+        state = {
+          ...state,
+          staging: false,
+          readyToInstall: true,
+          silentUpgrade: true,
+          error: '',
+        }
+        emit()
+        return getState()
+      } catch (err) {
+        // Graceful fallback if Squirrel.Mac rejects (e.g. running from read-only DMG or unsigned build)
+        state = {
+          ...state,
+          staging: false,
+          readyToInstall: false,
+          installMode: 'manual',
+          silentUpgrade: false,
+          error: `自动热更新校验未通过（${err?.message || '请确认应用位于「应用程序」目录'}），可前往发布页下载 DMG 手动覆盖。`,
+        }
+        emit()
+        return getState()
+      }
+    }
+
+    if (platform === 'win32' && /setup.*\.exe$/i.test(destPath)) {
+      state = {
+        ...state,
+        staging: false,
+        readyToInstall: true,
+        silentUpgrade: !!canSilentWindowsUpgrade(),
+        error: '',
+      }
+      emit()
+      return getState()
+    }
+
+    await openDownloaded(destPath)
+    return getState()
+  }
+
+  const downloadAndOpen = async () => {
+    if (activeDownload) return activeDownload
+    if (state.readyToInstall && state.downloadedPath && existsSync(state.downloadedPath)) {
+      return installAndRestart()
+    }
+    if (state.downloadedPath && existsSync(state.downloadedPath)) {
+      return stageDownloadedIfNeeded(state.downloadedPath)
+    }
+
     const asset = state.asset
     if (!asset?.url || !isAllowedGithubUrl(asset.url)) {
       if (isAllowedGithubUrl(state.releaseUrl)) openExternal?.(state.releaseUrl)
@@ -272,15 +433,17 @@ export function createUpdater({
     }
 
     const runDownload = (async () => {
-      const downloadsDir = getDownloadsDir?.() || dataDir
-      mkdirSync(downloadsDir, { recursive: true })
+      const targetDir = state.installMode === 'auto' ? updatesDir : (getDownloadsDir?.() || dataDir)
+      mkdirSync(targetDir, { recursive: true })
       const safeName = sanitizeAssetName(asset.name)
-      const destPath = join(downloadsDir, safeName)
+      const destPath = join(targetDir, safeName)
       const partPath = `${destPath}.part`
 
       state = {
         ...state,
         downloading: true,
+        staging: false,
+        readyToInstall: false,
         progress: 0,
         downloadedBytes: 0,
         totalBytes: asset.size || 0,
@@ -289,15 +452,19 @@ export function createUpdater({
       emit()
 
       try {
-        const resp = await fetch(asset.url, {
-          headers: { 'User-Agent': `NoefLare/${state.currentVersion}` },
-          redirect: 'follow',
-          signal: AbortSignal.timeout(10 * 60 * 1000),
-        })
+        const [expectedSha, resp] = await Promise.all([
+          fetchExpectedSha256(asset.sha256Url),
+          fetch(asset.url, {
+            headers: { 'User-Agent': `NoefLare/${state.currentVersion}` },
+            redirect: 'follow',
+            signal: AbortSignal.timeout(10 * 60 * 1000),
+          }),
+        ])
         if (!resp.ok || !resp.body) throw new Error(`下载失败（HTTP ${resp.status}）`)
         const total = Number(resp.headers.get('content-length')) || asset.size || 0
         let received = 0
         let lastEmitAt = 0
+        const hasher = crypto.createHash('sha256')
 
         const ws = createWriteStream(partPath)
         const reader = resp.body.getReader()
@@ -309,7 +476,9 @@ export function createUpdater({
                 this.push(null)
                 return
               }
-              received += value.byteLength
+              const chunk = Buffer.from(value)
+              hasher.update(chunk)
+              received += chunk.byteLength
               const now = Date.now()
               if (now - lastEmitAt >= 180) {
                 lastEmitAt = now
@@ -321,7 +490,7 @@ export function createUpdater({
                 }
                 emit()
               }
-              this.push(Buffer.from(value))
+              this.push(chunk)
             } catch (err) {
               this.destroy(err)
             }
@@ -329,8 +498,15 @@ export function createUpdater({
         })
 
         await pipeline(nodeStream, ws)
+        const actualSha = hasher.digest('hex')
+        if (expectedSha && actualSha !== expectedSha) {
+          try { if (existsSync(partPath)) unlinkSync(partPath) } catch {}
+          throw new Error('安装包完整性校验失败（SHA-256 不匹配），请重试或前往发布页下载')
+        }
+
         try { if (existsSync(destPath)) unlinkSync(destPath) } catch {}
         renameSync(partPath, destPath)
+        if (targetDir === updatesDir) pruneStaleUpdates(destPath)
 
         state = {
           ...state,
@@ -343,13 +519,14 @@ export function createUpdater({
         }
         persistCache()
         emit()
-        await openDownloaded(destPath)
-        return getState()
+        return await stageDownloadedIfNeeded(destPath)
       } catch (e) {
         try { if (existsSync(partPath)) unlinkSync(partPath) } catch {}
         state = {
           ...state,
           downloading: false,
+          staging: false,
+          readyToInstall: false,
           progress: 0,
           error: e?.message || '下载安装包失败，可尝试前往发布页手动下载',
         }
@@ -364,6 +541,33 @@ export function createUpdater({
     return runDownload
   }
 
+  const installAndRestart = async () => {
+    if (!state.downloadedPath || !existsSync(state.downloadedPath)) {
+      return downloadAndOpen()
+    }
+    if (state.installMode === 'auto' && state.readyToInstall && typeof applyUpdate === 'function') {
+      try {
+        await applyUpdate({
+          filePath: state.downloadedPath,
+          installMode: state.installMode,
+          silentUpgrade: state.silentUpgrade,
+          version: state.latestVersion,
+        })
+        return getState()
+      } catch (err) {
+        state = {
+          ...state,
+          error: `启动更新安装失败（${err?.message || '未知错误'}），已改为打开安装包所在位置`,
+        }
+        emit()
+        await openDownloaded(state.downloadedPath)
+        return getState()
+      }
+    }
+    await openDownloaded(state.downloadedPath)
+    return getState()
+  }
+
   const openReleasePage = () => {
     if (isAllowedGithubUrl(state.releaseUrl)) {
       openExternal?.(state.releaseUrl)
@@ -376,6 +580,7 @@ export function createUpdater({
     getState,
     check,
     downloadAndOpen,
+    installAndRestart,
     openReleasePage,
   }
 }
