@@ -195,3 +195,151 @@ export function SegmentedControl({
     </div>
   )
 }
+
+/**
+ * Cindy-style underline secondary navigation tabs.
+ * Left-aligned tabs with optional count badges, thin bottom divider,
+ * sliding dark active underline indicator, and optional rightSlot.
+ */
+export function UnderlineTabs({
+  tabs = [],
+  value,
+  onChange,
+  rightSlot = null,
+  ariaLabel,
+  className = '',
+}) {
+  const listRef = useRef(null)
+  const barRef = useRef(null)
+  const btnRefs = useRef(new Map())
+  const valueRef = useRef(String(value))
+  valueRef.current = String(value)
+  const animRef = useRef(null)
+  const liveGeomRef = useRef(null)
+  const sizeRef = useRef({ w: 0, h: 0 })
+
+  const applyBar = (left, width) => {
+    const bar = barRef.current
+    if (!bar) return
+    bar.style.opacity = '1'
+    bar.style.transform = `translate3d(${left}px, 0, 0)`
+    bar.style.width = `${width}px`
+  }
+
+  const syncBar = animate => {
+    const bar = barRef.current
+    const list = listRef.current
+    const key = valueRef.current
+    const activeBtn = btnRefs.current.get(key)
+    if (!bar || !list || !activeBtn) {
+      if (bar) bar.style.opacity = '0'
+      return
+    }
+    const nextLeft = activeBtn.offsetLeft
+    const nextW = activeBtn.offsetWidth
+    if (!nextW) return
+    sizeRef.current = { w: list.offsetWidth, h: list.offsetHeight }
+    const prev = liveGeomRef.current
+    const changed = !!(prev && prev.value !== key)
+    const shouldAnimate = animate && changed && M?.animate && !prefersReducedMotion()
+
+    if (animRef.current) {
+      try { animRef.current.stop?.() } catch {}
+      animRef.current = null
+    }
+    if (!shouldAnimate) {
+      liveGeomRef.current = { left: nextLeft, width: nextW, value: key }
+      applyBar(nextLeft, nextW)
+      return
+    }
+    const fromLeft = prev.left
+    const fromW = prev.width
+    try {
+      const anim = M.animate(0, 1, {
+        type: M.spring || 'spring',
+        bounce: 0.08,
+        visualDuration: 0.2,
+        onUpdate: p => {
+          const curL = fromLeft + (nextLeft - fromLeft) * p
+          const curW = fromW + (nextW - fromW) * p
+          liveGeomRef.current = { left: curL, width: curW, value: key }
+          applyBar(curL, curW)
+        },
+        onComplete: () => {
+          if (animRef.current === anim) animRef.current = null
+          liveGeomRef.current = { left: nextLeft, width: nextW, value: key }
+          applyBar(nextLeft, nextW)
+        },
+      })
+      animRef.current = anim
+    } catch {
+      liveGeomRef.current = { left: nextLeft, width: nextW, value: key }
+      applyBar(nextLeft, nextW)
+    }
+  }
+
+  useLayoutEffect(() => {
+    syncBar(true)
+  }, [value, tabs.length])
+
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (!list || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      const w = list.offsetWidth
+      const h = list.offsetHeight
+      if (w === sizeRef.current.w && h === sizeRef.current.h) return
+      sizeRef.current = { w, h }
+      syncBar(false)
+    })
+    ro.observe(list)
+    return () => {
+      ro.disconnect()
+      if (animRef.current) {
+        try { animRef.current.stop?.() } catch {}
+        animRef.current = null
+      }
+    }
+  }, [])
+
+  const normalized = tabs.map(t => Array.isArray(t)
+    ? { value: t[0], label: t[1], count: t[2] }
+    : t
+  )
+
+  return (
+    <div className={'nf-utabs-bar' + (className ? ' ' + className : '')}>
+      <div
+        ref={listRef}
+        className="nf-utabs-list"
+        role="tablist"
+        aria-label={ariaLabel}
+      >
+        {normalized.map(item => {
+          const k = String(item.value)
+          const active = value === item.value
+          const Icon = item.icon
+          return (
+            <button
+              key={k}
+              ref={el => { if (el) btnRefs.current.set(k, el); else btnRefs.current.delete(k) }}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              className={'nf-utab' + (active ? ' is-active' : '')}
+              onClick={() => onChange?.(item.value)}
+            >
+              {Icon && <Icon size={13} />}
+              <span>{item.label}</span>
+              {item.count !== undefined && item.count !== null && (
+                <span className="nf-utab-count">{item.count}</span>
+              )}
+            </button>
+          )
+        })}
+        <span ref={barRef} className="nf-utab-indicator" aria-hidden="true" style={{ opacity: 0 }} />
+      </div>
+      {rightSlot && <div className="nf-utabs-right">{rightSlot}</div>}
+    </div>
+  )
+}

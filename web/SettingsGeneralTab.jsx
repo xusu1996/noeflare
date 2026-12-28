@@ -1,28 +1,28 @@
-import React from 'react'
+import React, { useState } from 'react'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import { desk as d } from './services/desk.js'
+import { isWin, fmtShortcut } from './platform.js'
 import { SegmentedControl } from './Primitives.jsx'
+import { MotionCollapse } from './motion.js'
 import { getActiveAccount } from './OnboardingGate.jsx'
 import { SplashGallery } from './SplashGallery.jsx'
 
 export function SettingsGeneralTab({
   displayName, setDisplayName,
   bio, setBio,
-  theme, updateTheme,
-  iconStyle, setIconStyle,
-  splashEye, setSplashEye,
-  splashTheme, setSplashTheme,
   stepDisplay, setStepDisplay,
   stepCollapse, setStepCollapse,
-  serif, fontSize, lineHeight, updateTypography,
+  captureInfo,
   updatePref, patchKernel, onClose,
 }) {
   const activeAcc = getActiveAccount(d.prefs)
 
   return (
     <>
-      <h2 className="nf-sec-title">通用与外观</h2>
+      <h2 className="nf-sec-title">通用</h2>
+
       {activeAcc && (
-        <div className="nf-card" style={{ marginBottom: 14 }}>
+        <div className="nf-card">
           <div className="nf-card-row">
             <div className="nf-acc-settings-info">
               <span className="nf-onboard-avatar sm" style={{ background: activeAcc.avatarColor || '#c84b31' }}>
@@ -35,7 +35,7 @@ export function SettingsGeneralTab({
             </div>
             <button
               type="button"
-              className="soft"
+              className="nf-btn-soft"
               onClick={() => {
                 updatePref({ activeAccountId: null })
                 onClose?.()
@@ -46,6 +46,7 @@ export function SettingsGeneralTab({
           </div>
         </div>
       )}
+
       <div className="nf-card">
         <div className="nf-card-row">
           <div className="nf-card-meta">
@@ -82,45 +83,6 @@ export function SettingsGeneralTab({
         </div>
       </div>
 
-      <h3 className="nf-group-label">外观</h3>
-      <div className="nf-card">
-        <div className="nf-card-row">
-          <div className="nf-card-meta">
-            <span className="nf-label">主题</span>
-            <span className="nf-desc">宣纸浅色适合白天写作，墨夜深色适合夜间阅读</span>
-          </div>
-          <SegmentedControl
-            ariaLabel="主题切换"
-            value={theme}
-            onChange={updateTheme}
-            options={[['ink', '宣纸浅色'], ['night', '墨夜深色']]}
-          />
-        </div>
-        <div className="nf-card-row">
-          <div className="nf-card-meta">
-            <span className="nf-label">图标形态</span>
-            <span className="nf-desc">平时保持闭眼待机，悬停或捕捉成功时睁眼互动</span>
-          </div>
-          <SegmentedControl
-            ariaLabel="图标形态"
-            value={iconStyle}
-            onChange={v => { setIconStyle(v); updatePref({ icon: v }) }}
-            options={[['core', '焰心'], ['match', '火柴']]}
-          />
-        </div>
-      </div>
-
-      <h3 className="nf-group-label">启动画面</h3>
-      <SplashGallery
-        eye={splashEye}
-        theme={splashTheme}
-        onChange={({ eye, theme: spTheme }) => {
-          setSplashEye(eye)
-          setSplashTheme(spTheme)
-          updatePref({ splashEye: eye, splashTheme: spTheme })
-        }}
-      />
-
       <h3 className="nf-group-label">会话展示</h3>
       <div className="nf-card">
         <div className="nf-card-row">
@@ -149,11 +111,94 @@ export function SettingsGeneralTab({
         </div>
       </div>
 
-      <h3 className="nf-group-label">正文排版</h3>
+      <h3 className="nf-group-label">全局快捷键与系统权限</h3>
+      <div className="nf-card">
+        <div className="nf-card-row">
+          <div className="nf-card-meta">
+            <span className="nf-label">全局快捷键</span>
+            <span className="nf-desc">在任意应用中快速呼出语料捕捉或搜索语料库</span>
+          </div>
+          <span className="nf-shortcut-pill">
+            {fmtShortcut('⌥⇧S')} 捕捉 · {fmtShortcut('⌥⇧L')} 搜索
+          </span>
+        </div>
+        <div className="nf-card-row">
+          <div className="nf-card-meta">
+            <span className="nf-label">{isWin ? 'Windows 原生 OCR 引擎' : '屏幕录制权限'}</span>
+            <span className="nf-desc">
+              {isWin
+                ? (captureInfo?.granted
+                    ? `已就绪 · WinRT OCR (${captureInfo.language || '系统语言'})，可随时使用 ${fmtShortcut('⌥⇧S')} 全屏连摘`
+                    : '未检测到中文 OCR 语言包。请在「系统设置 → 时间和语言 → 语言和区域」添加简体中文语言功能。')
+                : (captureInfo?.granted
+                    ? `已授权，可随时使用 ${fmtShortcut('⌥⇧S')} 进行全屏原生 OCR 捕捉`
+                    : '未授权。授权后即可在任意应用快速连摘金句')}
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span className={'nf-status-dot' + (captureInfo?.granted ? ' ok' : '')}>
+              {captureInfo?.granted ? '已就绪' : '待授权'}
+            </span>
+            <button className="nf-btn-soft" type="button" onClick={() => d.call('captureSettings')}>
+              {isWin ? '打开语言设置' : (captureInfo?.granted ? '查看系统设置' : '前往授权')}
+            </button>
+          </div>
+        </div>
+      </div>
+    </>
+  )
+}
+
+export function SettingsAppearanceTab({
+  theme, updateTheme,
+  iconStyle, setIconStyle,
+  splashEye, setSplashEye,
+  splashTheme, setSplashTheme,
+  serif, fontSize, lineHeight, updateTypography,
+  updatePref,
+}) {
+  const [splashOpen, setSplashOpen] = useState(false)
+
+  const eyeLabel = splashEye === 'wake' ? '唤醒睁眼' : '禅意闭目'
+  const spThemeLabel = splashTheme === 'dark' ? '墨夜深色' : splashTheme === 'light' ? '宣纸浅色' : '跟随外观'
+
+  return (
+    <>
+      <h2 className="nf-sec-title">外观</h2>
+
+      <div className="nf-card">
+        <div className="nf-card-row">
+          <div className="nf-card-meta">
+            <span className="nf-label">主题</span>
+            <span className="nf-desc">宣纸浅色适合白天写作，墨夜深色适合夜间阅读</span>
+          </div>
+          <SegmentedControl
+            ariaLabel="主题切换"
+            value={theme}
+            onChange={updateTheme}
+            options={[['ink', '宣纸浅色'], ['night', '墨夜深色']]}
+          />
+        </div>
+        <div className="nf-card-row">
+          <div className="nf-card-meta">
+            <span className="nf-label">图标形态</span>
+            <span className="nf-desc">平时保持闭眼待机，悬停或捕捉成功时睁眼互动</span>
+          </div>
+          <SegmentedControl
+            ariaLabel="图标形态"
+            value={iconStyle}
+            onChange={v => { setIconStyle(v); updatePref({ icon: v }) }}
+            options={[['core', '焰心'], ['match', '火柴']]}
+          />
+        </div>
+      </div>
+
+      <h3 className="nf-group-label">默认正文排版</h3>
       <div className="nf-card">
         <div className="nf-card-row">
           <div className="nf-card-meta">
             <span className="nf-label">正文字体</span>
+            <span className="nf-desc">新建与阅读文稿时采用的默认字形</span>
           </div>
           <SegmentedControl
             ariaLabel="正文字体"
@@ -176,6 +221,36 @@ export function SettingsGeneralTab({
           </div>
           <input type="range" min={1.6} max={2.3} step={0.05} value={lineHeight} onChange={e => updateTypography({ lineHeight: Number(e.target.value) })} />
         </div>
+      </div>
+
+      <h3 className="nf-group-label">启动画面</h3>
+      <div className="nf-card nf-collapse-card">
+        <button
+          type="button"
+          className="nf-card-row clickable nf-collapse-trigger"
+          aria-expanded={splashOpen}
+          onClick={() => setSplashOpen(v => !v)}
+        >
+          <div className="nf-card-meta">
+            <span className="nf-label">静谧燃焰 · 启动画面样式</span>
+            <span className="nf-desc">当前：{eyeLabel} · {spThemeLabel}</span>
+          </div>
+          <span className="nf-collapse-meta">
+            <span>{splashOpen ? '收起' : '自定义'}</span>
+            {splashOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </span>
+        </button>
+        <MotionCollapse open={splashOpen} className="nf-collapse-body">
+          <SplashGallery
+            eye={splashEye}
+            theme={splashTheme}
+            onChange={({ eye, theme: spTheme }) => {
+              setSplashEye(eye)
+              setSplashTheme(spTheme)
+              updatePref({ splashEye: eye, splashTheme: spTheme })
+            }}
+          />
+        </MotionCollapse>
       </div>
     </>
   )

@@ -1,32 +1,46 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Search, Cpu, ShieldCheck, Zap } from 'lucide-react'
-import { IconSettings, IconNoeSpark, IconCapture } from './AppIcon.jsx'
+import { ArrowLeft, Search, Cpu, Palette, Puzzle, Wrench, HardDrive } from 'lucide-react'
+import { IconSettings, IconNoeSpark } from './AppIcon.jsx'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
-import { isWin, fmtShortcut } from './platform.js'
 import { toast } from './ui.js'
-import { SegmentedControl } from './Primitives.jsx'
 import { getSplashPrefs } from './splash-themes.js'
-import { Toggle } from './SettingsExtensions.jsx'
 import { notifyWorkbench } from './workbench/store.js'
-import { SettingsGeneralTab } from './SettingsGeneralTab.jsx'
+import { SettingsGeneralTab, SettingsAppearanceTab } from './SettingsGeneralTab.jsx'
 import { SettingsAiTab } from './SettingsAiTab.jsx'
 import { SettingsMemoryTab, SettingsSkillsTab } from './SettingsSkillsMemoryTab.jsx'
+import { SettingsToolsTab } from './SettingsExtensions.jsx'
 
 const TABS = [
-  ['general', '通用与外观', IconSettings, '名称 简介 主题 浅色 深色 字体 字号 行高 步骤 折叠 收起'],
-  ['ai', '模型与服务', Cpu, '模型 DeepSeek Gemini Magpie 密钥 API 用量 上下文 1M 压缩'],
-  ['memory', '写作偏好', IconNoeSpark, '档案 约定 AGENTS.md 提示词 文风 profile'],
-  ['skills', '技能与插件', Zap, '技能 skill SKILL.md 开关 导入 自定义 共享 MCP 插件'],
-  ['privacy', '能力与权限', ShieldCheck, '联网 搜索 命令 终端 文件 浏览器 语料 备注 自主 语速'],
-  ['capture', '语料捕捉与存储', IconCapture, '捕捉 OCR 截图 录屏 权限 快捷键 Obsidian 目录 数据']
+  ['general', '通用', IconSettings, '账号 名称 简介 步骤 折叠 收起 快捷键 录屏 OCR 权限'],
+  ['appearance', '外观', Palette, '主题 浅色 深色 图标 字体 字号 行高 启动画面 排版'],
+  ['memory', '创作偏好', IconNoeSpark, '档案 约定 AGENTS.md 提示词 文风 profile 语速 口播'],
+  ['ai', '模型供应商', Cpu, '模型 DeepSeek Gemini Magpie 密钥 API 用量 上下文 1M 压缩 自定义'],
+  ['plugins', '插件', Puzzle, '插件 技能 skill SKILL.md 飞书 QQ 邮箱 开关 导入 自定义 共享'],
+  ['tools', '工具', Wrench, '工具 MCP 外部 内置 浏览器 联网 搜索 命令 终端 文件 语料 备注 权限 自主 协作'],
+  ['storage', '存储空间', HardDrive, '存储 数据 目录 Obsidian 导出 副本 通道 版本'],
 ]
 
+function resolveTabAlias(raw) {
+  if (raw === 'skills') return { tab: 'plugins', pluginsMode: 'skills' }
+  if (raw === 'privacy') return { tab: 'tools' }
+  if (raw === 'capture') return { tab: 'storage' }
+  if (TABS.some(t => t[0] === raw)) return { tab: raw }
+  return { tab: 'general' }
+}
+
 export function SettingsView({ initialTab = 'general', onClose }) {
-  const [tab, setTab] = useState(TABS.some(t => t[0] === initialTab) ? initialTab : 'general')
+  const initialResolved = resolveTabAlias(initialTab)
+  const [tab, setTab] = useState(initialResolved.tab)
+  const [pluginsMode, setPluginsMode] = useState(initialResolved.pluginsMode || 'plugins')
+
   useEffect(() => {
-    if (initialTab && TABS.some(t => t[0] === initialTab)) setTab(initialTab)
+    if (!initialTab) return
+    const next = resolveTabAlias(initialTab)
+    setTab(next.tab)
+    if (next.pluginsMode) setPluginsMode(next.pluginsMode)
   }, [initialTab])
+
   const [filterText, setFilterText] = useState('')
 
   const [displayName, setDisplayName] = useState(d.prefs.displayName || '本地用户')
@@ -50,7 +64,7 @@ export function SettingsView({ initialTab = 'general', onClose }) {
   const [activeProfile, setActiveProfile] = useState(null)
   const [providerCatalog, setProviderCatalog] = useState([])
   const [mcpServers, setMcpServers] = useState([])
-  const [automations, setAutomations] = useState([])
+  const [extInfo, setExtInfo] = useState({ dir: '', items: [] })
   const [customProv, setCustomProv] = useState({
     enabled: false,
     label: '自定义兼容通道 (Ollama / vLLM / OpenRouter)',
@@ -80,8 +94,7 @@ export function SettingsView({ initialTab = 'general', onClose }) {
   const [conventionText, setConventionText] = useState('')
   const [skills, setSkills] = useState([])
   const [disabledSkills, setDisabledSkills] = useState(noe.settings?.disabledSkills || [])
-  const [includeSharedSkills, setIncludeSharedSkills] = useState(noe.settings?.includeSharedSkills !== false)
-  const [skillFilter, setSkillFilter] = useState('all')
+  const [includeSharedSkills, setIncludeSharedSkills] = useState(Boolean(noe.settings?.includeSharedSkills))
   const [skillQuery, setSkillQuery] = useState('')
   const [editingSkill, setEditingSkill] = useState(null)
   const [captureInfo, setCaptureInfo] = useState({ granted: false, mode: 'checking', platform: '' })
@@ -97,7 +110,7 @@ export function SettingsView({ initialTab = 'general', onClose }) {
   const refreshMcp = () => {
     if (!noe.connected) return
     noe.request('mcp.list').then(rows => setMcpServers(Array.isArray(rows) ? rows : [])).catch(() => {})
-    noe.request('automation.list').then(rows => setAutomations(Array.isArray(rows) ? rows : [])).catch(() => {})
+    noe.request('ext.list').then(res => { if (res) setExtInfo(res) }).catch(() => {})
   }
 
   useEffect(() => {
@@ -119,7 +132,7 @@ export function SettingsView({ initialTab = 'general', onClose }) {
       setActiveProfile(res.activeProfile || null)
       setProviderCatalog(Array.isArray(res.providers) ? res.providers : [])
       setDisabledSkills(Array.isArray(s.disabledSkills) ? s.disabledSkills : [])
-      setIncludeSharedSkills(s.includeSharedSkills !== false)
+      setIncludeSharedSkills(Boolean(s.includeSharedSkills))
       if (s.customProvider) {
         setCustomProv({
           enabled: !!s.customProvider.enabled,
@@ -233,7 +246,9 @@ export function SettingsView({ initialTab = 'general', onClose }) {
           ))}
         </nav>
 
-        <div className="nf-settings-ver">{d.appInfo?.channel === 'release' ? `NoefLare ${d.appInfo.version}` : (d.appInfo?.displayName || 'noeflaretest')}</div>
+        <div className="nf-settings-ver">
+          {d.appInfo?.channel === 'release' ? `NoefLare ${d.appInfo.version}` : (d.appInfo?.displayName || 'noeflaretest')}
+        </div>
       </aside>
 
       <main className="nf-settings-main">
@@ -242,14 +257,29 @@ export function SettingsView({ initialTab = 'general', onClose }) {
             <SettingsGeneralTab
               displayName={displayName} setDisplayName={setDisplayName}
               bio={bio} setBio={setBio}
+              stepDisplay={stepDisplay} setStepDisplay={setStepDisplay}
+              stepCollapse={stepCollapse} setStepCollapse={setStepCollapse}
+              captureInfo={captureInfo}
+              updatePref={updatePref} patchKernel={patchKernel} onClose={onClose}
+            />
+          )}
+
+          {tab === 'appearance' && (
+            <SettingsAppearanceTab
               theme={theme} updateTheme={updateTheme}
               iconStyle={iconStyle} setIconStyle={setIconStyle}
               splashEye={splashEye} setSplashEye={setSplashEye}
               splashTheme={splashTheme} setSplashTheme={setSplashTheme}
-              stepDisplay={stepDisplay} setStepDisplay={setStepDisplay}
-              stepCollapse={stepCollapse} setStepCollapse={setStepCollapse}
               serif={serif} fontSize={fontSize} lineHeight={lineHeight} updateTypography={updateTypography}
-              updatePref={updatePref} patchKernel={patchKernel} onClose={onClose}
+              updatePref={updatePref}
+            />
+          )}
+
+          {tab === 'memory' && (
+            <SettingsMemoryTab
+              profileText={profileText} setProfileText={setProfileText}
+              conventionText={conventionText} setConventionText={setConventionText}
+              speakingRate={speakingRate} updateSpeakingRate={updateSpeakingRate}
             />
           )}
 
@@ -267,113 +297,41 @@ export function SettingsView({ initialTab = 'general', onClose }) {
               keyInput={keyInput} setKeyInput={setKeyInput}
               saveCloudKey={saveCloudKey} testCloudKey={testCloudKey}
               customProv={customProv} setCustomProv={setCustomProv}
-              patchKernel={patchKernel} monthKey={monthKey} monthUsage={monthUsage}
+              patchKernel={patchKernel}
+              usage={usage} monthKey={monthKey} monthUsage={monthUsage}
             />
           )}
 
-          {tab === 'memory' && (
-            <SettingsMemoryTab
-              profileText={profileText} setProfileText={setProfileText}
-              conventionText={conventionText} setConventionText={setConventionText}
-            />
-          )}
-
-          {tab === 'skills' && (
+          {tab === 'plugins' && (
             <SettingsSkillsTab
+              pluginsMode={pluginsMode} setPluginsMode={setPluginsMode}
               skills={skills} disabledSkills={disabledSkills} setDisabledSkills={setDisabledSkills}
               includeSharedSkills={includeSharedSkills} setIncludeSharedSkills={setIncludeSharedSkills}
-              skillFilter={skillFilter} setSkillFilter={setSkillFilter}
               skillQuery={skillQuery} setSkillQuery={setSkillQuery}
               editingSkill={editingSkill} setEditingSkill={setEditingSkill}
               refreshSkills={refreshSkills} patchKernel={patchKernel}
               mcpServers={mcpServers} setMcpServers={setMcpServers}
-              automations={automations} refreshMcp={refreshMcp} onClose={onClose}
+              extInfo={extInfo} setExtInfo={setExtInfo}
+              refreshMcp={refreshMcp}
+              onGoTools={() => setTab('tools')}
+              onClose={onClose}
             />
           )}
 
-          {tab === 'privacy' && (
-            <>
-              <h2 className="nf-sec-title">能力与权限</h2>
-              <div className="nf-card">
-                <div className="nf-card-row">
-                  <div className="nf-card-meta">
-                    <span className="nf-label">协作权限</span>
-                    <span className="nf-desc">控制 Noe 新建文件与执行变更操作时的确认策略；修改已有正文始终以建议卡呈现</span>
-                  </div>
-                  <SegmentedControl ariaLabel="协作权限" value={policy} onChange={k => { setPolicy(k); patchKernel({ policy: k }) }}
-                    options={[['suggest', '建议'], ['draft', '协作'], ['managed', '自主']]} />
-                </div>
-                <div className="nf-card-row">
-                  <div className="nf-card-meta">
-                    <span className="nf-label">口播估算语速</span>
-                    <span className="nf-desc">{speakingRate} 字 / 分钟</span>
-                  </div>
-                  <input type="range" min={120} max={420} step={10} value={speakingRate} onChange={e => updateSpeakingRate(Number(e.target.value))} />
-                </div>
-              </div>
-
-              <h3 className="nf-group-label">工具能力开关</h3>
-              <div className="nf-card">
-                {[
-                  ['allowWebSearch', '联网搜索与网页抓取', '允许 Noe 主动检索实时信息与读取网页正文'],
-                  ['allowShellExec', '本机诊断与终端命令', '只读/诊断命令（如网络检测、查文件）自动放行，修改类命令弹窗确认'],
-                  ['allowLocalFiles', '读取本机参考文件', '允许 Noe 查阅你指定的 Markdown / 文本资料'],
-                  ['allowWebPageContext', '读取内置浏览器网页', '允许 Noe 在你打开网页时直接阅读当前页面'],
-                ].map(([k, label, desc]) => (
-                  <div key={k} className="nf-card-row">
-                    <div className="nf-card-meta"><span className="nf-label">{label}</span><span className="nf-desc">{desc}</span></div>
-                    <Toggle checked={perms[k]} label={label} onChange={v => updatePerm(k, v)} />
-                  </div>
-                ))}
-                <div className="nf-card-row">
-                  <div className="nf-card-meta"><span className="nf-label">检索空间文稿与语料库</span><span className="nf-desc">允许 Noe 浏览空间结构树、历史对话与全部语料</span></div>
-                  <Toggle checked={perms.allowWorkspaceRead && perms.allowCorpusSearch !== false} label="检索空间文稿与语料库" onChange={v => {
-                    const next = { ...perms, allowWorkspaceRead: v, allowCorpusSearch: v }
-                    setPerms(next); patchKernel({ permissions: next })
-                  }} />
-                </div>
-                <div className="nf-card-row">
-                  <div className="nf-card-meta"><span className="nf-label">附带语料私人备注</span><span className="nf-desc">关闭后 Noe 只读取摘录原文与出处，不读取你的私人备注</span></div>
-                  <Toggle checked={perms.sendNotes} label="附带语料私人备注" onChange={v => updatePerm('sendNotes', v)} />
-                </div>
-              </div>
-            </>
+          {tab === 'tools' && (
+            <SettingsToolsTab
+              policy={policy} setPolicy={setPolicy}
+              perms={perms} setPerms={setPerms} updatePerm={updatePerm}
+              mcpServers={mcpServers} setMcpServers={setMcpServers}
+              patchKernel={patchKernel}
+            />
           )}
 
-          {tab === 'capture' && (
+          {tab === 'storage' && (
             <>
-              <h2 className="nf-sec-title">语料捕捉与存储</h2>
-              <p className="nf-sec-intro">语料捕捉是一项全局系统级能力，不占日常侧边栏位置：随时按快捷键、从菜单栏或下方按钮即可启动。</p>
+              <h2 className="nf-sec-title">存储空间</h2>
+              <p className="nf-sec-intro">所有文稿、语料与对话历史均以开放格式保存在你的本机，可随时备份或导出到 Obsidian。</p>
 
-              <div className="nf-card">
-                <div className="nf-card-row">
-                  <div className="nf-card-meta"><span className="nf-label">立即捕捉</span><span className="nf-desc">全屏原生 OCR、选择窗口/屏幕捕捉，或导入本地图片识字</span></div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button className="nf-btn-soft accent" type="button" onClick={() => d.call('scan')}>全屏捕捉</button>
-                    <button className="nf-btn-soft" type="button" onClick={() => d.call('pickScreen')}>选窗口</button>
-                    <button className="nf-btn-soft" type="button" onClick={() => d.call('image')}>图片识字</button>
-                  </div>
-                </div>
-                <div className="nf-card-row">
-                  <div className="nf-card-meta">
-                    <span className="nf-label">{isWin ? 'Windows 原生 OCR 引擎' : '屏幕录制权限'}</span>
-                    <span className="nf-desc">
-                      {isWin
-                        ? (captureInfo.granted ? `已就绪 · WinRT OCR (${captureInfo.language || '系统语言'})，可随时使用 ${fmtShortcut('⌥⇧S')} 全屏连摘` : '未检测到中文 OCR 语言包。请在「系统设置 → 时间和语言 → 语言和区域」添加简体中文语言功能。')
-                        : (captureInfo.granted ? `已授权，可随时使用 ${fmtShortcut('⌥⇧S')} 进行全屏原生 OCR 捕捉` : '未授权。授权后即可在任意应用快速连摘金句')}
-                    </span>
-                  </div>
-                  <button className="nf-btn-soft" type="button" onClick={() => d.call('captureSettings')}>
-                    {isWin ? '打开语言设置' : (captureInfo.granted ? '查看系统设置' : '前往授权')}
-                  </button>
-                </div>
-                <div className="nf-card-row">
-                  <div className="nf-card-meta"><span className="nf-label">全局快捷键</span><span className="nf-desc">随时随地呼出燃料捕捉或搜索语料</span></div>
-                  <span className="nf-desc" style={{ fontFamily: 'var(--font-mono)' }}>{fmtShortcut('⌥⇧S')} 捕捉 · {fmtShortcut('⌥⇧L')} 搜索</span>
-                </div>
-              </div>
-
-              <h3 className="nf-group-label">数据与导出</h3>
               <div className="nf-card">
                 <div className="nf-card-row">
                   <div className="nf-card-meta">
@@ -381,6 +339,13 @@ export function SettingsView({ initialTab = 'general', onClose }) {
                     <span className="nf-desc">{d.appInfo?.dataDir ? <code>{d.appInfo.dataDir}</code> : '所有稿件、语料与对话历史均以开放格式保存在本机'}</span>
                   </div>
                   <button className="nf-btn-soft" type="button" onClick={() => d.call('folder')}>打开文件夹</button>
+                </div>
+                <div className="nf-card-row">
+                  <div className="nf-card-meta">
+                    <span className="nf-label">Obsidian 导出仓库目录</span>
+                    <span className="nf-desc">导出 Markdown 时可一键写入你的 Obsidian 仓库</span>
+                  </div>
+                  <button className="nf-btn-soft" type="button" onClick={() => d.call('vault')}>选择目录</button>
                 </div>
                 {d.appInfo?.channel === 'test' && d.appInfo?.hasReleaseCorpus && (
                   <div className="nf-card-row">
@@ -400,9 +365,18 @@ export function SettingsView({ initialTab = 'general', onClose }) {
                     }}>导入副本</button>
                   </div>
                 )}
+              </div>
+
+              <h3 className="nf-group-label">应用通道与版本</h3>
+              <div className="nf-card">
                 <div className="nf-card-row">
-                  <div className="nf-card-meta"><span className="nf-label">Obsidian 导出目录</span><span className="nf-desc">导出 Markdown 时可一键写入你的 Obsidian 仓库</span></div>
-                  <button className="nf-btn-soft" type="button" onClick={() => d.call('vault')}>选择目录</button>
+                  <div className="nf-card-meta">
+                    <span className="nf-label">{d.appInfo?.displayName || 'NoefLare'}</span>
+                    <span className="nf-desc">当前通道：{d.appInfo?.channel === 'release' ? '正式版' : '隔离测试通道'}</span>
+                  </div>
+                  <span className="nf-status-dot">
+                    {d.appInfo?.version ? `v${d.appInfo.version}` : (d.appInfo?.channel || 'dev')}
+                  </span>
                 </div>
               </div>
             </>
