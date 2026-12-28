@@ -343,24 +343,13 @@ export function Sidebar({
                   onClick={handleAvatarClick}
                   onContextMenu={openAvatarMenu}
                 >
-                  <span
-                    className="nf-partner-avatar-track"
-                    style={{ transform: `translate3d(-${activePartnerIdx * 100}%, 0, 0)` }}
-                  >
-                    {partners.map(p => {
-                      const avInfo = parsePartnerAvatar(p.avatar || 'core')
-                      const full = avInfo.kind === 'image' || avInfo.kind === 'shape' || avInfo.kind === 'emoji'
-                      return (
-                        <span key={p.id} className={'nf-partner-avatar-cell' + (full ? ' is-full' : '')}>
-                          <PartnerAvatar
-                            avatar={p.avatar || 'core'}
-                            name={p.name}
-                            size={full ? 48 : 28}
-                            interactive={false}
-                          />
-                        </span>
-                      )
-                    })}
+                  <span key={activePartner.id} className={'nf-partner-av-pop' + (isFullBleedAv ? ' is-full' : '')}>
+                    <PartnerAvatar
+                      avatar={activePartner.avatar || 'core'}
+                      name={activePartner.name}
+                      size={isFullBleedAv ? 49 : 28}
+                      interactive={false}
+                    />
                   </span>
                 </button>
 
@@ -379,28 +368,17 @@ export function Sidebar({
             )
           })()}
 
-          <div className="nf-partner-meta-viewport">
-            <div
-              className="nf-partner-meta-track"
-              style={{ transform: `translate3d(-${activePartnerIdx * 100}%, 0, 0)` }}
-            >
-              {partners.map(p => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="nf-partner-hero-meta nf-partner-meta-cell"
-                  tabIndex={p.id === activePartner.id ? 0 : -1}
-                  aria-hidden={p.id !== activePartner.id}
-                  onClick={handleAvatarClick}
-                  onContextMenu={openAvatarMenu}
-                  title={p.role || '创作伙伴'}
-                >
-                  <strong>{p.name}</strong>
-                  {p.role && <small>{p.role}</small>}
-                </button>
-              ))}
-            </div>
-          </div>
+          <button
+            key={activePartner.id}
+            type="button"
+            className="nf-partner-hero-meta nf-partner-meta-pop"
+            onClick={handleAvatarClick}
+            onContextMenu={openAvatarMenu}
+            title={activePartner.role || '创作伙伴'}
+          >
+            <strong>{activePartner.name}</strong>
+            {activePartner.role && <small>{activePartner.role}</small>}
+          </button>
 
           {partners.length > 1 && (
             <div className="nf-partner-dots" role="tablist" aria-label="选择伙伴">
