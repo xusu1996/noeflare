@@ -2,6 +2,7 @@ import { createStudio, used, blank } from '../editor.js'
 import { plainText, fromMarkdown } from '../markdown.js'
 import { $, el, action, dialog, toast, report, openMenu, run } from '../ui.js'
 import { syncAppThemeCache } from '../splash-themes.js'
+import { normalizeCorpusTags, getCorpusTags } from '../corpus-utils.js'
 import { getWorkMenuItems, getExporters, getEditorTools } from '../workbench/registry.js'
 import {
   notifyWorkbench,
@@ -340,14 +341,29 @@ async function exportCorpus(values) {
   } catch (e) { report(e) }
 }
 
+const isCorpusCited = id =>
+  db.works.some(x => used(x.doc).has(id) || x.versions?.some(v => v.doc && used(v.doc).has(id)))
+
 async function updateCorpusItem(q) {
   try {
     if (!byId(q.id)) throw Error('未找到这条语料。')
+    const payload = { ...q }
+    const hasTags = Object.prototype.hasOwnProperty.call(q, 'tags') && q.tags !== undefined
+    const hasTopic = Object.prototype.hasOwnProperty.call(q, 'topic') && q.topic !== undefined
+    if (hasTags) {
+      const nextTags = normalizeCorpusTags(q.tags)
+      payload.tags = nextTags
+      payload.topic = nextTags[0] || ''
+    } else if (hasTopic) {
+      const nextTags = normalizeCorpusTags(q.topic)
+      payload.tags = nextTags
+      payload.topic = nextTags[0] || ''
+    }
     let value
     if (noe.connected) {
-      value = await noe.request('corpus.update', { ...q, ref: q.id })
+      value = await noe.request('corpus.update', { ...payload, ref: payload.id })
     } else {
-      value = await call('update', q)
+      value = await call('update', payload)
     }
     setCorpus(getCorpus().map(old => old.id === q.id ? value : old))
     let touch = false
@@ -363,7 +379,7 @@ async function updateCorpusItem(q) {
 async function removeCorpusItem(q) {
   try {
     if (!await save()) return false
-    if (db.works.some(x => used(x.doc).has(q.id) || x.versions?.some(v => v.doc && used(v.doc).has(q.id)))) {
+    if (isCorpusCited(q.id)) {
       toast('该语料仍被稿件或历史版本引用，请保留原始出处。'); return false
     }
     if (noe.connected) {
@@ -377,6 +393,205 @@ async function removeCorpusItem(q) {
   } catch (e) { report(e); return false }
 }
 
+async function batchRemoveCorpus(ids) {
+  try {
+    if (!await save()) return { removed: 0, skippedCited: 0 }
+    const uniqueIds = [...new Set((ids || []).filter(Boolean))]
+    if (!uniqueIds.length) return { removed: 0, skippedCited: 0 }
+    const deletableIds = []
+    let skippedCited = 0
+    for (const id of uniqueIds) {
+      if (isCorpusCited(id)) skippedCited++
+      else deletableIds.push(id)
+    }
+    if (!deletableIds.length) return { removed: 0, skippedCited }
+    let removedIds = new Set()
+    let removed = 0
+    if (noe.connected) {
+      const res = await noe.request('corpus.batchRemove', { ids: deletableIds })
+      const list = Array.isArray(res?.removedIds) ? res.removedIds : deletableIds
+      removedIds = new Set(list)
+      removed = typeof res?.removed === 'number' ? res.removed : removedIds.size
+    } else {
+      for (const id of deletableIds) {
+        await call('remove', { id })
+        removedIds.add(id)
+      }
+      removed = removedIds.size
+    }
+    setCorpus(getCorpus().filter(old => !removedIds.has(old.id)))
+    usage(getUsedCorpusIds())
+    return { removed, skippedCited }
+  } catch (e) {
+    report(e)
+    return { removed: 0, skippedCited: 0 }
+  }
+}
+
+async function batchTagCorpus(ids, { addTags = [], removeTags = [] } = {}) {
+  try {
+    const uniqueIds = [...new Set((ids || []).filter(Boolean))]
+    const normAdd = normalizeCorpusTags(addTags)
+    const normRemove = normalizeCorpusTags(removeTags)
+    if (!uniqueIds.length || (!normAdd.length && !normRemove.length)) {
+      return { updated: 0, items: [] }
+    }
+    let items = []
+    let updated = 0
+    if (noe.connected) {
+      const res = await noe.request('corpus.batchTag', { ids: uniqueIds, addTags: normAdd, removeTags: normRemove })
+      items = Array.isArray(res?.items) ? res.items : []
+      updated = typeof res?.updated === 'number' ? res.updated : items.length
+    } else {
+      const removeSet = new Set(normRemove)
+      const byIdMap = new Map(getCorpus().map(item => [item.id, item]))
+      for (const id of uniqueIds) {
+        const old = byIdMap.get(id)
+        if (!old) continue
+        const nextTags = normalizeCorpusTags([
+          ...getCorpusTags(old).filter(t => !removeSet.has(t)),
+          ...normAdd,
+        ])
+        const next = await call('update', { ...old, tags: nextTags, topic: nextTags[0] || '' })
+        items.push(next)
+      }
+      updated = items.length
+    }
+    if (items.length) {
+      const patchMap = new Map(items.map(it => [it.id, it]))
+      setCorpus(getCorpus().map(old => patchMap.get(old.id) || old))
+      let touch = false
+      for (const d of db.works) {
+        if (d.status !== 'draft') continue
+        for (const [id, val] of patchMap) {
+          if (d.sources[id]) { d.sources[id] = copyValue(val); touch = true }
+        }
+      }
+      if (touch) dirty()
+      usage(getUsedCorpusIds())
+    }
+    return { updated, items }
+  } catch (e) {
+    report(e)
+    return { updated: 0, items: [] }
+  }
+}
+
+async function batchMoveWorks(spaceId, workIds, folder) {
+  const uniqueIds = [...new Set((workIds || []).filter(Boolean))]
+  if (!uniqueIds.length) return { moved: 0, failed: [] }
+  if (!noe.connected || !spaceId) {
+    return { moved: 0, failed: uniqueIds.map(workId => ({ workId, error: '未连接到工作区' })) }
+  }
+  try {
+    const res = await noe.request('work.batchMove', { spaceId, workIds: uniqueIds, folder: String(folder || '').trim() })
+    await noe.refresh?.()
+    return {
+      moved: typeof res?.moved === 'number' ? res.moved : 0,
+      failed: Array.isArray(res?.failed) ? res.failed : [],
+    }
+  } catch (e) {
+    report(e)
+    return { moved: 0, failed: uniqueIds.map(workId => ({ workId, error: e?.message || String(e) })) }
+  }
+}
+
+async function batchDeleteWorks(worksList) {
+  const items = Array.isArray(worksList) ? worksList.filter(Boolean) : []
+  if (!items.length) return { deleted: 0, failed: [] }
+  const failed = []
+  const deletedLocalIds = new Set()
+  const deletedWorkIds = new Set()
+  const deletedEvents = []
+  const groups = new Map()
+  let deleted = 0
+
+  for (const x of items) {
+    if (x.unmaterialized) {
+      discardDraft(x.id)
+      deletedEvents.push({ workId: '', localId: x.id })
+      deleted++
+      continue
+    }
+    const spaceId = x.hlink?.spaceId || x.spaceId || x.hspace || noe.space?.id || ''
+    const workId = x.hlink?.id || (x.remote ? '' : x.id)
+    const localId = x.id
+    let rel = x.hlink?.rel || x.rel || ''
+    if (!rel && noe.connected && spaceId && workId && !String(workId).startsWith('local:')) {
+      const w = await noe.request('work.read', { spaceId, workId }).catch(() => null)
+      rel = w?.rel || ''
+    }
+    const spacePath = x.spacePath || noe.spaces.find(s => s.id === spaceId)?.path || noe.space?.path || ''
+    const needsTrash = !!(spacePath && rel)
+    if (needsTrash) {
+      try {
+        await call('trashLocalFile', { absPath: spacePath + '/' + rel })
+      } catch (err) {
+        failed.push({ workId: workId || localId, error: err?.message || '移入系统废纸篓失败' })
+        continue
+      }
+    }
+    if (!noe.connected || !spaceId || !workId || String(workId).startsWith('local:')) {
+      if (localId) deletedLocalIds.add(localId)
+      if (workId) deletedWorkIds.add(workId)
+      deletedEvents.push({ workId: String(workId).startsWith('local:') ? '' : workId, localId })
+      deleted++
+      continue
+    }
+    const key = `${spaceId}::${needsTrash ? '1' : '0'}`
+    if (!groups.has(key)) groups.set(key, { spaceId, expectAlreadyTrashed: needsTrash, entries: [] })
+    groups.get(key).entries.push({ workId, localId })
+  }
+
+  for (const group of groups.values()) {
+    const groupIds = group.entries.map(e => e.workId)
+    try {
+      const res = await noe.request('work.batchDelete', {
+        spaceId: group.spaceId,
+        workIds: groupIds,
+        expectAlreadyTrashed: group.expectAlreadyTrashed,
+      })
+      const groupFailed = Array.isArray(res?.failed) ? res.failed : []
+      const failedIds = new Set(groupFailed.map(f => f?.workId).filter(Boolean))
+      failed.push(...groupFailed)
+      for (const entry of group.entries) {
+        if (failedIds.has(entry.workId)) continue
+        if (entry.localId) deletedLocalIds.add(entry.localId)
+        if (entry.workId) deletedWorkIds.add(entry.workId)
+        deletedEvents.push(entry)
+      }
+      deleted += typeof res?.deleted === 'number'
+        ? res.deleted
+        : group.entries.filter(e => !failedIds.has(e.workId)).length
+    } catch (err) {
+      const msg = err?.message || String(err)
+      for (const entry of group.entries) {
+        failed.push({ workId: entry.workId, error: msg })
+      }
+    }
+  }
+
+  if (deletedLocalIds.size || deletedWorkIds.size) {
+    const remaining = db.works.filter(w => !deletedLocalIds.has(w.id) && !(w.hlink?.id && deletedWorkIds.has(w.hlink.id)))
+    if (remaining.length !== db.works.length) {
+      db.works.splice(0, db.works.length, ...remaining)
+    }
+    const cur = getCurrentWork()
+    if (cur && (deletedLocalIds.has(cur.id) || (cur.hlink?.id && deletedWorkIds.has(cur.hlink.id)))) {
+      setCurrentWork(recent().find(w => w.status !== 'trash' && (!noe.connected || w.hspace === noe.space?.id)) || empty(), true)
+      db.active = tracked() ? getCurrentWork().id : ''
+      studio?.load()
+    }
+    dirty(); await save(); notify()
+  }
+
+  for (const ev of deletedEvents) {
+    window.dispatchEvent(new CustomEvent('article-deleted', { detail: ev }))
+  }
+  await noe.refresh?.()
+  return { deleted, failed }
+}
+
 async function openOrigin(q) {
   if (/^https?:\/\//i.test(q.originUrl || '')) {
     signal('open-browser-tab', { url: q.originUrl, title: q.originTitle || '' })
@@ -387,20 +602,24 @@ async function openOrigin(q) {
 }
 
 async function newClip() {
-  const box = el('div'), input = el('textarea'), note = el('input')
+  const box = el('div'), input = el('textarea'), note = el('input'), tagsInput = el('input')
   input.placeholder = '输入或粘贴原文'; input.rows = 5
   note.placeholder = '给自己留一句备注（选填）'
+  tagsInput.placeholder = '标签（选填，逗号或空格分隔，如：AI 产品）'
   const source = el('input'), originTitle = el('input'), originUrl = el('input')
   source.placeholder = '来源（选填）'; originTitle.placeholder = '标题（选填）'; originUrl.placeholder = '出处链接 https://…（选填）'
-  box.append(input, note, source, originTitle, originUrl)
+  box.append(input, note, tagsInput, source, originTitle, originUrl)
   const ok = dialog('手动录入语料', box, '收入语料')
   input.focus()
   if (!await ok || !input.value.trim()) return
+  const tags = normalizeCorpusTags(tagsInput.value)
   const added = await desk.add(input.value.trim(), note.value.trim(), {
     sourceType: 'manual',
     source: source.value.trim() || '手动录入',
     originTitle: originTitle.value.trim(),
-    originUrl: originUrl.value.trim()
+    originUrl: originUrl.value.trim(),
+    tags,
+    topic: tags[0] || '',
   })
   toast(added ? '已收入语料库' : '这条语料已存在')
 }
@@ -669,6 +888,10 @@ export const desk = {
   insertCorpus: insert,
   exportCorpus,
   removeCorpusItem,
+  batchRemoveCorpus,
+  batchTagCorpus,
+  batchMoveWorks,
+  batchDeleteWorks,
   name,
   resolveCorpus,
   recent: () => recent().filter(x => writable(x) && (!noe.connected || x.hspace === noe.space?.id) && x.hlink?.rel !== 'AGENTS.md' && x.hlink?.rel !== 'NOEFLARE.md'),

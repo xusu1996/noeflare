@@ -17,8 +17,44 @@ export const CORPUS_FILTERS = {
 export const CORPUS_FIELDS = [
   'text', 'context', 'source', 'sourceType',
   'originApp', 'originBundleID', 'originTitle', 'originUrl',
-  'createdAt', 'form', 'topic',
+  'createdAt', 'form', 'topic', 'tags',
 ]
+
+/**
+ * Normalize corpus tags: accepts string[] or comma/whitespace-separated string.
+ * Trims each tag, strips leading `#`, and deduplicates preserving order.
+ */
+export function normalizeCorpusTags(input) {
+  const isArr = Array.isArray(input)
+  const raw = isArr
+    ? input
+    : typeof input === 'string'
+      ? input.split(/[,，、\s]+/)
+      : []
+  const seen = new Set()
+  const out = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue
+    const parts = isArr ? entry.split(/[,，]+/) : [entry]
+    for (const part of parts) {
+      const clean = part.trim().replace(/^#+/, '').trim()
+      if (!clean || seen.has(clean)) continue
+      seen.add(clean)
+      out.push(clean)
+    }
+  }
+  return out
+}
+
+/**
+ * Extract normalized tags list for a corpus item.
+ * Prefers `q.tags` when it is an array, falling back to `[q.topic]`.
+ */
+export function getCorpusTags(q) {
+  if (!q) return []
+  if (Array.isArray(q.tags)) return normalizeCorpusTags(q.tags)
+  return q.topic ? normalizeCorpusTags([q.topic]) : []
+}
 
 const zeroPad = n => String(n).padStart(2, '0')
 const asDate = q => new Date(Number(q?.createdAt) || 0)

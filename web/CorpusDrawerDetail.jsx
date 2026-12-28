@@ -10,6 +10,8 @@ import {
   formatCorpusOriginFull,
   canJumpCorpusOrigin,
   splitHighlightSegments,
+  getCorpusTags,
+  normalizeCorpusTags,
 } from './corpus-utils.js'
 
 export function HighlightText({ value, term, context = false }) {
@@ -60,6 +62,7 @@ export function CorpusEditDialog({ item, deleting, onClose, onConfirm }) {
     originTitle: item.originTitle || '',
     originUrl: item.originUrl || '',
     context: item.context || '',
+    tagsInput: getCorpusTags(item).join(', '),
   })
   const [warning, setWarning] = useState('')
   const [busy, setBusy] = useState(false)
@@ -111,6 +114,9 @@ export function CorpusEditDialog({ item, deleting, onClose, onConfirm }) {
         }
         changes.originUrl = u.href
       }
+      const nextTags = normalizeCorpusTags(form.tagsInput)
+      changes.tags = nextTags
+      changes.topic = nextTags[0] || ''
     }
     setBusy(true)
     try {
@@ -161,6 +167,7 @@ export function CorpusEditDialog({ item, deleting, onClose, onConfirm }) {
           <label>来源<input value={form.source} onChange={e => setForm(f => ({ ...f, source: e.target.value }))} /></label>
           <label>会话或窗口标题<input value={form.originTitle} onChange={e => setForm(f => ({ ...f, originTitle: e.target.value }))} /></label>
           <label>原文链接<input value={form.originUrl} onChange={e => setForm(f => ({ ...f, originUrl: e.target.value }))} /></label>
+          <label>标签（逗号或空格分隔）<input placeholder="例如：AI 产品 口播素材" value={form.tagsInput} onChange={e => setForm(f => ({ ...f, tagsInput: e.target.value }))} /></label>
           <label>语境<textarea rows={2} value={form.context} onChange={e => setForm(f => ({ ...f, context: e.target.value }))} /></label>
         </>
       )}
@@ -190,7 +197,7 @@ export function CorpusDetailBody({
   onRetryNote,
   onOpenOrigin,
   onRepairContext,
-  onTopicBlur,
+  onTagsChange,
   onAskNoe,
   onInsert,
   onCopy,
@@ -201,11 +208,27 @@ export function CorpusDetailBody({
   onClose,
   autoFocusNote,
 }) {
-  const [topicDraft, setTopicDraft] = useState(q.topic || '')
+  const [tagInput, setTagInput] = useState('')
+  const tags = useMemo(() => getCorpusTags(q), [q.id, q.tags, q.topic])
   const inputRef = useRef(null)
   const ctxRef = useRef(null)
 
-  useEffect(() => { setTopicDraft(q.topic || '') }, [q.id, q.topic])
+  useEffect(() => { setTagInput('') }, [q.id])
+
+  const commitAddTags = raw => {
+    const added = normalizeCorpusTags(raw)
+    if (!added.length) { setTagInput(''); return }
+    const next = normalizeCorpusTags([...tags, ...added])
+    setTagInput('')
+    if (next.length !== tags.length || next.some((t, i) => t !== tags[i])) {
+      onTagsChange?.(q, next)
+    }
+  }
+
+  const removeTag = tag => {
+    const next = tags.filter(t => t !== tag)
+    onTagsChange?.(q, next)
+  }
   useLayoutEffect(() => {
     const el = inputRef.current
     if (!el) return
@@ -283,21 +306,48 @@ export function CorpusDetailBody({
           )}
         </div>
       )}
-      <div className="popover-topic-row">
-        <span className="popover-topic-label">#</span>
-        <input
-          type="text"
-          className="popover-topic-input"
-          maxLength={32}
-          placeholder="添加主题标签…"
-          value={topicDraft}
-          onChange={e => setTopicDraft(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.blur() } }}
-          onBlur={() => {
-            const next = topicDraft.trim()
-            if (next !== (q.topic || '')) onTopicBlur(q, next)
-          }}
-        />
+      <div className="nf-drawer-tags-box">
+        <div className="nf-tag-pills">
+          {tags.map(tag => (
+            <span key={tag} className="nf-tag-pill">
+              <span>#{tag}</span>
+              <button
+                type="button"
+                aria-label={`移除标签 ${tag}`}
+                onClick={e => { e.stopPropagation(); removeTag(tag) }}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+          <input
+            type="text"
+            className="nf-tag-inline-input"
+            maxLength={48}
+            placeholder={tags.length ? '继续添加标签…' : '添加标签（回车或逗号）…'}
+            value={tagInput}
+            onChange={e => {
+              const val = e.target.value
+              if (/[,，]/.test(val)) {
+                commitAddTags(val)
+              } else {
+                setTagInput(val)
+              }
+            }}
+            onKeyDown={e => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                if (tagInput.trim()) commitAddTags(tagInput)
+              } else if (e.key === 'Backspace' && !tagInput && tags.length) {
+                removeTag(tags[tags.length - 1])
+              }
+            }}
+            onBlur={() => {
+              if (tagInput.trim()) commitAddTags(tagInput)
+            }}
+          />
+        </div>
       </div>
       {backlinks.length > 0 && (
         <div className="popover-backlinks">
