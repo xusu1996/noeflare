@@ -10,7 +10,6 @@ import { useWorkbenchVersion, notifyWorkbench, getWorkbenchBrowserState, extract
 import { toast, report, run, openMenu } from './ui.js'
 import { fmtShortcut } from './platform.js'
 import { PartnerAvatar, parsePartnerAvatar } from './BrandMark.jsx'
-import { MotionSwitch } from './motion.js'
 import { openImageLightbox, SentImageStrip } from './ImageLightbox.jsx'
 import {
   Btn, ModelPicker, EffortPicker, PolicyPicker,
@@ -25,7 +24,7 @@ import {
 
 const WORK_MODE_OPTIONS = [
   { id: 'chat', label: '单聊', title: '单聊模式', detail: '最快最省 · 不拉起分身', icon: MessageSquare },
-  { id: 'subagent', label: '子智能体', title: '子智能体模式', detail: '按需静默调度专职分身', icon: Cpu },
+  { id: 'subagent', label: '子母', title: '子母模式', detail: '按需静默派出专职分身', icon: Cpu },
   { id: 'swarm', label: '蜂巢', title: '蜂巢模式', detail: '多工位并行 · 右侧实时看板', icon: Network },
 ]
 
@@ -147,19 +146,25 @@ export function NoeCenter({
   }, [connected])
 
   useEffect(() => {
-    if (!connected || !spaceId) return
-    const loadSkills = () => rpc('skill.list', { spaceId }).then(rows => setLiveSkills(Array.isArray(rows) ? rows : [])).catch(() => {})
+    if (!connected) return
     const loadMcpExtras = () => {
       rpc('mcp.resources').then(rows => setMcpResources(Array.isArray(rows) ? rows : [])).catch(() => {})
       rpc('mcp.prompts').then(rows => setMcpPrompts(Array.isArray(rows) ? rows : [])).catch(() => {})
     }
-    loadSkills()
     loadMcpExtras()
-    window.addEventListener('skills-changed', loadSkills)
     window.addEventListener('nf-ext-changed', loadMcpExtras)
     return () => {
-      window.removeEventListener('skills-changed', loadSkills)
       window.removeEventListener('nf-ext-changed', loadMcpExtras)
+    }
+  }, [connected])
+
+  useEffect(() => {
+    if (!connected || !spaceId) return
+    const loadSkills = () => rpc('skill.list', { spaceId }).then(rows => setLiveSkills(Array.isArray(rows) ? rows : [])).catch(() => {})
+    loadSkills()
+    window.addEventListener('skills-changed', loadSkills)
+    return () => {
+      window.removeEventListener('skills-changed', loadSkills)
     }
   }, [connected, spaceId])
 
@@ -174,8 +179,12 @@ export function NoeCenter({
     const grp = group(spaceId, null)
     grp.current = activeSessionId
     const rec = record(grp, activeSessionId)
-    load(rec)
-    list(grp).catch(e => { if (gen === loadGen.current) setErr(describeError(e)) })
+    if (!rec.loadedOnce && !rec.loading) {
+      load(rec)
+    }
+    if (!grp.listRevision) {
+      list(grp).catch(e => { if (gen === loadGen.current) setErr(describeError(e)) })
+    }
     return () => { loadGen.current++ }
   }, [connected, spaceId, activeSessionId])
 
@@ -189,10 +198,8 @@ export function NoeCenter({
   const hasSwarmActivity = !!(swarmState && (swarmState.tasks.length > 0 || swarmState.workMode === 'swarm'))
   const sessionMeta = cachedPartnerSessions.find(s => s.id === activeSessionId)
   const expectedTurns = (sessionMeta?.turns ?? (activeSessionId === partner.activeSessionId ? partner.turns : 0)) || 0
-  // Prevent empty-frame flash of centered home when switching to a partner whose session has turns or hasn't finished its first read
-  const isSessionLoading = connected && !!activeSessionId && !r?.readError && !working && events.length === 0 && (
-    expectedTurns > 0 || !r?.loadedOnce || !!r?.loading
-  )
+  // Only show loading skeleton when the session actually has saved turns waiting to read (never flash blank for 0-turn partners)
+  const isSessionLoading = connected && !!activeSessionId && !r?.readError && !working && events.length === 0 && expectedTurns > 0 && !r?.loadedOnce
   const isCenteredHome = !working && !isSessionLoading && events.length === 0 && !r?.readError && !r?.pendingText
   const groupedBlocks = useMemo(() => groupTurnEvents(events), [events])
   const turnAnchors = useMemo(() => {
@@ -612,7 +619,7 @@ export function NoeCenter({
     >
       {chatHeaderJSX}
 
-      <MotionSwitch switchKey={partner.id} variant="fade" className="nf-center-fade-wrap">
+      <div className="nf-center-fade-wrap">
       {isCenteredHome ? (
         <div className="nf-home-stage">
           <div className="nf-home-inner">
@@ -816,7 +823,7 @@ export function NoeCenter({
           {composerJSX}
         </>
       )}
-      </MotionSwitch>
+      </div>
 
       {pendingInteraction && <InteractionDialog key={pendingInteraction.id} item={pendingInteraction} />}
     </div>

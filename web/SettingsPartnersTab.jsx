@@ -72,11 +72,11 @@ const WORK_MODE_PRESETS = [
   },
   {
     id: 'subagent',
-    name: '子智能体模式',
+    name: '子母模式',
     slug: 'subagent',
     icon: Cpu,
     isRecommended: true,
-    summary: '主伙伴按需在后台静默调度专职分身（调研采集、逻辑核查、多形态衍生、界面分发）干完即回收，前台始终保持单一对话体验。',
+    summary: '主伙伴作为母体按需在后台静默派出专职分身（调研采集、逻辑核查、多形态衍生、界面分发）干完即回收，前台始终保持单一对话体验。',
     details: {
       whenToUse: '绝大多数写作与研究对话的默认选择，兼顾效率与深度。',
       behavior: [

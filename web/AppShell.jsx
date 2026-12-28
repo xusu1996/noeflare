@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useSyncExternalStore, startTransition } from 'react'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { $, dialog, run, toast } from './ui.js'
@@ -370,7 +370,9 @@ export function AppShell() {
 
   const selectPartner = useCallback((pid = 'noe') => {
     const nextPid = pid || 'noe'
-    setActivePartnerId(nextPid)
+    startTransition(() => {
+      setActivePartnerId(nextPid)
+    })
     const targetP = (noe.partners || []).find(p => p.id === nextPid)
     if (targetP) prewarmPartnerSessions([targetP]).catch(() => {})
     else noe.listPartnerSessions?.(nextPid).catch(() => {})

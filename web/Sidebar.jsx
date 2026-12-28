@@ -332,31 +332,37 @@ export function Sidebar({
                   </button>
                 )}
 
-                <MotionSwitch
-                  switchKey={activePartner.id}
-                  direction={partnerDir}
-                  variant="slide"
-                  className="nf-partner-avatar-slot"
+                <button
+                  type="button"
+                  className={
+                    'nf-partner-hero-avatar'
+                    + (mode === 'partner' ? ' is-active' : '')
+                    + (isFullBleedAv ? ' is-full' : '')
+                  }
+                  title={sidebarFlow === 'dialogue' ? `聚焦与 ${activePartner.name} 的对话` : `切换到与 ${activePartner.name} 对话`}
+                  onClick={handleAvatarClick}
+                  onContextMenu={openAvatarMenu}
                 >
-                  <button
-                    type="button"
-                    className={
-                      'nf-partner-hero-avatar'
-                      + (mode === 'partner' ? ' is-active' : '')
-                      + (isFullBleedAv ? ' is-full' : '')
-                    }
-                    title={sidebarFlow === 'dialogue' ? `聚焦与 ${activePartner.name} 的对话` : `切换到与 ${activePartner.name} 对话`}
-                    onClick={handleAvatarClick}
-                    onContextMenu={openAvatarMenu}
+                  <span
+                    className="nf-partner-avatar-track"
+                    style={{ transform: `translate3d(-${activePartnerIdx * 100}%, 0, 0)` }}
                   >
-                    <PartnerAvatar
-                      avatar={activePartner.avatar || 'core'}
-                      name={activePartner.name}
-                      size={isFullBleedAv ? 48 : 28}
-                      interactive={false}
-                    />
-                  </button>
-                </MotionSwitch>
+                    {partners.map(p => {
+                      const avInfo = parsePartnerAvatar(p.avatar || 'core')
+                      const full = avInfo.kind === 'image' || avInfo.kind === 'shape' || avInfo.kind === 'emoji'
+                      return (
+                        <span key={p.id} className={'nf-partner-avatar-cell' + (full ? ' is-full' : '')}>
+                          <PartnerAvatar
+                            avatar={p.avatar || 'core'}
+                            name={p.name}
+                            size={full ? 48 : 28}
+                            interactive={false}
+                          />
+                        </span>
+                      )
+                    })}
+                  </span>
+                </button>
 
                 {partners.length > 1 && (
                   <button
@@ -373,23 +379,28 @@ export function Sidebar({
             )
           })()}
 
-          <MotionSwitch
-            switchKey={activePartner.id}
-            direction={partnerDir}
-            variant="slide"
-            className="nf-partner-meta-slot"
-          >
-            <button
-              type="button"
-              className="nf-partner-hero-meta"
-              onClick={handleAvatarClick}
-              onContextMenu={openAvatarMenu}
-              title={activePartner.role || '创作伙伴'}
+          <div className="nf-partner-meta-viewport">
+            <div
+              className="nf-partner-meta-track"
+              style={{ transform: `translate3d(-${activePartnerIdx * 100}%, 0, 0)` }}
             >
-              <strong>{activePartner.name}</strong>
-              {activePartner.role && <small>{activePartner.role}</small>}
-            </button>
-          </MotionSwitch>
+              {partners.map(p => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="nf-partner-hero-meta nf-partner-meta-cell"
+                  tabIndex={p.id === activePartner.id ? 0 : -1}
+                  aria-hidden={p.id !== activePartner.id}
+                  onClick={handleAvatarClick}
+                  onContextMenu={openAvatarMenu}
+                  title={p.role || '创作伙伴'}
+                >
+                  <strong>{p.name}</strong>
+                  {p.role && <small>{p.role}</small>}
+                </button>
+              ))}
+            </div>
+          </div>
 
           {partners.length > 1 && (
             <div className="nf-partner-dots" role="tablist" aria-label="选择伙伴">

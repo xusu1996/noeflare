@@ -23,7 +23,7 @@ const TABS = [
   ['general', '通用', IconSettings, '账号 名称 简介 步骤 折叠 收起 快捷键 录屏 OCR 权限'],
   ['appearance', '外观', Palette, '主题 浅色 深色 图标 字体 字号 行高 启动画面 排版'],
   ['memory', '创作偏好', IconNoeSpark, '档案 约定 AGENTS.md 提示词 文风 profile 语速 口播'],
-  ['partners', '伙伴与模式', Users, '伙伴 模式 工作模式 单聊 子智能体 蜂巢 swarm partner subagent Noe 灵魂 AGENTS 模型 路由'],
+  ['partners', '伙伴与模式', Users, '伙伴 模式 工作模式 单聊 子母 子智能体 蜂巢 swarm partner subagent Noe 灵魂 AGENTS 模型 路由'],
   ['ai', '模型供应商', Cpu, '模型 DeepSeek Gemini Magpie 密钥 API 用量 上下文 1M 压缩 自定义'],
   ['plugins', '插件', Puzzle, '插件 技能 skill SKILL.md 飞书 QQ 邮箱 开关 导入 自定义 共享'],
   ['tools', '工具', Wrench, '工具 MCP 外部 内置 浏览器 联网 搜索 命令 终端 文件 语料 备注 权限 自主 协作'],

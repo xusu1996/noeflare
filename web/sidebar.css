@@ -354,12 +354,56 @@ body:not(.platform-darwin) .nf-side-top { padding-left: 12px; }
   height: 52px;
   border-radius: 50%;
   flex: none;
-  display: grid;
-  place-items: center;
+  padding: 0;
+  overflow: hidden;
+  display: block;
+  position: relative;
   background: color-mix(in srgb, var(--point-soft) 68%, var(--panel));
   border: 1.5px solid color-mix(in srgb, var(--point-border) 78%, var(--line));
   box-shadow: 0 3px 12px rgba(24, 21, 18, 0.06);
-  transition: transform var(--dur-base) var(--ease-settle), border-color var(--dur-fast), box-shadow var(--dur-fast);
+  transition: transform var(--dur-base) var(--ease-settle), border-color var(--dur-fast), box-shadow var(--dur-fast), background-color var(--dur-fast);
+}
+.nf-partner-avatar-track {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+.nf-partner-avatar-cell {
+  flex: 0 0 100%;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+}
+.nf-partner-avatar-cell.is-full .nf-partner-av-shape,
+.nf-partner-avatar-cell.is-full .nf-partner-av-emoji,
+.nf-partner-avatar-cell.is-full .nf-partner-av-img-wrap {
+  width: 100% !important;
+  height: 100% !important;
+  border: 0 !important;
+}
+.nf-partner-meta-viewport {
+  width: 100%;
+  max-width: 196px;
+  overflow: hidden;
+}
+.nf-partner-meta-track {
+  display: flex;
+  width: 100%;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+.nf-partner-meta-cell {
+  flex: 0 0 100%;
+  width: 100%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .nf-partner-avatar-track,
+  .nf-partner-meta-track {
+    transition: none;
+  }
 }
 .nf-partner-hero-avatar:hover {
   transform: translateY(-1px) scale(1.03);

@@ -46,7 +46,7 @@ function formatElapsed(startMs: number, endMs: number): string {
 function modeBadgeLabel(workMode: string): string {
   if (workMode === 'swarm') return '蜂巢模式'
   if (workMode === 'chat') return '单聊模式'
-  return '子智能体协同'
+  return '子母模式'
 }
 
 function feedKindLabel(kind: SwarmFeedEntry['kind']): string {
