@@ -466,12 +466,12 @@
   background: rgba(0, 0, 0, 0.46);
 }
 .nf-nc-stage {
-  width: min(580px, 100%);
+  width: min(760px, 100%);
   pointer-events: auto;
 }
 .nf-nc-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 18px;
 }
 .nf-nc-card {
@@ -598,8 +598,8 @@
 .nf-nc-card.is-disabled .nf-nc-meta small {
   color: var(--faint);
 }
-@media (max-width: 640px) {
-  .nf-nc-grid { grid-template-columns: 1fr; }
-  .nf-nc-card { height: 140px; }
+@media (max-width: 720px) {
+  .nf-nc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nf-nc-card { height: 168px; }
 }
 

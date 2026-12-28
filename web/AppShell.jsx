@@ -298,10 +298,17 @@ export function AppShell() {
 
   const createWorkPage = useCallback(async (kind = 'article', _opts = {}) => {
     const targetSpaceId = noe.connected ? WORKBENCH_SPACE_ID : 'local'
+    const defaultTitle = kind === 'image_text'
+      ? '未命名图文'
+      : (kind === 'video' || kind === 'script')
+        ? '未命名视频'
+        : kind === 'short_post'
+          ? '未命名短文'
+          : '未命名文稿'
     if (noe.connected) {
       const w = d.openBlankDraft(kind, WORKBENCH_SPACE_ID, '')
       if (w?.id) {
-        openWorkPage(WORKBENCH_SPACE_ID, 'local:' + w.id, kind === 'script' ? '未命名脚本' : '未命名文稿', {
+        openWorkPage(WORKBENCH_SPACE_ID, 'local:' + w.id, defaultTitle, {
           skipOpenWork: true,
           openSessionSheet: false,
           hideFloatBar: false,
@@ -313,7 +320,7 @@ export function AppShell() {
     d.create(kind)
     const localDoc = d.current
     if (localDoc?.id) {
-      openWorkPage(targetSpaceId, 'local:' + localDoc.id, localDoc.title || '未命名文稿', {
+      openWorkPage(targetSpaceId, 'local:' + localDoc.id, localDoc.title || defaultTitle, {
         skipOpenWork: true,
         openSessionSheet: false,
         hideFloatBar: false,
@@ -818,7 +825,7 @@ export function AppShell() {
       <NewCreationModal
         open={newCreationOpen}
         onClose={() => setNewCreationOpen(false)}
-        onSelectArticle={() => run(() => createWorkPage('article'))}
+        onSelectKind={kind => run(() => createWorkPage(kind))}
       />
       <OverlayHost />
     </>

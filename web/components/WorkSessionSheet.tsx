@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  ArrowUp, ChevronDown, Ellipsis, GitFork, MessageSquare, Minus,
+  ArrowUp, ChevronDown, Ellipsis, GitFork, MessageSquare,
   Paperclip, Plus, Quote, RotateCcw, Square, X, Globe
 } from 'lucide-react'
 import { desk as d } from '../services/desk.js'
@@ -43,7 +43,7 @@ export interface WorkSessionSheetProps {
   onSelectSessionId: (id: string | null) => void
   onMaterialized?: (newWorkId: string, spaceId: string) => void
   onCollapseToFloat: () => void
-  onCloseAll: () => void
+  onCloseAll?: () => void
 }
 
 /**
@@ -59,7 +59,6 @@ export function WorkSessionSheet({
   onSelectSessionId,
   onMaterialized,
   onCollapseToFloat,
-  onCloseAll,
 }: WorkSessionSheetProps) {
   useHub()
   useWorkbenchVersion()
@@ -410,10 +409,7 @@ export function WorkSessionSheet({
               <Ellipsis size={13} />
             </button>
           )}
-          <button type="button" title="收为底部悬浮框 (Esc)" aria-label="收为底部悬浮框" onClick={onCollapseToFloat}>
-            <Minus size={13} />
-          </button>
-          <button type="button" title="关闭对话栏，专注纯手写" aria-label="关闭对话匣" onClick={onCloseAll}>
+          <button type="button" title="收起对话匣 (Esc)" aria-label="收起对话匣" onClick={onCollapseToFloat}>
             <X size={13} />
           </button>
         </div>

@@ -26,16 +26,19 @@ const TABS = [
   ['plugins', '插件', Puzzle, '插件 技能 skill SKILL.md 飞书 QQ 邮箱 开关 导入 自定义 共享'],
   ['tools', '工具', Wrench, '工具 MCP 外部 内置 浏览器 联网 搜索 命令 终端 文件 语料 备注 权限 自主 协作'],
   ['storage', '存储空间', HardDrive, '存储 数据 目录 Obsidian 导出 副本 通道 版本'],
-  ['auto', '自动操作', Globe, '自动操作 浏览器 ego lite 分发 多平台 登录 公众号 知乎 小红书 微博 X publish'],
+  ['auto', '自动操作', Globe, '自动操作 浏览器 ego lite 分发 多平台 登录 公众号 知乎 B站 抖音 小红书 微博 X 即刻 publish'],
   ['im', 'IM 机器人', Bot, 'IM 机器人 微信 扫码 iLink 飞书 Lark 企业微信 Webhook 路由 双模 imbots'],
 ]
 
 const PUBLISH_PLATFORMS = [
   { id: 'wechat_mp', name: '微信公众号', short: '公众号', desc: '创作者后台图文草稿与封面编辑页', color: '#07c160' },
   { id: 'zhihu', name: '知乎专栏', short: '知乎', desc: '专栏文章撰写与排版编辑页', color: '#0066ff' },
+  { id: 'bilibili_article', name: 'B站专栏', short: 'B站', desc: 'B站创作中心专栏撰写与视频稿件页', color: '#fb7299' },
+  { id: 'douyin', name: '抖音创作者', short: '抖音', desc: '创作者服务平台图文与短视频发布页', color: '#2b2b2e' },
   { id: 'xiaohongshu', name: '小红书图文', short: '小红书', desc: '创作者服务平台图文笔记编辑页', color: '#ff2442' },
   { id: 'weibo', name: '微博', short: '微博', desc: '微博网页端长文与短图文发布页', color: '#e6162d' },
   { id: 'x', name: 'X', short: 'X', desc: 'X / Twitter 网页端帖子撰写页', color: '#2b2b2e' },
+  { id: 'jike', name: '即刻', short: '即刻', desc: '即刻网页版观点动态与图文短帖页', color: '#b89600' },
 ]
 
 const FEISHU_DOMAINS = [
@@ -677,7 +680,6 @@ function SettingsAutoTab() {
       ...base,
       name: remote?.name || base.name,
       url: remote?.loginUrl || remote?.url || '',
-      ready: remote?.ready === true || remote?.loggedIn === true,
       disabled: remote?.enabled === false,
     }
   })
@@ -781,7 +783,6 @@ function SettingsAutoTab() {
               <div className="nf-card-meta">
                 <div className="nf-auto-title-line">
                   <span className="nf-label">{p.name}</span>
-                  {p.ready && <span className="nf-status-dot ok">已就绪</span>}
                 </div>
                 <span className="nf-desc">{p.desc}</span>
               </div>
@@ -820,15 +821,15 @@ function normalizeImStatus(raw) {
       defaultTag: String(routing.defaultTag ?? s.defaultTag ?? ''),
     },
     wechat: {
-      connected: Boolean(wx.connected || wx.loggedIn || wx.bound || wx.hasToken || wx.accountId || wx.configured || wx.state === 'connected' || wx.state === 'connecting'),
+      connected: Boolean(wx.configured || wx.accountId || wx.state === 'connected' || wx.state === 'connecting'),
       enabled: Boolean(wx.enabled),
-      running: Boolean(wx.running || wx.polling || wx.state === 'connected' || wx.state === 'connecting'),
+      running: Boolean(wx.state === 'connected' || wx.state === 'connecting'),
       ownerUserId: String(wx.ownerUserId || wx.accountId || ''),
-      expired: Boolean(wx.expired || wx.sessionExpired || wx.state === 'expired'),
+      expired: Boolean(wx.state === 'expired'),
       error: String(wx.error || wx.lastError || ''),
     },
     feishu: {
-      connected: Boolean(fs.connected || fs.running || fs.state === 'connected'),
+      connected: Boolean(fs.state === 'connected'),
       configured: Boolean(fs.configured || fs.appId || fs.hasSecret),
       enabled: Boolean(fs.enabled),
       appId: String(fs.appId || ''),
@@ -839,13 +840,13 @@ function normalizeImStatus(raw) {
             ? fs.allowedOpenIds.split(/[\s,;，；]+/).filter(Boolean)
             : []),
       hasSecret: Boolean(fs.hasSecret || fs.configured),
-      reusedPluginSecret: Boolean(fs.reusedPluginSecret || fs.usingPluginSecret),
+      reusedPluginSecret: Boolean(fs.reusedPluginSecret),
       error: String(fs.error || fs.lastError || ''),
     },
     wecom: {
-      configured: Boolean(wc.configured || wc.hasWebhook || wc.enabled || wc.state === 'connected'),
+      configured: Boolean(wc.configured || wc.enabled || wc.state === 'connected'),
       enabled: Boolean(wc.enabled),
-      webhookHint: String(wc.webhookHint || wc.maskedUrl || ''),
+      webhookHint: String(wc.webhookHint || ''),
       error: String(wc.error || wc.lastError || ''),
     },
     recentLogs: Array.isArray(s.recentLogs) ? s.recentLogs : [],
