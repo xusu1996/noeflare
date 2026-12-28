@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Send, Sparkles, Image as ImageIcon, X, CheckCircle2, AlertCircle, Globe, Loader2 } from 'lucide-react'
+import { Send, Sparkles, Image as ImageIcon, X, CheckCircle2, AlertCircle, Globe, Loader2, RotateCcw } from 'lucide-react'
 import { getPluginHost } from '../workbench/plugin-host.js'
 import { noe } from '../hearth.js'
 import { used } from '../editor.js'
@@ -391,6 +391,7 @@ registerUIPlugin({
         workId: ctx.work?.hlink?.id || '',
         spaceId: ctx.work?.hlink?.spaceId || ctx.work?.spaceId || '',
         title: ctx.host?.works?.name?.(ctx.work) || ctx.work?.title || '',
+        kind: ctx.work?.kind || 'article',
       }),
     },
   ],
@@ -414,6 +415,7 @@ registerUIPlugin({
         workId: ctx.work?.hlink?.id || '',
         spaceId: ctx.work?.hlink?.spaceId || ctx.work?.spaceId || '',
         title: ctx.host?.works?.name?.(ctx.work) || ctx.work?.title || '',
+        kind: ctx.work?.kind || 'article',
       }),
     },
   ],
@@ -428,12 +430,65 @@ registerUIPlugin({
 const CITE_MARKER_RE = /[ \t]*\[@q-[0-9a-z]{4,32}\]/gi
 
 const FALLBACK_PUBLISH_PLATFORMS = [
-  { id: 'wechat_mp', name: '微信公众号', shortName: '公众号', kind: 'longform', maxLength: 20000, supportsHtml: true, description: '登录公众号后台后新建图文，自动填充标题与富文本正文' },
-  { id: 'zhihu', name: '知乎专栏', shortName: '知乎', kind: 'longform', maxLength: 50000, supportsHtml: true, description: '在知乎写文章编辑器填充标题与富文本正文' },
-  { id: 'xiaohongshu', name: '小红书图文', shortName: '小红书', kind: 'short', maxLength: 1000, supportsHtml: false, description: '标题建议 ≤20 字、正文 ≤1000 字，支持附带高清长图' },
-  { id: 'weibo', name: '微博', shortName: '微博', kind: 'short', maxLength: 2000, supportsHtml: false, description: '适合提炼观点摘要与配图短帖' },
-  { id: 'x', name: 'X / Twitter', shortName: 'X', kind: 'short', maxLength: 280, supportsHtml: false, description: '单条建议控制在 280 字符内，长文可先由 Noe 改写' },
+  { id: 'wechat_mp', name: '微信公众号', shortName: '公众号', kind: 'longform', categories: ['article'], maxLength: 20000, supportsHtml: true, supportsImages: true, description: '登录公众号后台后新建图文，自动填充标题与富文本正文' },
+  { id: 'zhihu', name: '知乎专栏', shortName: '知乎', kind: 'longform', categories: ['article'], maxLength: 50000, supportsHtml: true, supportsImages: true, description: '在知乎写文章编辑器填充标题与富文本正文' },
+  { id: 'bilibili_article', name: 'B站专栏', shortName: 'B站专栏', kind: 'longform', categories: ['article', 'video'], maxLength: 50000, supportsHtml: true, supportsImages: true, description: '在 B站专栏编辑器填充标题与富文本正文' },
+  { id: 'douyin', name: '抖音创作者', shortName: '抖音', kind: 'short', categories: ['image_text', 'article', 'video'], maxLength: 1000, supportsHtml: false, supportsImages: true, description: '支持图文作品标题、正文描述与高清配图填充' },
+  { id: 'xiaohongshu', name: '小红书图文', shortName: '小红书', kind: 'short', categories: ['image_text', 'video'], maxLength: 1000, supportsHtml: false, supportsImages: true, description: '标题建议 ≤20 字、正文 ≤1000 字，支持附带高清长图' },
+  { id: 'weibo', name: '微博', shortName: '微博', kind: 'short', categories: ['short_post', 'image_text'], maxLength: 2000, supportsHtml: false, supportsImages: true, description: '适合提炼观点摘要与配图短帖' },
+  { id: 'x', name: 'X / Twitter', shortName: 'X', kind: 'short', categories: ['short_post'], maxLength: 280, supportsHtml: false, supportsImages: true, description: '单条建议控制在 280 字符内，长文可先由 Noe 改写' },
+  { id: 'jike', name: '即刻', shortName: '即刻', kind: 'short', categories: ['short_post', 'image_text'], maxLength: 2000, supportsHtml: false, supportsImages: true, description: '适合观点动态与图文短帖，自动填充动态内容与配图' },
 ]
+
+const FALLBACK_PLATFORM_MAP = new Map(FALLBACK_PUBLISH_PLATFORMS.map(p => [p.id, p]))
+const SHORT_PLATFORM_IDS = new Set(['xiaohongshu', 'weibo', 'x', 'jike', 'douyin'])
+const WORK_CATEGORY_LABELS = {
+  article: '文章',
+  image_text: '图文',
+  video: '视频',
+  short_post: '短文',
+}
+const RECOMMENDED_PLATFORMS_BY_CATEGORY = {
+  article: ['wechat_mp', 'zhihu'],
+  image_text: ['xiaohongshu', 'douyin'],
+  video: ['douyin', 'bilibili_article', 'xiaohongshu'],
+  short_post: ['weibo', 'x', 'jike'],
+}
+
+function normalizeWorkCategory(kind) {
+  if (kind === 'video' || kind === 'script') return 'video'
+  if (kind === 'image_text') return 'image_text'
+  if (kind === 'short_post') return 'short_post'
+  return 'article'
+}
+
+function enrichPlatforms(list) {
+  const src = Array.isArray(list) && list.length ? list : FALLBACK_PUBLISH_PLATFORMS
+  return src.map(p => {
+    const fb = FALLBACK_PLATFORM_MAP.get(p.id)
+    return {
+      ...fb,
+      ...p,
+      categories: Array.isArray(p.categories) && p.categories.length
+        ? p.categories
+        : (fb?.categories || ['article']),
+      maxLength: Number(p.maxLength) || fb?.maxLength || 2000,
+    }
+  })
+}
+
+function isShortPlatform(p) {
+  return !!(p && (p.kind === 'short' || SHORT_PLATFORM_IDS.has(p.id)))
+}
+
+function getRecommendedPlatformIds(platforms, category) {
+  const valid = new Set(platforms.filter(p => p.enabled !== false).map(p => p.id))
+  const preferred = (RECOMMENDED_PLATFORMS_BY_CATEGORY[category] || []).filter(id => valid.has(id))
+  if (preferred.length) return preferred
+  const matched = platforms.filter(p => p.enabled !== false && (p.categories || []).includes(category)).map(p => p.id)
+  if (matched.length) return matched
+  return platforms[0] ? [platforms[0].id] : []
+}
 
 function stripCiteMarkers(raw) {
   const s = String(raw ?? '')
@@ -454,38 +509,72 @@ function openPublishModal(detail = {}) {
 
 export function PublishCenterModal({ open, detail, onClose }) {
   const [platforms, setPlatforms] = useState(FALLBACK_PUBLISH_PLATFORMS)
-  const [platformId, setPlatformId] = useState('wechat_mp')
+  const [workCategory, setWorkCategory] = useState('article')
+  const [selectedIds, setSelectedIds] = useState(['wechat_mp', 'zhihu'])
+  const [activeId, setActiveId] = useState('wechat_mp')
   const [engineInfo, setEngineInfo] = useState({ target: 'auto', egoAvailable: false, egoPath: null, taskSpaceName: 'noeflare-publish', connected: false })
-  const [title, setTitle] = useState('')
-  const [body, setBody] = useState('')
+  const [baseTitle, setBaseTitle] = useState('')
+  const [baseBody, setBaseBody] = useState('')
+  const [draftByPlatform, setDraftByPlatform] = useState({})
   const [removedMarkers, setRemovedMarkers] = useState(0)
   const [images, setImages] = useState([])
   const [targetWork, setTargetWork] = useState(null)
   const [busyAdapt, setBusyAdapt] = useState(false)
+  const [adaptProgress, setAdaptProgress] = useState('')
   const [busyImage, setBusyImage] = useState(false)
   const [busyDispatch, setBusyDispatch] = useState(false)
+  const [dispatchResults, setDispatchResults] = useState([])
   const [notice, setNotice] = useState(null)
 
   const activePlatform = useMemo(
-    () => platforms.find(p => p.id === platformId) || platforms[0] || FALLBACK_PUBLISH_PLATFORMS[0],
-    [platforms, platformId],
+    () => platforms.find(p => p.id === activeId) || platforms[0] || FALLBACK_PUBLISH_PLATFORMS[0],
+    [platforms, activeId],
   )
+
+  const activeOverride = draftByPlatform[activePlatform.id] || null
+  const activeTitle = activeOverride ? activeOverride.title : baseTitle
+  const activeBody = activeOverride ? activeOverride.body : baseBody
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const sameCategoryIds = useMemo(
+    () => platforms.filter(p => (p.categories || []).includes(workCategory)).map(p => p.id),
+    [platforms, workCategory],
+  )
+  const adaptTargetIds = useMemo(() => {
+    const shortSelected = selectedIds.filter(id => isShortPlatform(platforms.find(p => p.id === id)))
+    if (shortSelected.length) return shortSelected
+    return activePlatform?.id ? [activePlatform.id] : []
+  }, [selectedIds, platforms, activePlatform?.id])
 
   useEffect(() => {
     if (!open) return
     let cancelled = false
     setNotice(null)
     setImages([])
+    setDraftByPlatform({})
+    setDispatchResults([])
     setBusyAdapt(false)
+    setAdaptProgress('')
     setBusyImage(false)
     setBusyDispatch(false)
 
     const host = getPluginHost()
+    const applyInitialSelection = (platList, cat) => {
+      const rec = getRecommendedPlatformIds(platList, cat)
+      setSelectedIds(rec)
+      setActiveId(rec[0] || platList[0]?.id || 'wechat_mp')
+    }
+
     ;(async () => {
+      let resolvedCat = normalizeWorkCategory(detail?.kind)
       try {
         const w = await resolveExportWork(detail?.work || host.works.current())
         if (cancelled) return
         setTargetWork(w || null)
+        resolvedCat = normalizeWorkCategory(detail?.kind || w?.kind)
+        setWorkCategory(resolvedCat)
+        applyInitialSelection(FALLBACK_PUBLISH_PLATFORMS, resolvedCat)
+
         const rawTitle = detail?.title ?? (w ? host.works.name(w) : '')
         let rawBody = ''
         if (typeof detail?.markdown === 'string') rawBody = detail.markdown
@@ -493,8 +582,8 @@ export function PublishCenterModal({ open, detail, onClose }) {
         else if (w?.doc) rawBody = exportMarkdown(w, [], false)
         const t = stripCiteMarkers(rawTitle)
         const b = stripCiteMarkers(rawBody)
-        setTitle(t.cleaned)
-        setBody(b.cleaned)
+        setBaseTitle(t.cleaned)
+        setBaseBody(b.cleaned)
         setRemovedMarkers(t.removedCount + b.removedCount)
       } catch (e) {
         if (!cancelled) {
@@ -505,7 +594,14 @@ export function PublishCenterModal({ open, detail, onClose }) {
       try {
         const st = await noe.request('publish.status', {})
         if (cancelled || !st) return
-        if (Array.isArray(st.platforms) && st.platforms.length) setPlatforms(st.platforms)
+        const nextPlatforms = enrichPlatforms(st.platforms)
+        setPlatforms(nextPlatforms)
+        const validIds = new Set(nextPlatforms.map(p => p.id))
+        setSelectedIds(prev => {
+          const kept = prev.filter(id => validIds.has(id))
+          return kept.length ? kept : getRecommendedPlatformIds(nextPlatforms, resolvedCat)
+        })
+        setActiveId(prev => (validIds.has(prev) ? prev : (nextPlatforms[0]?.id || 'wechat_mp')))
         setEngineInfo({
           target: st.target || 'auto',
           egoAvailable: !!st.egoAvailable,
@@ -523,29 +619,108 @@ export function PublishCenterModal({ open, detail, onClose }) {
     return () => { cancelled = true }
   }, [open, detail])
 
-  const liveClean = useMemo(() => stripCiteMarkers(body), [body])
+  const liveClean = useMemo(() => stripCiteMarkers(activeBody), [activeBody])
 
-  async function handleAdapt() {
-    if (busyAdapt) return
+  function getEffectiveDraft(pid) {
+    const ov = draftByPlatform[pid]
+    if (ov) return { title: ov.title, body: ov.body, adapted: !!ov.adapted, customized: !!ov.customized }
+    return { title: baseTitle, body: baseBody, adapted: false, customized: false }
+  }
+
+  function togglePlatformSelected(pid) {
+    setSelectedIds(prev => (prev.includes(pid) ? prev.filter(id => id !== pid) : [...prev, pid]))
+  }
+
+  function updateActiveDraft(patch) {
+    const pid = activePlatform.id
+    setDraftByPlatform(prev => {
+      const cur = prev[pid] || { title: baseTitle, body: baseBody, adapted: false }
+      return {
+        ...prev,
+        [pid]: {
+          ...cur,
+          ...patch,
+          customized: true,
+        },
+      }
+    })
+  }
+
+  function resetActiveDraft() {
+    const pid = activePlatform.id
+    setDraftByPlatform(prev => {
+      if (!(pid in prev)) return prev
+      const next = { ...prev }
+      delete next[pid]
+      return next
+    })
+    setNotice({ type: 'ok', text: `已恢复「${activePlatform.name}」为当前主稿内容。` })
+  }
+
+  async function handleAdaptSelected() {
+    if (busyAdapt || busyDispatch) return
+    const targets = adaptTargetIds.filter(Boolean)
+    if (!targets.length) {
+      setNotice({ type: 'error', text: '请先选择至少一个平台' })
+      return
+    }
+    const cleanBaseTitle = stripCiteMarkers(baseTitle).cleaned
+    const cleanBaseBody = stripCiteMarkers(baseBody).cleaned
+    if (!cleanBaseTitle && !cleanBaseBody) {
+      setNotice({ type: 'error', text: '当前主稿为空，请先写点内容再适配' })
+      return
+    }
     setBusyAdapt(true)
     setNotice(null)
+    const okNames = []
+    const failParts = []
+    const updates = {}
+
     try {
-      const res = await noe.request('publish.adapt', {
-        platformId,
-        workId: detail?.workId || targetWork?.hlink?.id || '',
-        spaceId: detail?.spaceId || targetWork?.hlink?.spaceId || targetWork?.spaceId || '',
-        title,
-        content: liveClean.cleaned,
-      })
-      if (res?.title !== undefined) setTitle(res.title)
-      const tagsLine = Array.isArray(res?.tags) && res.tags.length
-        ? '\n\n' + res.tags.map(t => `#${String(t).replace(/^#+/, '')}`).join(' ')
-        : ''
-      if (res?.text) setBody(String(res.text).trim() + tagsLine)
-      setNotice({ type: 'ok', text: `Noe 已按「${activePlatform.name}」风格改写完成（${res?.model || '默认模型'}）。` })
-    } catch (e) {
-      setNotice({ type: 'error', text: e?.message || '智能改写失败，请检查模型供应商设置' })
+      for (let i = 0; i < targets.length; i++) {
+        const pid = targets[i]
+        const pInfo = platforms.find(p => p.id === pid)
+        const pName = pInfo?.name || pid
+        setAdaptProgress(`适配中 ${i + 1}/${targets.length} · ${pInfo?.shortName || pName}`)
+        try {
+          const res = await noe.request('publish.adapt', {
+            platformId: pid,
+            workId: detail?.workId || targetWork?.hlink?.id || '',
+            spaceId: detail?.spaceId || targetWork?.hlink?.spaceId || targetWork?.spaceId || '',
+            title: cleanBaseTitle,
+            content: cleanBaseBody,
+          })
+          const nextTitle = res?.title !== undefined ? String(res.title) : cleanBaseTitle
+          const tagsLine = Array.isArray(res?.tags) && res.tags.length
+            ? '\n\n' + res.tags.map(t => `#${String(t).replace(/^#+/, '')}`).join(' ')
+            : ''
+          const nextBody = res?.text ? (String(res.text).trim() + tagsLine) : cleanBaseBody
+          updates[pid] = {
+            title: nextTitle,
+            body: nextBody,
+            adapted: true,
+            customized: false,
+          }
+          okNames.push(pInfo?.shortName || pName)
+        } catch (e) {
+          failParts.push(`${pInfo?.shortName || pName}（${e?.message || '适配失败'}）`)
+        }
+      }
+
+      if (Object.keys(updates).length) {
+        setDraftByPlatform(prev => ({ ...prev, ...updates }))
+        if (!updates[activeId]) setActiveId(Object.keys(updates)[0])
+      }
+
+      if (okNames.length && !failParts.length) {
+        setNotice({ type: 'ok', text: `Noe 已为「${okNames.join('、')}」生成专属草稿（未改动主稿）。` })
+      } else if (okNames.length && failParts.length) {
+        setNotice({ type: 'warn', text: `已适配：${okNames.join('、')}；部分失败：${failParts.join('；')}` })
+      } else {
+        setNotice({ type: 'error', text: `智能适配失败：${failParts.join('；')}` })
+      }
     } finally {
+      setAdaptProgress('')
       setBusyAdapt(false)
     }
   }
@@ -568,7 +743,7 @@ export function PublishCenterModal({ open, detail, onClose }) {
         return
       }
       setImages(prev => (prev.includes(res.filePath) ? prev : [...prev, res.filePath]))
-      setNotice({ type: 'ok', text: '已生成高清长图并加入配图列表。' })
+      setNotice({ type: 'ok', text: '已生成高清长图，将随所选平台一并传递。' })
     } catch (e) {
       setNotice({ type: 'error', text: e?.message || '生成长图失败' })
     } finally {
@@ -576,32 +751,61 @@ export function PublishCenterModal({ open, detail, onClose }) {
     }
   }
 
-  async function handleDispatch() {
-    if (busyDispatch) return
-    const t = stripCiteMarkers(title)
-    const b = stripCiteMarkers(body)
-    if (!t.cleaned && !b.cleaned) {
-      setNotice({ type: 'error', text: '请先填写标题或正文' })
-      return
-    }
-    setBusyDispatch(true)
-    setNotice(null)
-    try {
-      const res = await noe.request('publish.dispatch', {
-        platformId,
+  async function handleDispatchBatch() {
+    if (busyDispatch || !selectedIds.length) return
+    const orderedIds = platforms.map(p => p.id).filter(id => selectedSet.has(id))
+    const items = orderedIds.map(pid => {
+      const dft = getEffectiveDraft(pid)
+      const t = stripCiteMarkers(dft.title)
+      const b = stripCiteMarkers(dft.body)
+      return {
+        platformId: pid,
         title: t.cleaned,
         markdown: b.cleaned,
         text: b.cleaned,
         images,
-      })
+      }
+    })
+    const nonEmpty = items.filter(it => it.title || it.text)
+    if (!nonEmpty.length) {
+      setNotice({ type: 'error', text: '所选平台的标题和正文都为空，请先填写内容' })
+      return
+    }
+    setBusyDispatch(true)
+    setDispatchResults([])
+    setNotice(null)
+    try {
+      const res = await noe.request('publish.dispatchBatch', { items: nonEmpty })
+      const rawResults = Array.isArray(res?.results) ? res.results : []
+      if (!rawResults.length && res?.ok === false) {
+        throw new Error(res?.message || '批量填充未返回有效结果')
+      }
+      setDispatchResults(rawResults)
       const engineLabel = res?.engine === 'ego' ? 'ego lite' : '内置浏览器'
+      const filledCount = rawResults.filter(r => r?.ok && !r?.needsLogin).length
+      const loginCount = rawResults.filter(r => r?.needsLogin).length
+      const failCount = rawResults.filter(r => !r?.ok).length
+      const parts = []
+      if (filledCount) parts.push(`${filledCount} 个已填充`)
+      if (loginCount) parts.push(`${loginCount} 个待登录`)
+      if (failCount) parts.push(`${failCount} 个失败`)
+      const summary = parts.length
+        ? `已通过 ${engineLabel} 处理 ${rawResults.length} 个平台：${parts.join(' · ')}`
+        : `已发送到 ${engineLabel} 处理 ${nonEmpty.length} 个平台（不会自动点击发布按钮）。`
       setNotice({
-        type: res?.needsLogin ? 'warn' : 'ok',
-        text: res?.message || `已发送到 ${engineLabel} 填充「${activePlatform.name}」草稿（不会自动点击发布按钮）。`,
+        type: failCount > 0 && filledCount === 0 ? 'error' : (loginCount > 0 || failCount > 0 ? 'warn' : 'ok'),
+        text: summary,
       })
-      toast(res?.message || `已发送到 ${engineLabel}`)
+      toast(summary)
     } catch (e) {
-      setNotice({ type: 'error', text: e?.message || '发送到浏览器失败，请确认发布服务已就绪' })
+      const rawMsg = e?.message || ''
+      const isUnsupported = e?.code === 'E_METHOD' || /unknown\s+method|not\s+found|不支持.*method|publish\.dispatchBatch/i.test(rawMsg)
+      setNotice({
+        type: 'error',
+        text: isUnsupported
+          ? `当前 Hearth 内核暂不支持批量分发（publish.dispatchBatch）：${rawMsg || '请重启或更新内核后重试'}`
+          : (rawMsg || '批量发送到浏览器失败，请确认发布服务已就绪'),
+      })
     } finally {
       setBusyDispatch(false)
     }
@@ -611,11 +815,16 @@ export function PublishCenterModal({ open, detail, onClose }) {
     ? '内置浏览器（剪贴板兜底）'
     : (engineInfo.egoAvailable ? `ego lite 优先（${engineInfo.taskSpaceName}）` : '内置浏览器兜底（未检测到 ego lite）')
 
+  const isSelectedShortAny = selectedIds.some(id => isShortPlatform(platforms.find(p => p.id === id)))
+  const adaptBtnLabel = busyAdapt
+    ? (adaptProgress || '正在适配…')
+    : (isSelectedShortAny ? 'Noe 智能适配已选短平台' : 'Noe 智能适配当前平台')
+
   return (
     <Dialog.Root open={open} onOpenChange={v => { if (!v) onClose() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="nf-radix-backdrop" />
-        <Dialog.Content className="nf-radix-dialog nf-settings-dialog" style={{ width: 'min(680px, 94vw)' }}>
+        <Dialog.Content className="nf-radix-dialog nf-settings-dialog" style={{ width: 'min(720px, 94vw)' }}>
           <div className="nf-sd-head">
             <div className="nf-sd-title-wrap">
               <Globe size={18} style={{ color: 'var(--point)', flex: 'none' }} />
@@ -630,62 +839,168 @@ export function PublishCenterModal({ open, detail, onClose }) {
           </div>
 
           <div className="nf-sd-body" style={{ gap: 12 }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }} role="tablist" aria-label="目标平台">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                当前稿件类型：<strong style={{ color: 'var(--ink)', fontWeight: 600 }}>{WORK_CATEGORY_LABELS[workCategory] || '文章'}</strong>
+                <span style={{ marginLeft: 8, color: 'var(--faint)' }}>勾选加入批量填充，点击平台名切换预览</span>
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  type="button"
+                  className="nf-btn-soft"
+                  style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
+                  onClick={() => {
+                    const next = sameCategoryIds.length ? sameCategoryIds : getRecommendedPlatformIds(platforms, workCategory)
+                    setSelectedIds(next)
+                    if (next.length && !next.includes(activeId)) setActiveId(next[0])
+                  }}
+                >
+                  全选同类
+                </button>
+                <button
+                  type="button"
+                  className="nf-btn-soft"
+                  style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
+                  onClick={() => setSelectedIds(platforms.map(p => p.id))}
+                >
+                  全选
+                </button>
+                <button
+                  type="button"
+                  className="nf-btn-soft"
+                  style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
+                  disabled={!selectedIds.length}
+                  onClick={() => setSelectedIds([])}
+                >
+                  清空
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }} role="group" aria-label="目标平台">
               {platforms.map(p => {
-                const active = p.id === platformId
+                const isActive = p.id === activePlatform.id
+                const isChecked = selectedSet.has(p.id)
+                const ov = draftByPlatform[p.id]
+                const isAdapted = !!ov?.adapted
+                const isCustomized = !!ov?.customized
                 return (
-                  <button
+                  <div
                     key={p.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => { setPlatformId(p.id); setNotice(null) }}
                     style={{
-                      padding: '6px 12px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '4px 10px 4px 8px',
                       borderRadius: 9,
                       fontSize: 12.5,
-                      fontWeight: active ? 600 : 500,
-                      border: `1px solid ${active ? 'var(--point-border)' : 'var(--line)'}`,
-                      background: active ? 'var(--point-soft)' : 'var(--paper)',
-                      color: active ? 'var(--point)' : 'var(--ink)',
-                      cursor: 'pointer',
+                      fontWeight: isActive ? 600 : 500,
+                      border: `1px solid ${isActive ? 'var(--point-border)' : (isChecked ? 'color-mix(in srgb, var(--point) 32%, var(--line))' : 'var(--line)')}`,
+                      background: isActive ? 'var(--point-soft)' : (isChecked ? 'color-mix(in srgb, var(--point-soft) 45%, var(--paper))' : 'var(--paper)'),
+                      color: isActive ? 'var(--point)' : 'var(--ink)',
                     }}
                   >
-                    {p.name}
-                  </button>
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => togglePlatformSelected(p.id)}
+                      aria-label={`勾选${p.name}`}
+                      style={{ margin: 0, width: 13.5, height: 13.5, accentColor: 'var(--point)', cursor: 'pointer' }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => { setActiveId(p.id); setNotice(null) }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        padding: '1px 0',
+                        fontSize: 'inherit',
+                        fontWeight: 'inherit',
+                        color: 'inherit',
+                        background: 'transparent',
+                        border: 0,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span>{p.shortName || p.name}</span>
+                      {(isAdapted || isCustomized) && (
+                        <span
+                          title={isAdapted && isCustomized ? '已 AI 适配并手动编辑' : (isAdapted ? '已 AI 适配' : '已自定义')}
+                          aria-label={isAdapted ? '已 AI 适配' : '已自定义'}
+                          style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: '50%',
+                            flex: 'none',
+                            background: isAdapted ? 'var(--ok-fg)' : 'var(--point)',
+                          }}
+                        />
+                      )}
+                    </button>
+                  </div>
                 )
               })}
             </div>
 
-            <div style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <span>{activePlatform.description}</span>
-              {(removedMarkers > 0 || liveClean.removedCount > 0) && (
-                <span style={{ color: 'var(--ok-fg)', background: 'var(--ok-bg)', borderRadius: 999, padding: '2px 8px', fontSize: 11, flex: 'none' }}>
-                  已剥离 {removedMarkers + liveClean.removedCount} 处引用标记
-                </span>
-              )}
+            <div style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span>
+                <strong style={{ color: 'var(--ink)', fontWeight: 500, marginRight: 6 }}>{activePlatform.name}</strong>
+                {activePlatform.description}
+              </span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+                {activeOverride && (
+                  <>
+                    <span style={{
+                      fontSize: 11,
+                      padding: '1.5px 7px',
+                      borderRadius: 999,
+                      background: activeOverride.adapted ? 'var(--ok-bg)' : 'var(--point-soft)',
+                      color: activeOverride.adapted ? 'var(--ok-fg)' : 'var(--point)',
+                    }}>
+                      {activeOverride.adapted && activeOverride.customized
+                        ? '已 AI 适配 · 已编辑'
+                        : (activeOverride.adapted ? '已 AI 适配' : '已自定义')}
+                    </span>
+                    <button
+                      type="button"
+                      className="nf-btn-soft"
+                      style={{ height: 22, padding: '0 7px', fontSize: 11 }}
+                      onClick={resetActiveDraft}
+                    >
+                      <RotateCcw size={11} />
+                      <span>恢复主稿</span>
+                    </button>
+                  </>
+                )}
+                {(removedMarkers > 0 || liveClean.removedCount > 0) && (
+                  <span style={{ color: 'var(--ok-fg)', background: 'var(--ok-bg)', borderRadius: 999, padding: '2px 8px', fontSize: 11, flex: 'none' }}>
+                    已剥离 {removedMarkers + liveClean.removedCount} 处引用标记
+                  </span>
+                )}
+              </div>
             </div>
 
             <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12, color: 'var(--muted)' }}>
-              <span>标题{activePlatform.id === 'x' || activePlatform.id === 'weibo' ? '（该平台可选）' : ''}</span>
+              <span>标题{activePlatform.id === 'x' || activePlatform.id === 'weibo' || activePlatform.id === 'jike' ? '（该平台可选）' : ''}</span>
               <input
-                value={title}
-                onChange={e => setTitle(e.target.value)}
-                placeholder="输入分发标题…"
+                value={activeTitle}
+                onChange={e => updateActiveDraft({ title: e.target.value })}
+                placeholder={`输入「${activePlatform.name}」分发标题…`}
               />
             </label>
 
             <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12, color: 'var(--muted)' }}>
               <span style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>正文预览与编辑（已自动清理 [@q-…] 标记）</span>
+                <span>「{activePlatform.shortName || activePlatform.name}」草稿预览与编辑（独立保存，不改主稿）</span>
                 <span style={{ fontVariantNumeric: 'tabular-nums', color: liveClean.cleaned.length > activePlatform.maxLength ? 'var(--point)' : 'var(--faint)' }}>
                   {liveClean.cleaned.length} / {activePlatform.maxLength}
                 </span>
               </span>
               <textarea
-                rows={9}
-                value={body}
-                onChange={e => setBody(e.target.value)}
+                rows={8}
+                value={activeBody}
+                onChange={e => updateActiveDraft({ body: e.target.value })}
                 placeholder="正文内容…"
                 style={{ fontFamily: 'inherit', fontSize: 13 }}
               />
@@ -695,11 +1010,11 @@ export function PublishCenterModal({ open, detail, onClose }) {
               <button
                 type="button"
                 className="nf-btn-soft"
-                onClick={handleAdapt}
-                disabled={busyAdapt || busyDispatch}
+                onClick={handleAdaptSelected}
+                disabled={busyAdapt || busyDispatch || !adaptTargetIds.length}
               >
                 {busyAdapt ? <Loader2 size={13} className="nf-spin" /> : <Sparkles size={13} />}
-                <span>Noe 智能生成短图文</span>
+                <span>{adaptBtnLabel}</span>
               </button>
               <button
                 type="button"
@@ -747,6 +1062,58 @@ export function PublishCenterModal({ open, detail, onClose }) {
               </div>
             )}
 
+            {dispatchResults.length > 0 && (
+              <div
+                aria-label="各平台填充回执"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  padding: '9px 11px',
+                  borderRadius: 10,
+                  background: 'var(--pale)',
+                  border: '1px solid var(--line-soft)',
+                }}
+              >
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>本次分发回执</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {dispatchResults.map((r, idx) => {
+                    const pInfo = platforms.find(p => p.id === r?.platformId) || FALLBACK_PLATFORM_MAP.get(r?.platformId)
+                    const pLabel = pInfo?.shortName || pInfo?.name || r?.platformId || `平台${idx + 1}`
+                    const isFail = !r?.ok
+                    const needsLogin = !!r?.needsLogin
+                    const copied = !!r?.clipboardCopied
+                    const filled = r?.ok && !needsLogin && (r?.filledTitle || r?.filledBody || !copied)
+                    const statusBg = isFail ? 'var(--point-soft)' : (needsLogin ? 'var(--paper)' : 'var(--ok-bg)')
+                    const statusFg = isFail ? 'var(--point)' : (needsLogin ? 'var(--ink)' : 'var(--ok-fg)')
+                    return (
+                      <div
+                        key={r?.platformId || idx}
+                        title={r?.message || r?.error || ''}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          padding: '3px 9px',
+                          borderRadius: 999,
+                          fontSize: 11.5,
+                          background: statusBg,
+                          color: statusFg,
+                          border: `1px solid ${isFail ? 'var(--point-border)' : 'var(--line-soft)'}`,
+                        }}
+                      >
+                        <strong>{pLabel}</strong>
+                        {isFail && <span>✕ {r?.message || r?.error || '填充失败'}</span>}
+                        {!isFail && needsLogin && <span>⚠ 待登录</span>}
+                        {!isFail && !needsLogin && filled && <span>✓ 已填充</span>}
+                        {copied && <span>{needsLogin || filled ? '· 已复制剪贴板' : '已复制剪贴板'}</span>}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
             {notice && (
               <div
                 role="status"
@@ -778,11 +1145,11 @@ export function PublishCenterModal({ open, detail, onClose }) {
               <button
                 type="button"
                 className="nf-btn-soft accent"
-                onClick={handleDispatch}
-                disabled={busyDispatch}
+                onClick={handleDispatchBatch}
+                disabled={busyDispatch || busyAdapt || selectedIds.length === 0}
               >
                 {busyDispatch ? <Loader2 size={13} className="nf-spin" /> : <Send size={13} />}
-                <span>发送到浏览器填充</span>
+                <span>发送到浏览器填充（已选 {selectedIds.length} 个平台）</span>
               </button>
             </div>
           </div>
