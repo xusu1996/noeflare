@@ -26,6 +26,11 @@ export function useWorkbenchShortcuts({
   openWorksGallery,
   openPartner,
   openNewCreation,
+  onToggleOverview,
+  onCycleOverview,
+  onConfirmOverview,
+  onCloseOverview,
+  overviewOpenRef,
 }) {
   useEffect(() => {
     const onOpenSettings = e => openSettings(typeof e.detail === 'string' ? e.detail : 'general')
@@ -140,11 +145,31 @@ export function useWorkbenchShortcuts({
       openNewCreation?.(e.detail?.spaceId || '')
     }
     const onKey = e => {
-      if (e.isComposing) return
+      if (e.isComposing || e.defaultPrevented) return
+      if ((e.metaKey || e.ctrlKey || e.altKey || e.key === 'Escape') && document.querySelector('[data-nf-dialog-open="true"], dialog[open]')) return
       if (e.key === 'Escape' && modeRef.current === 'settings') { closeSettings(); return }
+      if (e.key === 'Escape' && modeRef.current === 'work' && overviewOpenRef?.current) {
+        e.preventDefault()
+        onCloseOverview?.()
+        return
+      }
+      if (e.key === 'Enter' && modeRef.current === 'work' && overviewOpenRef?.current && !document.querySelector('[data-nf-dialog-open="true"], dialog[open]')) {
+        e.preventDefault()
+        onConfirmOverview?.()
+        return
+      }
+      if (e.altKey && (e.key.toLowerCase() === 's' || e.code === 'KeyS') && !e.metaKey && !e.ctrlKey && modeRef.current === 'work') {
+        e.preventDefault()
+        if (overviewOpenRef?.current) onCycleOverview?.()
+        else onToggleOverview?.()
+        return
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); setSidebarOpen(v => !v) }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); openNewCreation?.() }
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'n') { e.preventDefault(); openNewCreation?.() }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') {
+        e.preventDefault()
+        if (!e.repeat) openNewCreation?.()
+        return
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'l' && !e.shiftKey && modeRef.current === 'work') {
         e.preventDefault()
         setSessionSheetOpen(v => !v)

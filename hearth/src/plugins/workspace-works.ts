@@ -221,6 +221,8 @@ export const workspaceWorksPlugin = {
       }
       const stages = desk.stages || {}
       const checkouts = desk.checkouts || {}
+      const order = Array.isArray(desk.order) ? desk.order : []
+      const orderMap = new Map(order.map((id, i) => [id, i]))
       const tasks = (list.items || [])
         .filter(r => r.rel !== 'AGENTS.md' && r.rel !== 'NOEFLARE.md')
         .map(r => {
@@ -240,13 +242,54 @@ export const workspaceWorksPlugin = {
             checkoutRef: checkouts[r.id] || null,
           }
         })
-        .sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0))
+        .sort((a, b) => {
+          const aIsChild = Boolean(a.parent)
+          const bIsChild = Boolean(b.parent)
+          if (aIsChild !== bIsChild) return aIsChild ? 1 : -1
+          const ia = orderMap.has(a.id) ? orderMap.get(a.id)! : null
+          const ib = orderMap.has(b.id) ? orderMap.get(b.id)! : null
+          if (ia !== null && ib !== null) return ia - ib
+          if (ia !== null) return bIsChild ? -1 : 1
+          if (ib !== null) return aIsChild ? 1 : -1
+          return (b.mtimeMs || 0) - (a.mtimeMs || 0)
+        })
       return {
         spaceId: WORKBENCH_SPACE_ID,
         tasks,
         completed: Array.isArray(desk.completed) ? desk.completed : [],
       }
     }, '列出托管创作区沙箱中的活跃任务与已完成回执')
+    m('workbench.reorder', async p => {
+      if (!Array.isArray(p?.orderedIds)) fail('E_INVALID', '缺少参数 orderedIds（必须是数组）')
+      const incoming: string[] = []
+      const incomingSet = new Set<string>()
+      for (const raw of p.orderedIds) {
+        const id = String(raw || '').trim()
+        if (!id || incomingSet.has(id)) continue
+        incomingSet.add(id)
+        incoming.push(id)
+      }
+      const workId = typeof p?.workId === 'string' && p.workId.trim() ? p.workId.trim() : ''
+      const hasStage = p?.stage !== undefined && p?.stage !== null && String(p.stage).trim() !== ''
+      let stage: TaskStage | null = null
+      if (workId && hasStage) {
+        const rawStage = String(p.stage).trim()
+        if (!['todo', 'active', 'later'].includes(rawStage)) fail('E_INVALID', '无效的任务状态：' + rawStage)
+        stage = rawStage as TaskStage
+      }
+      let nextOrder: string[] = []
+      await ctx.spaces.deskUpdate(WORKBENCH_SPACE_ID, d => {
+        if (workId && stage) {
+          d.stages = d.stages && typeof d.stages === 'object' ? d.stages : {}
+          if (stage === 'active') delete d.stages[workId]
+          else d.stages[workId] = stage
+        }
+        const prev = Array.isArray(d.order) ? d.order.filter(id => !incomingSet.has(id)) : []
+        nextOrder = [...prev, ...incoming]
+        d.order = nextOrder
+      })
+      return {ok: true, order: nextOrder}
+    }, '保存托管工作区的手工排序（可选同步更新任务分桶状态）')
     m('workbench.clearCompleted', async () => {
       await ctx.spaces.deskUpdate(WORKBENCH_SPACE_ID, d => {
         d.completed = []
@@ -254,6 +297,81 @@ export const workspaceWorksPlugin = {
       return {ok: true}
     }, '清空创作区已完成回执（不影响作品库成品）')
     const workLifecycleLock = new KeyedMutex()
+    const VALID_DERIVE_KINDS = new Set(['article', 'image_text', 'video', 'short_post', 'script', 'note'])
+    const replaceLeadingHeading = (body: string, nextTitle: string) => {
+      const clean = String(body || '').trim()
+      if (/^#\s+[^\n]+/.test(clean)) return clean.replace(/^#\s+[^\n]+/, `# ${nextTitle}`)
+      return `# ${nextTitle}\n\n${clean}`.trimEnd()
+    }
+    m('work.derive', async p => {
+      const parentWorkId = str(p.parentWorkId, 'parentWorkId')
+      const rawKind = String(p.kind || 'article').trim()
+      const kind = (VALID_DERIVE_KINDS.has(rawKind) ? rawKind : 'article') as any
+      const copyBody = p.copyBody === true
+      return workLifecycleLock.run(`derive:${parentWorkId}`, async () => {
+        const src = await ctx.works.read(WORKBENCH_SPACE_ID, parentWorkId)
+        const rootId = src.parent || src.id
+        const rootDoc = rootId === src.id ? src : await ctx.works.read(WORKBENCH_SPACE_ID, rootId)
+        const suffixMap: Record<string, string> = {
+          script: '口播脚本',
+          image_text: '图文',
+          video: '视频脚本',
+          short_post: '短文',
+          article: '新视角',
+          note: '笔记',
+        }
+        const defaultTitle = `${rootDoc.title || '未命名'} · ${suffixMap[kind] || '衍生页'}`
+        const title = String(p.title || '').trim().slice(0, 120) || defaultTitle
+        let body = ''
+        if (copyBody) {
+          body = replaceLeadingHeading(rootDoc.body, title)
+        } else if (kind === 'script' || kind === 'video') {
+          body = `# ${title}\n\n`
+        } else if (kind === 'image_text') {
+          body = `# ${title}\n\n`
+        } else if (kind === 'short_post') {
+          body = `# ${title}\n\n`
+        } else {
+          body = `# ${title}\n\n`
+        }
+        const child = await ctx.works.create(WORKBENCH_SPACE_ID, {
+          title,
+          kind,
+          parent: rootId,
+          body,
+          topic: rootDoc.topic,
+          status: 'draft',
+        })
+        await ctx.spaces.deskUpdate(WORKBENCH_SPACE_ID, d => {
+          d.items = [{workId: child.id, addedAt: Date.now()}, ...d.items.filter(x => x.workId !== child.id)]
+        }).catch(() => {})
+        return {work: child, rootId}
+      })
+    }, '在托管工作区内从主稿衍生新形态或新视角子页面')
+    m('work.promoteChild', async p => {
+      const childWorkId = str(p.childWorkId, 'childWorkId')
+      return workLifecycleLock.run(`promote:${childWorkId}`, async () => {
+        const child = await ctx.works.read(WORKBENCH_SPACE_ID, childWorkId)
+        if (!child.parent) fail('E_INVALID', '当前页面已经是主稿，无需重复设为父级主稿')
+        const root = await ctx.works.read(WORKBENCH_SPACE_ID, child.parent!)
+        const backupTitle = `${root.title || '未命名'} · 原主稿备份`
+        const nextRootBody = child.body
+        const nextChildBody = replaceLeadingHeading(root.body, backupTitle)
+        await ctx.works.write(
+          WORKBENCH_SPACE_ID,
+          root.id,
+          {body: nextRootBody, meta: {kind: child.kind}},
+          {expectVersion: root.version, reason: 'promote-child'},
+        )
+        await ctx.works.write(
+          WORKBENCH_SPACE_ID,
+          child.id,
+          {body: nextChildBody, meta: {kind: root.kind}},
+          {expectVersion: child.version, reason: 'demote-root-backup'},
+        )
+        return {rootId: root.id, childId: child.id}
+      })
+    }, '将衍生视角页面设为主稿（原主稿内容自动留存到该子页面作为备份）')
     m('work.checkout', async p => {
       const spaceId = str(p.spaceId, 'spaceId'), workId = str(p.workId, 'workId')
       if (isWorkbenchSpaceId(spaceId) || isPartnerSpaceId(spaceId)) fail('E_INVALID', '只能从作品库签出作品进行修订')
@@ -294,56 +412,38 @@ export const workspaceWorksPlugin = {
     m('work.complete', async p => {
       const spaceId = str(p.spaceId, 'spaceId'), workId = str(p.workId, 'workId')
       return workLifecycleLock.run(`complete:${spaceId}:${workId}`, async () => {
-        // 1. Cancel any active agent runs targeting sessions bound to this work
-        const boundSessions = await ctx.sessions.list(spaceId, {workId}).catch(() => [] as any[])
-        const boundIds = new Set(boundSessions.map((s: any) => s.id))
-        for (const r of ctx.agent.active()) {
-          if (r.spaceId === spaceId && boundIds.has(r.sessionId)) {
-            ctx.agent.cancel(r.runId)
-          }
-        }
-
         if (isWorkbenchSpaceId(spaceId)) {
           const forceOverwrite = p?.forceOverwrite === true
           const saveAsNew = p?.saveAsNew === true
-          const draft = await ctx.works.read(WORKBENCH_SPACE_ID, workId)
+          const targetDoc = await ctx.works.read(WORKBENCH_SPACE_ID, workId)
+          const rootId = targetDoc.parent || targetDoc.id
+          const draft = rootId === targetDoc.id ? targetDoc : await ctx.works.read(WORKBENCH_SPACE_ID, rootId)
+          const allWb = await ctx.catalog.list(WORKBENCH_SPACE_ID, {limit: 500}).catch(() => ({items: [] as any[]}))
+          const childRows = (allWb.items || []).filter((r: any) => r.parent === rootId && r.id !== rootId)
+          const groupIds = [rootId, ...childRows.map((c: any) => c.id)]
+
+          // 1. Cancel any active agent runs targeting sessions bound to any work in this group
+          const activeRuns = ctx.agent.active()
+          for (const gid of groupIds) {
+            const boundSessions = await ctx.sessions.list(spaceId, {workId: gid}).catch(() => [] as any[])
+            const boundIds = new Set(boundSessions.map((s: any) => s.id))
+            for (const r of activeRuns) {
+              if (r.spaceId === spaceId && boundIds.has(r.sessionId)) {
+                ctx.agent.cancel(r.runId)
+              }
+            }
+          }
+
           const wbDesk = await ctx.spaces.desk(WORKBENCH_SPACE_ID)
-          const checkoutRef = wbDesk.checkouts?.[workId] || wbDesk.checkouts?.[draft.id] || null
+          const checkoutRef = wbDesk.checkouts?.[rootId] || wbDesk.checkouts?.[draft.id] || null
           const spaces = (await ctx.spaces.list()).filter(s => s.available)
+          const hasKeepIds = Array.isArray(p?.keepIds) && p.keepIds.length > 0
+          const keepSet = hasKeepIds ? new Set(p.keepIds.map((x: any) => String(x))) : new Set([rootId])
 
           let delivered: any = null
+          let deliveredCount = 0
           let destSpaceId = ''
-          if (checkoutRef && !saveAsNew) {
-            const target = await ctx.works.read(checkoutRef.spaceId, checkoutRef.workId).catch(() => null)
-            if (!target) {
-              fail(
-                'E_NOT_FOUND',
-                '找不到签出时对应的原成品（可能已被移动、删除或所属作品库已移除），已中止交付以避免误写入其他作品库。',
-                {reason: 'checkout_target_missing', sourceSpaceId: checkoutRef.spaceId, sourceWorkId: checkoutRef.workId},
-              )
-            }
-            if (checkoutRef.baseVersion && target.version !== checkoutRef.baseVersion && !forceOverwrite) {
-              fail(
-                'E_CONFLICT',
-                '作品库中的原稿在签出后已被外部修改，已中止覆盖以保护外部新增内容。',
-                {
-                  reason: 'checkout_conflict',
-                  sourceSpaceId: checkoutRef.spaceId,
-                  sourceWorkId: checkoutRef.workId,
-                  baseVersion: checkoutRef.baseVersion,
-                  currentVersion: target.version,
-                },
-              )
-            }
-            delivered = await ctx.works.write(
-              checkoutRef.spaceId,
-              target.id,
-              {body: draft.body, meta: {status: 'final', kind: draft.kind, topic: draft.topic || null}},
-              {expectVersion: forceOverwrite ? target.version : (checkoutRef.baseVersion || target.version), reason: 'complete-revision'},
-            )
-            destSpaceId = checkoutRef.spaceId
-          }
-          if (!delivered) {
+          const resolveDestSpace = () => {
             const requestedDest = typeof p.targetSpaceId === 'string' && p.targetSpaceId.trim() ? p.targetSpaceId.trim() : ''
             let destSpace: (typeof spaces)[number] | null = null
             if (requestedDest) {
@@ -359,22 +459,82 @@ export const workspaceWorksPlugin = {
               destSpace = spaces[0] || null
             }
             if (!destSpace) fail('E_INVALID', '请先在作品库中绑定一个本地文件夹')
-            destSpaceId = destSpace.id
-            delivered = await ctx.works.create(destSpaceId, {
-              title: draft.title,
-              body: draft.body,
-              kind: draft.kind,
-              topic: draft.topic,
+            return destSpace!.id
+          }
+
+          if (keepSet.has(rootId)) {
+            if (checkoutRef && !saveAsNew) {
+              const target = await ctx.works.read(checkoutRef.spaceId, checkoutRef.workId).catch(() => null)
+              if (!target) {
+                fail(
+                  'E_NOT_FOUND',
+                  '找不到签出时对应的原成品（可能已被移动、删除或所属作品库已移除），已中止交付以避免误写入其他作品库。',
+                  {reason: 'checkout_target_missing', sourceSpaceId: checkoutRef.spaceId, sourceWorkId: checkoutRef.workId},
+                )
+              }
+              if (checkoutRef.baseVersion && target.version !== checkoutRef.baseVersion && !forceOverwrite) {
+                fail(
+                  'E_CONFLICT',
+                  '作品库中的原稿在签出后已被外部修改，已中止覆盖以保护外部新增内容。',
+                  {
+                    reason: 'checkout_conflict',
+                    sourceSpaceId: checkoutRef.spaceId,
+                    sourceWorkId: checkoutRef.workId,
+                    baseVersion: checkoutRef.baseVersion,
+                    currentVersion: target.version,
+                  },
+                )
+              }
+              delivered = await ctx.works.write(
+                checkoutRef.spaceId,
+                target.id,
+                {body: draft.body, meta: {status: 'final', kind: draft.kind, topic: draft.topic || null}},
+                {expectVersion: forceOverwrite ? target.version : (checkoutRef.baseVersion || target.version), reason: 'complete-revision'},
+              )
+              destSpaceId = checkoutRef.spaceId
+              deliveredCount++
+            }
+            if (!delivered) {
+              destSpaceId = resolveDestSpace()
+              delivered = await ctx.works.create(destSpaceId, {
+                title: draft.title,
+                body: draft.body,
+                kind: draft.kind,
+                topic: draft.topic,
+                status: 'final',
+              })
+              deliveredCount++
+            }
+          }
+
+          for (const cRow of childRows) {
+            if (!keepSet.has(cRow.id)) continue
+            const childDoc = await ctx.works.read(WORKBENCH_SPACE_ID, cRow.id).catch(() => null)
+            if (!childDoc) continue
+            if (!destSpaceId) destSpaceId = checkoutRef?.spaceId || resolveDestSpace()
+            const savedChild = await ctx.works.create(destSpaceId, {
+              title: childDoc.title,
+              body: childDoc.body,
+              kind: childDoc.kind,
+              topic: childDoc.topic || draft.topic,
+              ...(delivered?.id ? {parent: delivered.id} : {}),
               status: 'final',
             })
+            if (!delivered) delivered = savedChild
+            deliveredCount++
           }
+
+          if (!delivered) fail('E_INVALID', '请至少勾选 1 个要归档进作品库的页面')
 
           const destSpaceName = spaces.find(s => s.id === destSpaceId)?.name || '作品库'
           const bodyNoHeading = String(delivered.body || '').replace(/^\s*#\s+[^\n]+(?:\n+|$)/, '').replace(/\s+/g, ' ').trim()
+          const excerpt = deliveredCount > 1
+            ? `已入库 ${deliveredCount} 页 · ${bodyNoHeading.slice(0, 100)}`
+            : bodyNoHeading.slice(0, 120)
           const receipt: CompletedReceipt = {
             id: shortId('rc'),
             title: delivered.title || draft.title || '未命名',
-            excerpt: bodyNoHeading.slice(0, 120),
+            excerpt,
             completedAt: now(),
             targetSpaceId: destSpaceId,
             targetSpaceName: destSpaceName,
@@ -382,26 +542,46 @@ export const workspaceWorksPlugin = {
             targetRel: delivered.rel || '',
           }
 
-          // Permanently remove sandbox draft file and transient residues
-          const draftPath = await ctx.spaces.resolve(WORKBENCH_SPACE_ID, draft.rel).catch(() => '')
-          if (draftPath) await rm(draftPath, {force: true}).catch(() => {})
+          // Permanently remove all sandbox draft files and transient residues in this group
+          let removedSessions = 0
+          let removedProposals = 0
+          const docsToRemove = [draft.rel, ...childRows.map((c: any) => c.rel)].filter(Boolean)
+          for (const rel of docsToRemove) {
+            const pAbs = await ctx.spaces.resolve(WORKBENCH_SPACE_ID, rel).catch(() => '')
+            if (pAbs) await rm(pAbs, {force: true}).catch(() => {})
+          }
           await ctx.catalog.sync(WORKBENCH_SPACE_ID, true).catch(() => {})
-          const [{removedSessions}, {removedProposals}] = await Promise.all([
-            ctx.sessions.purgeWork(WORKBENCH_SPACE_ID, workId),
-            ctx.proposals.purgeWork(WORKBENCH_SPACE_ID, workId),
-            ctx.works.purgeVersions(WORKBENCH_SPACE_ID, workId),
-          ])
+          for (const gid of groupIds) {
+            const [sRes, pRes] = await Promise.all([
+              ctx.sessions.purgeWork(WORKBENCH_SPACE_ID, gid),
+              ctx.proposals.purgeWork(WORKBENCH_SPACE_ID, gid),
+              ctx.works.purgeVersions(WORKBENCH_SPACE_ID, gid),
+            ])
+            removedSessions += sRes?.removedSessions || 0
+            removedProposals += pRes?.removedProposals || 0
+          }
+          const groupSet = new Set(groupIds)
           await ctx.spaces.deskUpdate(WORKBENCH_SPACE_ID, d => {
-            d.items = d.items.filter(x => x.workId !== workId && x.workId !== draft.id)
-            d.pinned = d.pinned.filter(x => x !== workId && x !== draft.id)
-            if (d.stages) { delete d.stages[workId]; delete d.stages[draft.id] }
-            if (d.checkouts) { delete d.checkouts[workId]; delete d.checkouts[draft.id] }
+            d.items = d.items.filter(x => !groupSet.has(x.workId))
+            d.pinned = d.pinned.filter(x => !groupSet.has(x))
+            if (Array.isArray(d.order)) d.order = d.order.filter(id => !groupSet.has(id))
+            if (d.stages) for (const gid of groupIds) delete d.stages[gid]
+            if (d.checkouts) for (const gid of groupIds) delete d.checkouts[gid]
             d.completed = [
               receipt,
               ...(d.completed || []).filter(r => !(r.targetSpaceId === destSpaceId && r.targetWorkId === delivered.id)),
             ].slice(0, 30)
           }).catch(() => {})
-          return {work: delivered, receipt, removedSessions, removedProposals}
+          return {work: delivered, deliveredCount, receipt, removedSessions, removedProposals}
+        }
+
+        // 1. Cancel any active agent runs targeting sessions bound to this work
+        const boundSessions = await ctx.sessions.list(spaceId, {workId}).catch(() => [] as any[])
+        const boundIds = new Set(boundSessions.map((s: any) => s.id))
+        for (const r of ctx.agent.active()) {
+          if (r.spaceId === spaceId && boundIds.has(r.sessionId)) {
+            ctx.agent.cancel(r.runId)
+          }
         }
 
         // Legacy in-place completion for works already inside a user space
@@ -417,7 +597,7 @@ export const workspaceWorksPlugin = {
           ctx.proposals.purgeWork(spaceId, ensured.id),
           ctx.works.purgeVersions(spaceId, ensured.id),
         ])
-        return {work: finalDoc, removedSessions, removedProposals}
+        return {work: finalDoc, deliveredCount: 1, removedSessions, removedProposals}
       })
     }, '完成创作任务：成品定稿归入作品库，并销毁过程对话、改稿建议与版本快照')
     m('work.reopen', async p => {
@@ -431,12 +611,27 @@ export const workspaceWorksPlugin = {
       return {work: draftDoc}
     }, '将已定稿作品重新开启为创作修订任务')
     const deleteOneWork = async (spaceId: string, workId: string, expectAlreadyTrashed: boolean) => {
-      const res = await ctx.works.delete(spaceId, workId, {expectAlreadyTrashed})
       if (isWorkbenchSpaceId(spaceId)) {
+        const allWb = await ctx.catalog.list(WORKBENCH_SPACE_ID, {limit: 500}).catch(() => ({items: [] as any[]}))
+        const children = (allWb.items || []).filter((r: any) => r.parent === workId && r.id !== workId)
+        for (const ch of children) {
+          await ctx.works.delete(WORKBENCH_SPACE_ID, ch.id, {expectAlreadyTrashed}).catch(() => {})
+          await Promise.all([
+            ctx.sessions.purgeWork(WORKBENCH_SPACE_ID, ch.id).catch(() => {}),
+            ctx.proposals.purgeWork(WORKBENCH_SPACE_ID, ch.id).catch(() => {}),
+            ctx.works.purgeVersions(WORKBENCH_SPACE_ID, ch.id).catch(() => {}),
+          ])
+        }
         await ctx.spaces.deskUpdate(WORKBENCH_SPACE_ID, d => {
-          if (d.checkouts) delete d.checkouts[workId]
+          const drop = new Set([workId, ...children.map((c: any) => c.id)])
+          d.items = d.items.filter(x => !drop.has(x.workId))
+          d.pinned = d.pinned.filter(x => !drop.has(x))
+          if (Array.isArray(d.order)) d.order = d.order.filter(id => !drop.has(id))
+          if (d.stages) for (const id of drop) delete d.stages[id]
+          if (d.checkouts) for (const id of drop) delete d.checkouts[id]
         }).catch(() => {})
       }
+      const res = await ctx.works.delete(spaceId, workId, {expectAlreadyTrashed})
       await Promise.all([
         ctx.sessions.purgeWork(spaceId, workId).catch(() => {}),
         ctx.proposals.purgeWork(spaceId, workId).catch(() => {}),

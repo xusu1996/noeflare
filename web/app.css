@@ -168,7 +168,10 @@ body:not(.mode-partner) #centerHost {
   display: none !important;
 }
 body.platform-darwin.sidebar-closed .nf-ed-floatbar {
-  left: 78px !important;
+  left: 16px !important;
+}
+body.platform-darwin.sidebar-closed .nf-work-topbar {
+  padding-left: 78px;
 }
 .nf-partner-head-avatar {
   width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;

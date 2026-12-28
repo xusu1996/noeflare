@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react'
-import { ArrowUpRight, PenLine, Image as ImageIcon, Film, Feather } from 'lucide-react'
+import React, { useRef } from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
+import { ArrowUpRight, X } from 'lucide-react'
 
 export type CreationKind = 'article' | 'image_text' | 'video' | 'short_post'
 
@@ -9,108 +10,70 @@ export interface NewCreationModalProps {
   onSelectKind: (kind: CreationKind) => void
 }
 
-const CREATION_CARDS: Array<{
-  kind: CreationKind
-  watermark: string
-  title: string
-  subtitle: string
-  Icon: React.ComponentType<{ size?: number }>
-}> = [
-  {
-    kind: 'article',
-    watermark: '文',
-    title: '文章',
-    subtitle: '公众号 · 知乎 · 长文',
-    Icon: PenLine,
-  },
-  {
-    kind: 'image_text',
-    watermark: '图',
-    title: '图文',
-    subtitle: '小红书 · 抖音 · 多图',
-    Icon: ImageIcon,
-  },
-  {
-    kind: 'video',
-    watermark: '影',
-    title: '视频',
-    subtitle: '抖音 · 视频号 · B站脚本',
-    Icon: Film,
-  },
-  {
-    kind: 'short_post',
-    watermark: '短',
-    title: '短文',
-    subtitle: '微博 · X · 即刻',
-    Icon: Feather,
-  },
-]
+const media = [
+  { id: 'article', name: '文章', detail: '图文 · 长稿 · 口播' },
+  { id: 'image', name: '图画', detail: '插画 · 海报 · 封面' },
+  { id: 'video', name: '视频', detail: '分镜 · 短片 · 成片' },
+] as const
 
-/**
- * Plan A · 东方宣纸竖卡
- * Four frameless editorial folio cards floating directly over translucent frosted glass.
- * Clicking anywhere outside the cards or pressing `Esc` dismisses immediately.
- */
-export function NewCreationModal({
-  open,
-  onClose,
-  onSelectKind,
-}: NewCreationModalProps) {
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [open, onClose])
+export function NewCreationModal({ open, onClose, onSelectKind }: NewCreationModalProps) {
+  const opener = useRef<HTMLElement | null>(null)
+  const article = useRef<HTMLButtonElement>(null)
+  const intent = useRef<'write' | 'cancel' | null>(null)
 
-  if (!open) return null
+  function dismiss(next: 'write' | 'cancel') {
+    if (!open || intent.current) return
+    intent.current = next
+    onClose()
+    if (next === 'write') onSelectKind('article')
+  }
 
   return (
-    <div
-      className="nf-nc-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="新创作"
-      data-nf-dialog-open="true"
-      onMouseDown={e => {
-        if (e.target === e.currentTarget) onClose()
-      }}
-    >
-      <div className="nf-nc-stage">
-        <div className="nf-nc-grid">
-          {CREATION_CARDS.map(({ kind, watermark, title, subtitle, Icon }) => (
-            <button
-              key={kind}
-              type="button"
-              className="nf-nc-card is-enabled"
-              onClick={() => {
-                onClose()
-                onSelectKind(kind)
-              }}
-            >
-              <span className="nf-nc-watermark" aria-hidden="true">{watermark}</span>
-              <div className="nf-nc-top">
-                <span className="nf-nc-ico is-accent">
-                  <Icon size={18} />
-                </span>
-                <span className="nf-nc-arrow" aria-hidden="true">
-                  <ArrowUpRight size={14} />
-                </span>
-              </div>
-              <div className="nf-nc-meta">
-                <strong>{title}</strong>
-                <small>{subtitle}</small>
-              </div>
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>
+    <Dialog.Root open={open} onOpenChange={value => { if (!value) dismiss('cancel') }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="nf-nc-backdrop" />
+        <Dialog.Content className="nf-nc-stage" aria-describedby={undefined}
+          data-nf-dialog-open="true" data-pick={intent.current === 'write' ? 'article' : undefined}
+          onOpenAutoFocus={e => {
+            e.preventDefault()
+            intent.current = null
+            opener.current = document.activeElement as HTMLElement
+            article.current?.focus({ preventScroll: true })
+          }}
+          onCloseAutoFocus={e => {
+            e.preventDefault()
+            const next = intent.current
+            intent.current = null
+            if (next === 'cancel' && opener.current?.isConnected) opener.current.focus({ preventScroll: true })
+          }}>
+          <header>
+            <Dialog.Title>新创作</Dialog.Title>
+            <Dialog.Close className="nf-nc-close" aria-label="关闭新创作" title="关闭 (Esc)">
+              <X size={19} aria-hidden />
+            </Dialog.Close>
+          </header>
+          <div className="nf-nc-grid">
+            {media.map(m => {
+              const available = m.id === 'article'
+              return (
+                <div className="nf-nc-leaf" data-media={m.id} key={m.id}
+                  onMouseDown={available ? undefined : event => event.preventDefault()}>
+                  <button className="nf-nc-card" type="button" ref={available ? article : undefined}
+                    disabled={!available} onClick={available ? () => dismiss('write') : undefined}>
+                    <span className="nf-nc-print" aria-hidden="true" />
+                    <span className="nf-nc-caption">
+                      <strong>{m.name}</strong>
+                      {available ? <span className="nf-nc-go"><ArrowUpRight aria-hidden size={19}/></span>
+                        : <span className="nf-nc-next">即将开放</span>}
+                      <small>{m.detail}</small>
+                    </span>
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }

@@ -613,3 +613,190 @@ body:not(.platform-darwin) .nf-side-top { padding-left: 12px; }
   font-size: 11.5px;
   color: var(--faint);
 }
+
+/* ---------------- Collapsible Multi-Page Creation Tree ---------------- */
+.nf-task-group {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+}
+.nf-task-group.is-group-active {
+  background: color-mix(in srgb, var(--sidebar-hover) 58%, transparent);
+}
+.nf-task-card.has-children {
+  padding-left: 2px;
+}
+.nf-task-card.has-children .nf-task-card-main {
+  padding-left: 4px;
+}
+.nf-task-expand-btn {
+  flex: none;
+  width: 22px;
+  height: 28px;
+  margin-top: 3px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--faint);
+  transition: background-color var(--dur-fast), color var(--dur-fast);
+}
+.nf-task-expand-btn:hover {
+  background: var(--sidebar-hover);
+  color: var(--ink);
+}
+.nf-task-sub-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.2s var(--ease-settle);
+}
+.nf-task-sub-collapse.is-open {
+  grid-template-rows: 1fr;
+}
+.nf-task-sub-inner {
+  overflow: hidden;
+}
+.nf-task-sub-list {
+  margin: 0 4px 5px 14px;
+  padding-left: 9px;
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nf-task-sub-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+  transition: background-color var(--dur-fast);
+}
+.nf-task-sub-row:hover {
+  background: var(--sidebar-hover);
+}
+.nf-task-sub-row.active {
+  background: var(--sidebar-active);
+  box-shadow: 0 1px 2px rgba(20, 22, 32, 0.055);
+}
+.nf-task-sub-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 29px;
+  padding: 0 7px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--accent);
+}
+.nf-task-sub-row.active .nf-task-sub-btn {
+  color: var(--point);
+  font-weight: 500;
+}
+.nf-task-sub-star {
+  flex: none;
+  color: var(--point);
+}
+.nf-task-sub-ico {
+  flex: none;
+  color: var(--muted);
+}
+.nf-task-sub-row.active .nf-task-sub-ico {
+  color: var(--point);
+}
+.nf-task-sub-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nf-task-sub-badge {
+  flex: none;
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--faint);
+  transition: opacity var(--dur-fast);
+}
+.nf-task-sub-row.active .nf-task-sub-badge {
+  color: color-mix(in srgb, var(--point) 78%, var(--muted));
+}
+.nf-task-sub-row:hover .nf-task-sub-badge,
+.nf-task-sub-row:focus-within .nf-task-sub-badge {
+  opacity: 0;
+}
+.nf-task-sub-more {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  width: 21px;
+  height: 21px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity var(--dur-fast), background-color var(--dur-fast), color var(--dur-fast);
+}
+.nf-task-sub-row:hover .nf-task-sub-more,
+.nf-task-sub-row:focus-within .nf-task-sub-more {
+  opacity: 1;
+}
+.nf-task-sub-more:hover {
+  background: var(--line-soft);
+  color: var(--ink);
+}
+
+/* ---------------- Vertical Drag & Drop Ordering ---------------- */
+.nf-task-card[draggable="true"],
+.nf-task-sub-row[draggable="true"] {
+  cursor: grab;
+}
+.nf-task-card[draggable="true"]:active,
+.nf-task-sub-row[draggable="true"]:active {
+  cursor: grabbing;
+}
+.nf-task-group {
+  position: relative;
+}
+.nf-task-group.is-dragging,
+.nf-task-sub-row.is-dragging {
+  opacity: 0.42;
+}
+.nf-task-group.is-child-drag-scope {
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--point-soft) 34%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--point-border) 82%, transparent);
+}
+.nf-task-bucket.is-drop-bucket {
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--point-soft) 30%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--point-border) 85%, transparent);
+}
+.nf-task-group.is-drop-before::before,
+.nf-task-group.is-drop-after::after,
+.nf-task-sub-row.is-drop-before::before,
+.nf-task-sub-row.is-drop-after::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--point);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--point) 20%, transparent);
+  pointer-events: none;
+  z-index: 6;
+}
+.nf-task-group.is-drop-before::before {
+  top: -2px;
+}
+.nf-task-group.is-drop-after::after {
+  bottom: -2px;
+}
+.nf-task-sub-row.is-drop-before::before {
+  top: -1px;
+}
+.nf-task-sub-row.is-drop-after::after {
+  bottom: -1px;
+}

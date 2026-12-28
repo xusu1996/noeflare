@@ -1,6 +1,6 @@
 {
   "name": "noeflare",
-  "version": "1.0.038",
+  "version": "1.0.039",
   "description": "NoefLare AI-Native Writing Studio (Cross-Platform Electron + Hearth Cordis Kernel + Native Fuel Capture + Built-in Browser)",
   "type": "module",
   "main": "electron/main.mjs",

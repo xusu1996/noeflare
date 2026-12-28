@@ -64,7 +64,10 @@ export interface PluginHost {
     completed: () => any[]
     checkout: (spaceId: string, workId: string) => Promise<any>
     clearCompleted: () => Promise<any>
-    complete: (spaceId: string, workId: string, targetSpaceId?: string) => Promise<any>
+    complete: (spaceId: string, workId: string, targetSpaceId?: string, opts?: { keepIds?: string[] }) => Promise<any>
+    derive: (parentWorkId: string, opts?: { kind?: string; title?: string; copyBody?: boolean }) => Promise<any>
+    promoteChild: (childWorkId: string) => Promise<any>
+    reorder: (orderedIds: string[], move?: { workId: string; stage: 'todo' | 'active' | 'later' }) => Promise<any>
     setStage: (spaceId: string, workId: string, stage: 'todo' | 'active' | 'later') => Promise<any>
   }
   corpus: {
@@ -193,7 +196,10 @@ export function bindPluginHost({ desk, noe, assertSpace, dialogs }: PluginHostDe
       completed: () => (Array.isArray(noe?.workbenchCompleted) ? noe.workbenchCompleted : []),
       checkout: (spaceId: string, workId: string) => noe?.checkoutWork?.(spaceId, workId),
       clearCompleted: () => noe?.clearCompletedReceipts?.(),
-      complete: (spaceId: string, workId: string, targetSpaceId?: string) => noe?.completeWork?.(spaceId, workId, targetSpaceId),
+      complete: (spaceId: string, workId: string, targetSpaceId?: string, opts?: { keepIds?: string[] }) => noe?.completeWork?.(spaceId, workId, targetSpaceId, opts),
+      derive: (parentWorkId: string, opts?: { kind?: string; title?: string; copyBody?: boolean }) => noe?.deriveWork?.(parentWorkId, opts),
+      promoteChild: (childWorkId: string) => noe?.promoteChildWork?.(childWorkId),
+      reorder: (orderedIds: string[], move?: { workId: string; stage: 'todo' | 'active' | 'later' }) => noe?.reorderWorkbenchTasks?.(orderedIds, move),
       setStage: (spaceId: string, workId: string, stage: 'todo' | 'active' | 'later') => noe?.setTaskStage?.(spaceId, workId, stage),
     },
 
@@ -228,7 +234,7 @@ export function getPluginHost(): PluginHost {
       spaces: { list: () => [], current: () => null, defaultId: () => '', setDefault: () => {}, mount: failUnbound, open: failUnbound, rename: failUnbound, unmount: failUnbound },
       sessions: { activeId: () => null, ideasCount: () => 0, listForSpace: () => [], listArchived: async () => [], archive: failUnbound, restore: failUnbound, deleteArchived: failUnbound, rename: failUnbound, fork: failUnbound },
       works: { current: () => null, knownInSpace: () => [], listInSpace: () => [], listAll: () => [], gallery: () => [], name: () => '未命名文稿', create: failUnbound, delete: failUnbound, complete: failUnbound, reopen: failUnbound, setStage: failUnbound, open: failUnbound, read: failUnbound, rename: failUnbound, versions: failUnbound, saveSnapshot: failUnbound, checkCites: failUnbound, conflict: failUnbound, resolveCorpus: () => [], assignTopic: failUnbound, assignKind: failUnbound, moveToSpace: failUnbound },
-      workbench: { spaceId: 'workbench:default', tasks: () => [], completed: () => [], checkout: failUnbound, clearCompleted: failUnbound, complete: failUnbound, setStage: failUnbound },
+      workbench: { spaceId: 'workbench:default', tasks: () => [], completed: () => [], checkout: failUnbound, clearCompleted: failUnbound, complete: failUnbound, derive: failUnbound, promoteChild: failUnbound, reorder: failUnbound, setStage: failUnbound },
       corpus: { list: () => [] },
       editor: { outline: () => {}, find: () => {}, toggleKind: () => {}, flushRaw: () => {} },
       system: { call: failUnbound, copy: failUnbound, revealPath: () => {}, prefs: () => ({}) },

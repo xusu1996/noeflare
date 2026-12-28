@@ -1,5 +1,5 @@
 import React from 'react'
-import { MessageSquare, PanelLeft, X, Check, Send } from 'lucide-react'
+import { MessageSquare, PanelLeft, X, Check, Send, Star } from 'lucide-react'
 import { IconCorpus } from './AppIcon.jsx'
 import { ErrorBoundary } from './Primitives.jsx'
 import { desk as d } from './services/desk.js'
@@ -21,6 +21,7 @@ const CorpusSheetCount = React.memo(function CorpusSheetCount() {
  */
 export const EditorStudioPane = React.memo(function EditorStudioPane({
   sidebarOpen = true,
+  hideSidebarToggle = false,
   onOpenSidebar,
   sessionOpen = false,
   sessionCount = 0,
@@ -32,13 +33,15 @@ export const EditorStudioPane = React.memo(function EditorStudioPane({
   onCloseCorpus,
   CorpusDrawerComp = null,
   isRevisionTask = false,
+  isDerivedPerspective = false,
+  onPromoteToMain,
   onCompleteWork,
 }) {
   return (
     <section id="studio" aria-label="文章编辑区">
       <div id="mini" className="nf-ed-floatbar">
         <div className="nf-ed-capsule" id="editorLeftTools" role="toolbar" aria-label="对话匣与插入排版">
-          {!sidebarOpen && (
+          {!sidebarOpen && !hideSidebarToggle && (
             <button
               type="button"
               className="nf-ed-side-toggle"
@@ -135,6 +138,17 @@ export const EditorStudioPane = React.memo(function EditorStudioPane({
             <span>分发</span>
           </button>
           <span className="nf-ed-sep" aria-hidden="true" />
+          {isDerivedPerspective && onPromoteToMain && (
+            <button
+              type="button"
+              className="nf-ed-promote-btn"
+              title="将此新视角页面设为主稿（原主稿自动保留为备份）"
+              onClick={onPromoteToMain}
+            >
+              <Star size={12} />
+              <span>设为主稿</span>
+            </button>
+          )}
           <button
             id="completeWorkBtn"
             type="button"
@@ -194,7 +208,7 @@ export const EditorStudioPane = React.memo(function EditorStudioPane({
 
       <div id="canvas">
         <article>
-          <textarea id="title" rows={1} aria-label="标题" placeholder="输入标题…" />
+          <textarea id="title" rows={1} aria-label="标题" placeholder="文章标题" />
           <div id="body" />
           <textarea id="raw" hidden spellCheck={false} aria-label="Markdown 正文" placeholder="输入 Markdown…" />
           <button id="grip" draggable="true" hidden aria-label="段落操作" title="拖动排序，点击编辑段落">⠿</button>

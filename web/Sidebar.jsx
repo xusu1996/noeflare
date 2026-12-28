@@ -46,6 +46,9 @@ export function Sidebar({
   onCompleteWork,
   onPreviewWork,
   onCheckoutRevision,
+  onOpenDerive,
+  onDeleteChildPage,
+  onPromoteChildPage,
   pinnedKeys,
   onTogglePin,
 }) {
@@ -203,6 +206,9 @@ export function Sidebar({
               onCompleteWork={onCompleteWork}
               onPreviewWork={onPreviewWork}
               onCheckoutRevision={onCheckoutRevision}
+              onOpenDerive={onOpenDerive}
+              onDeleteChildPage={onDeleteChildPage}
+              onPromoteChildPage={onPromoteChildPage}
               pinnedKeys={pinnedKeys}
               onTogglePin={onTogglePin}
             />

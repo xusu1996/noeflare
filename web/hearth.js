@@ -956,7 +956,7 @@ async function versions(x, anchor) {
   openMenu(anchor, rows, true)
 }
 
-const { completeWork, checkoutWork, clearCompletedReceipts, reopenWork, setTaskStage } = createHearthTaskActions({
+const { completeWork, checkoutWork, clearCompletedReceipts, reopenWork, setTaskStage, deriveWork, promoteChildWork, reorderWorkbenchTasks } = createHearthTaskActions({
   getSpaceId: () => noe.space?.id, getDefaultSpaceId: () => getDefaultSpace()?.id || noe.space?.id,
   call, find, link, emit, refresh,
 })
@@ -993,7 +993,7 @@ export const noe = {
   get linked() { return !!(noe.connected && d.current?.hlink) },
   start, reconnect, request, call, on, refresh, refreshSessions, refreshPartners, refreshAutomations, newPartnerTopic, refreshWork, sync, mark, find, localDoc, conflict,
   openWork, deleteWork, openSpace, selectSpace, mountSpace, mountDefaultSpace, createWork,
-  completeWork, checkoutWork, clearCompletedReceipts, reopenWork, setTaskStage,
+  completeWork, checkoutWork, clearCompletedReceipts, reopenWork, setTaskStage, deriveWork, promoteChildWork, reorderWorkbenchTasks,
   materializeWork, syncTitleFileName, renameWork, moveWorkToFolder, saveSnapshot,
   getDefaultSpace, setDefaultSpace, moveWorkToSpace, ensureDefaultSpace,
   openIdea, newIdea, goHome, deskChange, prepare,

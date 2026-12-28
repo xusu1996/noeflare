@@ -16,7 +16,9 @@ import { OverlayHost } from './components/OverlayHost.tsx'
 import { WorkSessionSheet } from './components/WorkSessionSheet.tsx'
 import { PartnerRightDock } from './components/PartnerRightDock.tsx'
 import { WorkPreviewPane } from './components/WorkPreviewPane.tsx'
+import { LayoutGrid, PanelLeft, ChevronRight } from 'lucide-react'
 import { NewCreationModal } from './components/NewCreationModal.tsx'
+import { WorkSpaceOverview, DerivePageModal, CompleteGroupModal } from './components/WorkSpaceOverview.tsx'
 import { WORKBENCH_SPACE_ID } from './hearth-tasks.js'
 import {
   getFullView, getUIPlugins, getCanvasTabType, getCanvasDrawers
@@ -66,7 +68,20 @@ export function AppShell() {
   const [floatBarHidden, setFloatBarHidden] = useState(false)
   const [corpusOpen, setCorpusOpen] = useState(false)
   const [worksSpaceFilter, setWorksSpaceFilter] = useState('')
+  const focusNewTitle = useRef(null)
   const [newCreationOpen, setNewCreationOpen] = useState(false)
+
+  // Multi-page Creation Space overview (`⊞` outer-frame button) & modals
+  const [overviewOpen, setOverviewOpen] = useState(false)
+  const [overviewFocusedId, setOverviewFocusedId] = useState('')
+  const [overviewEnterRect, setOverviewEnterRect] = useState(null)
+  const [deriveModalState, setDeriveModalState] = useState({ open: false, parentWorkId: '', rootTitle: '' })
+  const [completeGroupState, setCompleteGroupState] = useState({ open: false, rootId: '', rootTitle: '', isRevision: false, pages: [] })
+  const overviewOpenRef = useRef(overviewOpen)
+  overviewOpenRef.current = overviewOpen
+  const overviewFocusedIdRef = useRef(overviewFocusedId)
+  overviewFocusedIdRef.current = overviewFocusedId
+  const pendingExpandFromRectRef = useRef(null)
 
   // Read-only Works Library preview target
   const [previewTarget, setPreviewTarget] = useState(null) // { spaceId, workId, title, spaceName } | null
@@ -127,9 +142,52 @@ export function AppShell() {
   const isRevisionTask = useWorkbenchSelector(() => {
     const wid = activeWork.workId
     if (!wid || String(wid).startsWith('local:')) return false
-    const found = (noe.workbenchTasks || []).find(w => w.id === wid)
-    return !!found?.checkoutRef
+    const tasks = noe.workbenchTasks || []
+    const cur = tasks.find(w => w.id === wid)
+    if (!cur) return false
+    const rootId = cur.parent || cur.id
+    const root = tasks.find(w => w.id === rootId) || cur
+    return !!root?.checkoutRef
   })
+
+  const workbenchTasks = useWorkbenchSelector(() => noe.workbenchTasks)
+  const currentDraftKind = useWorkbenchSelector(() => d.current?.kind || 'article')
+
+  // Group pages belonging to the currently active Creation Space (`root + derived children`)
+  const activeGroupInfo = useMemo(() => {
+    const wid = activeWork.workId
+    const tasks = Array.isArray(workbenchTasks) ? workbenchTasks : []
+    if (!wid || String(wid).startsWith('local:')) {
+      return {
+        rootId: wid,
+        rootTitle: activeWork.title || '未命名文稿',
+        isDerivedPerspective: false,
+        pages: [{ id: wid || 'local-blank', title: activeWork.title || '未命名文稿', kind: currentDraftKind, excerpt: '', isPrimary: true }],
+      }
+    }
+    const cur = tasks.find(w => w.id === wid)
+    if (!cur) {
+      return {
+        rootId: wid,
+        rootTitle: activeWork.title || '未命名文稿',
+        isDerivedPerspective: false,
+        pages: [{ id: wid, title: activeWork.title || '未命名文稿', kind: currentDraftKind, excerpt: '', isPrimary: true }],
+      }
+    }
+    const rootId = cur.parent && tasks.some(w => w.id === cur.parent) ? cur.parent : cur.id
+    const root = tasks.find(w => w.id === rootId) || cur
+    const kids = tasks.filter(w => w.parent === rootId && w.id !== rootId)
+    const pages = [
+      { ...root, isPrimary: true },
+      ...kids.map(k => ({ ...k, isPrimary: false })),
+    ]
+    return {
+      rootId,
+      rootTitle: root.title || '未命名文稿',
+      isDerivedPerspective: !!(cur.parent && cur.parent !== cur.id && cur.kind === 'article'),
+      pages,
+    }
+  }, [activeWork.workId, activeWork.title, workbenchTasks, currentDraftKind])
 
   useEffect(() => {
     const onResize = () => setVw(window.innerWidth || 1360)
@@ -263,6 +321,7 @@ export function AppShell() {
     if (opts.sessionId !== undefined) setActiveBoundSessionId(opts.sessionId)
     else setActiveBoundSessionId(null)
     setMode('work')
+    setOverviewOpen(false)
     if (opts.skipOpenWork !== true && noe.connected && !String(workId).startsWith('local:')) {
       noe.openWork(workId, targetSid).catch(() => {})
     } else if (String(workId).startsWith('local:')) {
@@ -308,6 +367,7 @@ export function AppShell() {
     if (noe.connected) {
       const w = d.openBlankDraft(kind, WORKBENCH_SPACE_ID, '')
       if (w?.id) {
+        if (kind === 'article') focusNewTitle.current = w.id
         openWorkPage(WORKBENCH_SPACE_ID, 'local:' + w.id, defaultTitle, {
           skipOpenWork: true,
           openSessionSheet: false,
@@ -320,6 +380,7 @@ export function AppShell() {
     d.create(kind)
     const localDoc = d.current
     if (localDoc?.id) {
+      if (kind === 'article') focusNewTitle.current = localDoc.id
       openWorkPage(targetSpaceId, 'local:' + localDoc.id, localDoc.title || defaultTitle, {
         skipOpenWork: true,
         openSessionSheet: false,
@@ -328,6 +389,13 @@ export function AppShell() {
     }
     return localDoc
   }, [openWorkPage])
+
+  useLayoutEffect(() => {
+    const id = focusNewTitle.current
+    if (!id || mode !== 'work' || activeWork.workId !== 'local:' + id) return
+    focusNewTitle.current = null
+    if (d.current?.id === id) d.studio?.focusTitle()
+  }, [mode, activeWork.workId])
 
   const openNewBrowserTab = useCallback((url = 'https://www.bing.com', title = '') => {
     const normUrl = u => { try { return new URL(u).href } catch { return String(u || '').trim() } }
@@ -400,44 +468,180 @@ export function AppShell() {
     }
   }, [openWorkPage])
 
-  const handleCompleteWork = useCallback(async (spaceIdArg, workIdArg, titleArg) => {
-    const sid = spaceIdArg || activeWorkRef.current.spaceId || WORKBENCH_SPACE_ID
-    let wid = workIdArg || activeWorkRef.current.workId
-    const title = titleArg || activeWorkRef.current.title || '未命名文稿'
+  const openOverview = useCallback(() => {
+    if (modeRef.current !== 'work') return
+    const bodyEl = document.getElementById('rightBody')
+    const rect = bodyEl ? bodyEl.getBoundingClientRect() : null
+    setOverviewEnterRect(rect)
+    setOverviewFocusedId(activeWorkRef.current.workId || activeGroupInfo.rootId || '')
+    setSessionSheetOpen(false)
+    setCorpusOpen(false)
+    setOverviewOpen(true)
+  }, [activeGroupInfo.rootId])
+
+  const closeOverviewWithFlip = useCallback((cardRect = null) => {
+    if (cardRect) pendingExpandFromRectRef.current = cardRect
+    setOverviewOpen(false)
+    setOverviewEnterRect(null)
+  }, [])
+
+  const selectOverviewPage = useCallback((page, cardRect = null) => {
+    if (cardRect) pendingExpandFromRectRef.current = cardRect
+    setOverviewOpen(false)
+    setOverviewEnterRect(null)
+    if (!page?.id || page.id === 'local-blank') return
+    if (page.id !== activeWorkRef.current.workId) {
+      openWorkPage(WORKBENCH_SPACE_ID, page.id, page.title || '未命名文稿')
+    }
+  }, [openWorkPage])
+
+  const toggleOverview = useCallback(() => {
+    if (overviewOpenRef.current) {
+      const fid = overviewFocusedIdRef.current || activeWorkRef.current.workId
+      const el = document.querySelector(`[data-space-card="${CSS.escape(fid)}"]`)
+      closeOverviewWithFlip(el ? el.getBoundingClientRect() : null)
+    } else {
+      openOverview()
+    }
+  }, [openOverview, closeOverviewWithFlip])
+
+  const cycleOverviewFocus = useCallback(() => {
+    const pages = activeGroupInfo.pages || []
+    if (!pages.length) return
+    const idx = pages.findIndex(p => p.id === overviewFocusedIdRef.current)
+    const next = pages[(idx + 1) % pages.length]
+    if (next) setOverviewFocusedId(next.id)
+  }, [activeGroupInfo.pages])
+
+  const confirmOverviewFocus = useCallback(() => {
+    const pages = activeGroupInfo.pages || []
+    const target = pages.find(p => p.id === overviewFocusedIdRef.current) || pages[0]
+    if (!target) { closeOverviewWithFlip(null); return }
+    const el = document.querySelector(`[data-space-card="${CSS.escape(target.id)}"]`)
+    selectOverviewPage(target, el ? el.getBoundingClientRect() : null)
+  }, [activeGroupInfo.pages, selectOverviewPage, closeOverviewWithFlip])
+
+  // FLIP expand animation when leaving Overview back into #studio
+  useLayoutEffect(() => {
+    if (overviewOpen) return
+    const fromRect = pendingExpandFromRectRef.current
+    if (!fromRect) return
+    pendingExpandFromRectRef.current = null
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    const studioEl = document.getElementById('studio')
+    if (!studioEl || typeof studioEl.animate !== 'function') return
+    const toRect = studioEl.getBoundingClientRect()
+    if (toRect.width <= 0 || toRect.height <= 0) return
+    const dx = fromRect.left - toRect.left
+    const dy = fromRect.top - toRect.top
+    const sx = fromRect.width / toRect.width
+    const sy = fromRect.height / toRect.height
+    studioEl.style.transformOrigin = 'top left'
+    studioEl.style.willChange = 'transform, border-radius'
+    const anim = studioEl.animate(
+      [
+        { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, borderRadius: '14px', opacity: 0.94 },
+        { transform: 'translate(0px, 0px) scale(1, 1)', borderRadius: '0px', opacity: 1 },
+      ],
+      { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'none' }
+    )
+    const cleanup = () => { studioEl.style.transformOrigin = ''; studioEl.style.willChange = '' }
+    anim.onfinish = cleanup
+    anim.oncancel = cleanup
+  }, [overviewOpen])
+
+  const openDeriveModal = useCallback((parentWorkIdArg, rootTitleArg) => {
+    const pid = parentWorkIdArg || activeGroupInfo.rootId || activeWorkRef.current.workId
+    const title = rootTitleArg || activeGroupInfo.rootTitle || activeWorkRef.current.title || '未命名文稿'
+    setDeriveModalState({ open: true, parentWorkId: pid, rootTitle: title })
+  }, [activeGroupInfo.rootId, activeGroupInfo.rootTitle])
+
+  const handleSubmitDerive = useCallback(async ({ kind, title, copyBody, prompt }) => {
+    setDeriveModalState({ open: false, parentWorkId: '', rootTitle: '' })
     if (!noe.connected) {
-      toast('内核尚未连接，暂时无法交付')
+      toast('内核尚未连接，暂时无法衍生新页面')
       return
     }
-    if (!wid) {
-      toast('当前没有可交付的创作任务')
-      return
+    let parentId = deriveModalState.parentWorkId || activeWorkRef.current.workId
+    if (!parentId || String(parentId).startsWith('local:')) {
+      if (!d.current) return
+      const mat = await noe.materializeWork(d.current)
+      if (!mat?.id) {
+        toast('请先在主稿写下标题或内容再衍生新页面')
+        return
+      }
+      parentId = mat.id
+      setActiveWork(prev => ({ ...prev, spaceId: WORKBENCH_SPACE_ID, workId: mat.id }))
     }
+    const res = await noe.deriveWork(parentId, { kind, title, copyBody })
+    const created = res?.work
+    if (!created?.id) return
+    setOverviewOpen(false)
+    setOverviewEnterRect(null)
+    openWorkPage(WORKBENCH_SPACE_ID, created.id, created.title || title, {
+      openSessionSheet: !!prompt,
+      hideFloatBar: false,
+      openCorpus: false,
+    })
+    toast(`已衍生「${created.title || title}」`)
+    if (prompt) {
+      const grp = group(WORKBENCH_SPACE_ID, created.id)
+      const firstTitle = prompt.replace(/\s+/g, ' ').trim().slice(0, 22)
+      const rec = await createSession(grp, firstTitle, true)
+      rec.draft.text = prompt
+      setActiveBoundSessionId(rec.id)
+      setSessionSheetOpen(true)
+      updateHub()
+      sendChat(grp, rec).catch(() => {})
+      noe.refreshSessions?.(WORKBENCH_SPACE_ID).catch(() => {})
+    }
+  }, [deriveModalState.parentWorkId, openWorkPage])
+
+  const handleDeleteChildPage = useCallback(async page => {
+    if (!page?.id) return
+    const ok = await dialog(
+      '删除此衍生页面？',
+      `将删除衍生页面《${page.title || '未命名'}》及其过程对话，主稿与其它页面不受影响。`,
+      '确认删除'
+    )
+    if (!ok) return
+    await noe.call('work.delete', { workId: page.id }, WORKBENCH_SPACE_ID)
+    purgeWorkSessions(WORKBENCH_SPACE_ID, page.id)
+    await noe.refresh()
+    if (activeWorkRef.current.workId === page.id) {
+      const fallbackRoot = page.parent || activeGroupInfo.rootId
+      if (fallbackRoot && fallbackRoot !== page.id) {
+        const rootTask = (noe.workbenchTasks || []).find(w => w.id === fallbackRoot)
+        openWorkPage(WORKBENCH_SPACE_ID, fallbackRoot, rootTask?.title || '未命名文稿')
+      }
+    }
+    toast(`已删除衍生页面「${page.title || '未命名'}」`)
+  }, [activeGroupInfo.rootId, openWorkPage])
+
+  const handlePromoteChildPage = useCallback(async (childIdArg, rootIdArg, titleArg) => {
+    const childId = childIdArg || activeWorkRef.current.workId
+    if (!childId || !noe.connected) return
+    const res = await noe.promoteChildWork(childId)
+    const rootId = res?.rootId || rootIdArg || activeGroupInfo.rootId
+    if (rootId) {
+      openWorkPage(WORKBENCH_SPACE_ID, rootId, titleArg || '未命名文稿')
+    }
+    toast('已设为主稿，原主稿内容已自动保留为备份')
+  }, [activeGroupInfo.rootId, openWorkPage])
+
+  const executeCompleteWork = useCallback(async (sid, wid, title, keepIds = null) => {
     const lockKey = `${sid}:${wid}`
     if (completingWorksRef.current.has(lockKey)) return
     const findLocalWork = (wId) => {
       if (d.current && (d.current.hlink?.id === wId || `local:${d.current.id}` === wId)) return d.current
       return (d.db?.works || []).find(x => x.hlink?.id === wId && (x.hspace || x.hlink?.spaceId) === sid) || null
     }
-    const localBefore = findLocalWork(wid)
-    if (localBefore?.herror) {
-      toast('当前文稿存在同步冲突，已中止交付以保护未保存内容；请先点击顶部状态栏「待同步」处理')
-      return
-    }
-    const isRev = !!(noe.workbenchTasks || []).find(w => w.id === wid)?.checkoutRef
     const destId = noe.getDefaultSpace?.()?.id
     const destName = noe.getDefaultSpace?.()?.name || noe.space?.name || '作品库'
-    const ok = await dialog(
-      isRev ? '完成这次修订？' : '完成这次创作？',
-      isRev
-        ? `《${title}》的新版本将覆盖更新作品库中的原成品。\n\n本次修订产生的过程对话、改稿建议与中间快照将被永久销毁（已收入语料库的素材不受影响）。`
-        : `《${title}》将作为成品交付至「${destName}」（作品库）。\n\n本次创作产生的所有过程对话、改稿建议与草稿将被永久销毁（已收入语料库的素材不受影响）。`,
-      isRev ? '更新成品并清理' : '交付入库'
-    )
-    if (!ok) return
-    if (completingWorksRef.current.has(lockKey)) return
     completingWorksRef.current.add(lockKey)
     try {
-      if (String(wid).startsWith('local:')) {
+      let targetWid = wid
+      if (String(targetWid).startsWith('local:')) {
         if (!d.current) return
         if (d.current.herror) {
           toast('当前文稿存在同步冲突，已中止交付以保护未保存内容；请先处理冲突')
@@ -452,9 +656,9 @@ export function AppShell() {
           toast(d.current.herror ? `保存冲突（${d.current.herror}），已中止交付以保护最新修改` : '最新修改尚未同步完成，已中止交付，请稍后重试')
           return
         }
-        wid = mat.id
+        targetWid = mat.id
       } else {
-        const local = findLocalWork(wid)
+        const local = findLocalWork(targetWid)
         if (local && d.current === local) {
           const flushed = await d.flush()
           if (!flushed || local.herror || local.hpending) {
@@ -469,9 +673,10 @@ export function AppShell() {
           }
         }
       }
+      const opts = Array.isArray(keepIds) && keepIds.length ? { keepIds } : undefined
       let res
       try {
-        res = await noe.completeWork(sid, wid, destId)
+        res = await noe.completeWork(sid, targetWid, destId, opts)
       } catch (e) {
         const reason = e?.data?.detail?.reason || e?.data?.reason
         if (e?.code === 'E_CONFLICT' && reason === 'checkout_conflict') {
@@ -481,7 +686,7 @@ export function AppShell() {
             '强制覆盖原成品'
           )
           if (!forceOk) return
-          res = await noe.completeWork(sid, wid, destId, { forceOverwrite: true })
+          res = await noe.completeWork(sid, targetWid, destId, { ...(opts || {}), forceOverwrite: true })
         } else if (e?.code === 'E_NOT_FOUND' && reason === 'checkout_target_missing') {
           const saveNewOk = await dialog(
             '找不到原成品文件',
@@ -489,26 +694,69 @@ export function AppShell() {
             '作为新成品交付'
           )
           if (!saveNewOk) return
-          res = await noe.completeWork(sid, wid, destId, { saveAsNew: true })
+          res = await noe.completeWork(sid, targetWid, destId, { ...(opts || {}), saveAsNew: true })
         } else {
           report(e)
           return
         }
       }
-      purgeWorkSessions(sid, wid)
-      if (activeWorkRef.current.workId === wid || String(activeWorkRef.current.workId).startsWith('local:')) {
-        setActiveWork({ spaceId: WORKBENCH_SPACE_ID, workId: '', title: '未命名文稿' })
-        setSessionSheetOpen(false)
-        setActiveBoundSessionId(null)
-        setCorpusOpen(false)
-        openWorksGallery('')
-      }
+      purgeWorkSessions(sid, targetWid)
+      setOverviewOpen(false)
+      setActiveWork({ spaceId: WORKBENCH_SPACE_ID, workId: '', title: '未命名文稿' })
+      setSessionSheetOpen(false)
+      setActiveBoundSessionId(null)
+      setCorpusOpen(false)
+      openWorksGallery('')
+      const cnt = res?.deliveredCount || 1
       const nSess = res?.removedSessions || 0
-      toast(nSess > 0 ? `已交付《${title}》至作品库，并销毁 ${nSess} 条过程对话` : `已交付《${title}》至作品库`)
+      toast(cnt > 1
+        ? `已交付《${title}》等 ${cnt} 页至作品库，并销毁 ${nSess} 条过程对话`
+        : (nSess > 0 ? `已交付《${title}》至作品库，并销毁 ${nSess} 条过程对话` : `已交付《${title}》至作品库`))
     } finally {
       completingWorksRef.current.delete(lockKey)
     }
   }, [openWorksGallery])
+
+  const handleCompleteWork = useCallback(async (spaceIdArg, workIdArg, titleArg) => {
+    const sid = spaceIdArg || activeWorkRef.current.spaceId || WORKBENCH_SPACE_ID
+    const wid = workIdArg || activeWorkRef.current.workId
+    const title = titleArg || activeWorkRef.current.title || '未命名文稿'
+    if (!noe.connected) {
+      toast('内核尚未连接，暂时无法交付')
+      return
+    }
+    if (!wid) {
+      toast('当前没有可交付的创作任务')
+      return
+    }
+    const tasks = noe.workbenchTasks || []
+    const cur = tasks.find(w => w.id === wid)
+    const rootId = (cur?.parent && tasks.some(w => w.id === cur.parent)) ? cur.parent : wid
+    const root = tasks.find(w => w.id === rootId) || cur
+    const kids = sid === WORKBENCH_SPACE_ID ? tasks.filter(w => w.parent === rootId && w.id !== rootId) : []
+    const isRev = !!root?.checkoutRef
+    if (kids.length > 0 && root) {
+      const pages = [{ ...root, isPrimary: true }, ...kids.map(k => ({ ...k, isPrimary: false }))]
+      setCompleteGroupState({
+        open: true,
+        rootId,
+        rootTitle: root.title || title,
+        isRevision: isRev,
+        pages,
+      })
+      return
+    }
+    const destName = noe.getDefaultSpace?.()?.name || noe.space?.name || '作品库'
+    const ok = await dialog(
+      isRev ? '完成这次修订？' : '完成这次创作？',
+      isRev
+        ? `《${title}》的新版本将覆盖更新作品库中的原成品。\n\n本次修订产生的过程对话、改稿建议与中间快照将被永久销毁（已收入语料库的素材不受影响）。`
+        : `《${title}》将作为成品交付至「${destName}」（作品库）。\n\n本次创作产生的所有过程对话、改稿建议与草稿将被永久销毁（已收入语料库的素材不受影响）。`,
+      isRev ? '更新成品并清理' : '交付入库'
+    )
+    if (!ok) return
+    await executeCompleteWork(sid, wid, title, null)
+  }, [executeCompleteWork])
 
   const handleReopenWork = useCallback(async (spaceIdArg, workIdArg, titleArg) => {
     const sid = spaceIdArg || activeWorkRef.current.spaceId || noe.space?.id
@@ -574,6 +822,11 @@ export function AppShell() {
     openWorksGallery,
     openPartner,
     openNewCreation,
+    onToggleOverview: toggleOverview,
+    onCycleOverview: cycleOverviewFocus,
+    onConfirmOverview: confirmOverviewFocus,
+    onCloseOverview: () => closeOverviewWithFlip(null),
+    overviewOpenRef,
   })
 
   const handleExecuteCommand = useCallback(item => {
@@ -666,6 +919,9 @@ export function AppShell() {
                 onCompleteWork={(sid, wid, title) => run(() => handleCompleteWork(sid, wid, title))}
                 onPreviewWork={openPreviewWork}
                 onCheckoutRevision={(sid, wid, title) => run(() => handleCheckoutRevision(sid, wid, title))}
+                onOpenDerive={openDeriveModal}
+                onDeleteChildPage={page => run(() => handleDeleteChildPage(page))}
+                onPromoteChildPage={(cid, rid, title) => run(() => handlePromoteChildPage(cid, rid, title))}
                 activePartnerId={activePartnerId}
                 onOpenPartner={openPartner}
                 activeWorkId={activeWork.workId}
@@ -716,9 +972,51 @@ export function AppShell() {
 
             {/* Creation Page / Browser / Artifact Stage */}
             <section id="rightArea" aria-label="创作与组件舞台">
+              {mode === 'work' && (
+                <div className="nf-work-topbar">
+                  <div className="nf-work-topbar-left">
+                    {!sidebarOpen && (
+                      <button
+                        type="button"
+                        className="nf-icon-btn"
+                        title="展开侧边栏 (⌘\\)"
+                        aria-label="展开侧边栏"
+                        onClick={() => setSidebarOpen(true)}
+                      >
+                        <PanelLeft size={15} />
+                      </button>
+                    )}
+                  </div>
+                  <div className="nf-work-topbar-center" title={activeGroupInfo.rootTitle}>
+                    <span className="nf-work-crumb-root">{activeGroupInfo.rootTitle || '未命名文稿'}</span>
+                    {activeGroupInfo.pages.length > 1 && activeWork.workId !== activeGroupInfo.rootId && (
+                      <>
+                        <ChevronRight size={12} className="nf-work-crumb-sep" />
+                        <span className="nf-work-crumb-sub">{activeWork.title || '衍生页'}</span>
+                      </>
+                    )}
+                  </div>
+                  <div className="nf-work-topbar-right">
+                    <button
+                      type="button"
+                      className={'nf-work-grid-btn' + (overviewOpen ? ' on' : '')}
+                      title="展开/收起当前创作的多页面总览 (⌥ + S)"
+                      aria-label="切换多页面总览"
+                      aria-pressed={overviewOpen}
+                      onClick={toggleOverview}
+                    >
+                      <LayoutGrid size={15} />
+                      {activeGroupInfo.pages.length > 1 && (
+                        <em className="nf-work-grid-cnt">{activeGroupInfo.pages.length}</em>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
               <div id="rightBody">
                 <EditorStudioPane
                   sidebarOpen={sidebarOpen}
+                  hideSidebarToggle={mode === 'work'}
                   onOpenSidebar={() => setSidebarOpen(true)}
                   sessionOpen={mode === 'work' && sessionSheetOpen}
                   sessionCount={boundSessionCount}
@@ -749,8 +1047,26 @@ export function AppShell() {
                   onCloseCorpus={() => setCorpusOpen(false)}
                   CorpusDrawerComp={CorpusDrawerComp}
                   isRevisionTask={isRevisionTask}
+                  isDerivedPerspective={activeGroupInfo.isDerivedPerspective}
+                  onPromoteToMain={() => run(() => handlePromoteChildPage(activeWork.workId, activeGroupInfo.rootId, activeWork.title))}
                   onCompleteWork={() => run(() => handleCompleteWork())}
                 />
+                {mode === 'work' && overviewOpen && (
+                  <ErrorBoundary name="多页面总览">
+                    <WorkSpaceOverview
+                      rootTitle={activeGroupInfo.rootTitle}
+                      pages={activeGroupInfo.pages}
+                      activeWorkId={activeWork.workId || activeGroupInfo.rootId}
+                      focusedId={overviewFocusedId || activeWork.workId || activeGroupInfo.rootId}
+                      enterFromRect={overviewEnterRect}
+                      onFocusChange={setOverviewFocusedId}
+                      onSelectPage={selectOverviewPage}
+                      onDeleteChild={page => run(() => handleDeleteChildPage(page))}
+                      onOpenDerive={() => openDeriveModal(activeGroupInfo.rootId, activeGroupInfo.rootTitle)}
+                      onClose={closeOverviewWithFlip}
+                    />
+                  </ErrorBoundary>
+                )}
 
                 <section id="browserSlot" aria-label="伙伴右侧多标签面板">
                   <ErrorBoundary name="伙伴右侧面板">
@@ -813,12 +1129,13 @@ export function AppShell() {
       {previewTarget && (
         <ErrorBoundary name="作品悬浮预览">
           <WorkPreviewPane
+            key={JSON.stringify([previewTarget.spaceId, previewTarget.workId])}
             spaceId={previewTarget.spaceId}
             workId={previewTarget.workId}
             title={previewTarget.title}
             spaceName={previewTarget.spaceName}
             onClose={() => setPreviewTarget(null)}
-            onCheckoutRevision={(sid, wid, title) => run(() => handleCheckoutRevision(sid, wid, title))}
+            onCheckoutRevision={handleCheckoutRevision}
           />
         </ErrorBoundary>
       )}
@@ -826,6 +1143,25 @@ export function AppShell() {
         open={newCreationOpen}
         onClose={() => setNewCreationOpen(false)}
         onSelectKind={kind => run(() => createWorkPage(kind))}
+      />
+      <DerivePageModal
+        open={deriveModalState.open}
+        rootTitle={deriveModalState.rootTitle}
+        onClose={() => setDeriveModalState({ open: false, parentWorkId: '', rootTitle: '' })}
+        onSubmit={payload => run(() => handleSubmitDerive(payload))}
+      />
+      <CompleteGroupModal
+        open={completeGroupState.open}
+        rootTitle={completeGroupState.rootTitle}
+        isRevision={completeGroupState.isRevision}
+        destName={noe.getDefaultSpace?.()?.name || noe.space?.name || '作品库'}
+        pages={completeGroupState.pages}
+        onClose={() => setCompleteGroupState({ open: false, rootId: '', rootTitle: '', isRevision: false, pages: [] })}
+        onConfirm={keepIds => {
+          const { rootId, rootTitle } = completeGroupState
+          setCompleteGroupState({ open: false, rootId: '', rootTitle: '', isRevision: false, pages: [] })
+          run(() => executeCompleteWork(WORKBENCH_SPACE_ID, rootId, rootTitle, keepIds))
+        }}
       />
       <OverlayHost />
     </>

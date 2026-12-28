@@ -159,7 +159,7 @@ const mark = x => noe.connected ? noe.mark(x) : undefined
 
 function status() {
   const cur = getCurrentWork()
-  if (cur.unmaterialized) { storeStatus('未落盘'); $('#saved').title = '输入文字或让 Noe 写作时会自动保存为本地文件'; return }
+  if (cur.unmaterialized) { storeStatus('输入后自动保存'); $('#saved').title = '输入文字或让 Noe 写作时会自动保存为本地文件'; return }
   if (cur.herror) { storeStatus('待同步', true); $('#saved').title = cur.herror + ' 点击处理'; return }
   if (cur.hpending) { storeStatus('同步中'); return }
   if (cur.hlink) { storeStatus('已保存'); $('#saved').title = cur.hlink.rel; return }

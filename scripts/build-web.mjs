@@ -1,5 +1,5 @@
 import { build } from 'esbuild'
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { copyFileSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -26,7 +26,7 @@ const assets = 'assets/NoefLare-Icons'
 const art = (type, state) => read(`${assets}/svg/${type}/ember/noeflare-${type}-ember-${state}.svg`)
 const productCss = [
   'theme', 'library', 'editor', 'noe', 'gallery',
-  'app', 'sidebar', 'chat-trace', 'canvas-panes', 'settings', 'overlays'
+  'components/reader', 'components/creation', 'app', 'sidebar', 'chat-trace', 'canvas-panes', 'settings', 'overlays'
 ]
   .map(n => read(`web/${n}.css`))
   .join('\n') + '\n' + read(`${assets}/css/noeflare-icon-states.css`)
@@ -53,6 +53,7 @@ const html = read('web/index.html')
   .replace('<!--SCRIPT-->', () => `${iconBootScript}<script>${js.replace(/<\/script/gi, '<\\/script')}</script>`)
 
 mkdirSync(join(ROOT, 'dist-web'), { recursive: true })
+copyFileSync(join(ROOT, 'web/assets/creation-covers.webp'), join(ROOT, 'dist-web/creation-covers.webp'))
 writeFileSync(join(ROOT, 'dist-web/index.html'), html, 'utf8')
 console.log('Built NoefLare Electron web bundle:', html.length, 'bytes -> dist-web/index.html')
 

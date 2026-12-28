@@ -22,7 +22,7 @@ export function createHearthTaskActions(deps: HearthTaskDeps) {
     spaceId: string | undefined,
     workId: string,
     targetSpaceId?: string,
-    opts?: { forceOverwrite?: boolean; saveAsNew?: boolean }
+    opts?: { forceOverwrite?: boolean; saveAsNew?: boolean; keepIds?: string[] }
   ) {
     const sid = spaceId || getSpaceId()
     if (!sid || !workId) throw Error('缺少空间或文稿编号')
@@ -33,6 +33,7 @@ export function createHearthTaskActions(deps: HearthTaskDeps) {
       ...(dest ? { targetSpaceId: dest } : {}),
       ...(opts?.forceOverwrite ? { forceOverwrite: true } : {}),
       ...(opts?.saveAsNew ? { saveAsNew: true } : {}),
+      ...(Array.isArray(opts?.keepIds) && opts!.keepIds!.length ? { keepIds: opts!.keepIds } : {}),
     }, sid)
     if (sid !== WORKBENCH_SPACE_ID) {
       const local = find(sid, workId)
@@ -96,5 +97,39 @@ export function createHearthTaskActions(deps: HearthTaskDeps) {
     return res
   }
 
-  return { completeWork, checkoutWork, clearCompletedReceipts, reopenWork, setTaskStage }
+  async function deriveWork(parentWorkId: string, opts?: { kind?: string; title?: string; copyBody?: boolean }) {
+    if (!parentWorkId) throw Error('缺少主稿编号')
+    const res = await call('work.derive', {
+      parentWorkId,
+      ...(opts?.kind ? { kind: opts.kind } : {}),
+      ...(opts?.title ? { title: opts.title } : {}),
+      ...(opts?.copyBody ? { copyBody: true } : {}),
+    }, WORKBENCH_SPACE_ID)
+    emit('work-derived', { rootId: res?.rootId || parentWorkId, workId: res?.work?.id || '' })
+    await refresh()
+    return res
+  }
+
+  async function promoteChildWork(childWorkId: string) {
+    if (!childWorkId) throw Error('缺少衍生页面编号')
+    const res = await call('work.promoteChild', { childWorkId }, WORKBENCH_SPACE_ID)
+    emit('work-promoted', { rootId: res?.rootId || '', childId: res?.childId || childWorkId })
+    await refresh()
+    return res
+  }
+
+  async function reorderWorkbenchTasks(
+    orderedIds: string[],
+    move?: { workId: string; stage: 'todo' | 'active' | 'later' }
+  ) {
+    if (!Array.isArray(orderedIds)) throw Error('缺少排序列表')
+    const res = await call('workbench.reorder', {
+      orderedIds,
+      ...(move?.workId && move?.stage ? { workId: move.workId, stage: move.stage } : {}),
+    }, WORKBENCH_SPACE_ID)
+    await refresh()
+    return res
+  }
+
+  return { completeWork, checkoutWork, clearCompletedReceipts, reopenWork, setTaskStage, deriveWork, promoteChildWork, reorderWorkbenchTasks }
 }

@@ -525,7 +525,7 @@ export function createStudio(api){
      link:{openOnClick:false,autolink:false,linkOnPaste:false,protocols:['https','http']}}),
     Citation.configure({resolve:hasCorpus}),ImageBlock,Callout,SimpleTable,SimpleTableRow,SimpleTableHeader,SimpleTableCell,
     TaskList,TaskItem.configure({nested:true}),Highlight,
-    Placeholder.configure({placeholder:'开始写作，输入 / 插入格式、图片、表格或 AI 块，@ 引用语料…',showOnlyCurrent:false})
+    Placeholder.configure({placeholder:'写下第一句，输入 / 插入内容，@ 引用语料',showOnlyCurrent:false})
    ],
    editorProps:{
     scrollMargin:{top:60,bottom:112,left:8,right:8},scrollThreshold:{top:12,bottom:88,left:0,right:0},

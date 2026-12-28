@@ -90,12 +90,13 @@ const unique = xs => [...new Set(xs.filter(Boolean))].sort((a, b) => a.localeCom
 const optionsOf = xs => xs.map(t => [t, t])
 
 function Preview({ x }) {
-  const content = x.doc?.content || []
+  const lines = (x.doc?.content || []).slice(0, 4)
+    .flatMap(node => plainText(node).split(/\n+/)).map(line => line.trim()).filter(Boolean)
+  if (lines[0] === titleOf(x).trim()) lines.shift()
   return (
     <div className="cover paper">
       <article>
-        <h3>{titleOf(x)}</h3>
-        {content.slice(0, 4).map((node, i) => <p key={i}>{plainText(node)}</p>)}
+        {lines.length ? lines.slice(0, 4).map((line, i) => <p key={i}>{line}</p>) : <p>暂无正文</p>}
       </article>
     </div>
   )
@@ -2078,7 +2079,7 @@ export function GalleryView({
               <h2>{hasFilters ? `没有符合条件的${heading}` : isCorpus ? '还没有语料' : '作品库还是空的'}</h2>
               {hasFilters
                 ? <button className="soft" onClick={() => { setQuery(''); setTopic(''); setCategory('all'); setMediaFilter('all'); setSpaceFilter(''); setClipFilter(''); setSource('') }}>清空筛选</button>
-                : <p>{isCorpus ? `按 ${fmtShortcut('⌥⇧S')} 捕捉屏幕金句，或在内置浏览器划选文字，也可以点右上角「录入」添加短内容、图片或短视频。` : '点击右上角「新创作」开启闭环创作任务，定稿成品会自动归入作品库。'}</p>
+                : <p>{isCorpus ? `按 ${fmtShortcut('⌥⇧S')} 捕捉屏幕金句，或在内置浏览器划选文字，也可以点右上角「录入」添加短内容、图片或短视频。` : '点「新创作」开始写文章，完成后可在这里阅读或修订。'}</p>
               }
             </div>
           )}

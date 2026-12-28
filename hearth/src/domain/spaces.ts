@@ -48,6 +48,7 @@ export interface DeskState {
   pinned: string[]
   items: {workId: string, addedAt: number}[]
   stages?: Record<string, TaskStage>
+  order?: string[]
   checkouts?: Record<string, CheckoutRef>
   completed?: CompletedReceipt[]
 }
