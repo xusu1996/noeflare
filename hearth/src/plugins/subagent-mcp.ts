@@ -6,6 +6,7 @@ import {createInterface} from 'node:readline'
 import {fileURLToPath} from 'node:url'
 import {fail} from '../core/errors.ts'
 import {readJSON, writeJSON, KeyedMutex, truncate} from '../core/util.ts'
+import {SUBAGENT_ROLE_LIST} from '../agent/loop.ts'
 
 declare module 'cordis' {
   interface Context {
@@ -1023,10 +1024,23 @@ export class McpHub extends Service {
  */
 export const subagentMcpPlugin = {
   name: 'plugin-subagent-mcp',
-  inject: ['rpc', 'tools', 'agent', 'mcp', 'extensions'],
+  inject: ['rpc', 'tools', 'agent', 'mcp', 'extensions', 'settings'],
   apply(ctx: Context) {
     const m = (name: string, handler: (p: any) => any, description?: string) =>
       ctx.rpc.method(name, handler, {description, plugin: 'plugin-subagent-mcp'})
+
+    m('subagent.roles', async () => {
+      const settings = await ctx.settings.get()
+      const routes = settings.subagentRoutes || {}
+      return SUBAGENT_ROLE_LIST.map(r => ({
+        id: r.id,
+        name: r.name,
+        description: r.description,
+        permissionBadge: r.permissionBadge,
+        allowedToolsSummary: r.allowedToolsSummary,
+        route: routes[r.id] || null,
+      }))
+    }, '列出 4 个内置专职子智能体角色、权限锁与独立模型路由')
 
     m('mcp.list', () => ctx.mcp.list(), '列出已配置的 MCP 扩展插件服务（脱敏，支持 builtin / stdio / http / sse）')
     m('mcp.presets', () => ctx.mcp.presets(), '列出内置开箱即用 MCP 连接器预设（飞书、QQ 邮箱）')
@@ -1060,14 +1074,14 @@ export const subagentMcpPlugin = {
       name: 'subagent.research',
       plugin: 'plugin-subagent-mcp',
       risk: 'read',
-      description: '启动或继续一个拥有独立上下文窗口的「专职子智能体」（researcher / fact-checker / script-adapter），在隔离上下文中并发检索或抓包采集（自主模式下支持在 /tmp 临时目录运行脚本与浏览器自动化，绝不污染主对话与工作区），只把高密度结论、临时产物路径与 [@q-…] 引用编号带回主对话。传入返回的 subagentId 可对同一子会话多轮追问。',
+      description: '启动或继续一个拥有独立上下文窗口与硬编码权限锁的「专职子智能体」，支持单路或同一轮并行派发多个子智能体：\n- researcher（调研与采集）：跨网检索、语料挖掘、动态网页抓包与 /tmp 沙箱数据清洗，严禁改动文稿。\n- logic-critic（逻辑与引文核查）：严格只读核验 [@q-…] 原话、事实数据与逻辑漏洞，严禁代写正文。\n- creator（多形态衍生与视觉）：基于母本调用 work_derive 衍生口播/图文/短帖子页、产出 /tmp 视觉 SVG/HTML 素材及调用 MCP 工具，严禁篡改母本与发布。\n- publisher（多平台界面分发）：读取定稿、适配平台规范并通过跨选题串行队列填入各平台编辑器草稿，严禁自动点击发布。\n传入返回的 subagentId 可在原上下文中多轮追问。',
       parameters: {
         type: 'object',
         required: ['task'],
         properties: {
           task: {type: 'string', maxLength: 800, description: '要委派或继续追问的具体任务'},
-          focus: {type: 'string', maxLength: 400, description: '可选：重点核实的细节、角度或输出格式'},
-          role: {type: 'string', maxLength: 64, description: '专职角色：researcher（默认）、fact-checker、script-adapter 或扩展插件注册的角色 ID'},
+          focus: {type: 'string', maxLength: 400, description: '可选：重点核实的细节、目标平台/衍生形态或输出格式'},
+          role: {type: 'string', maxLength: 64, description: '专职角色：researcher（调研与采集，默认）、logic-critic（逻辑与引文核查）、creator（多形态衍生与视觉）、publisher（多平台界面分发）'},
           subagentId: {type: 'string', maxLength: 64, description: '可选：传入上次返回的 subagentId，在原上下文中继续追问'},
           maxSteps: {type: 'integer', minimum: 2, maximum: 24, description: '子智能体最大执行轮数，默认 12'},
         },
@@ -1090,6 +1104,7 @@ export const subagentMcpPlugin = {
         return {
           subagentId: res.subagentId,
           role: res.role,
+          roleName: res.roleName,
           report: res.report,
           steps: res.steps,
           toolsUsed: res.toolsUsed,
@@ -1098,8 +1113,8 @@ export const subagentMcpPlugin = {
         }
       },
       summarize: (a, r) => r
-        ? `${a.subagentId ? '续聊' : '派发'}子智能体[${r.role}]（${r.steps} 轮 · ${r.artifacts?.length ? `${r.artifacts.length} 项产物` : `${r.toolsUsed.length} 类工具`}）：${truncate(a.task, 24)}`
-        : `派发子智能体：${truncate(a.task, 28)}`,
+        ? `${a.subagentId ? '续聊' : '派发'}[${r.roleName || r.role}]（${r.steps} 轮 · ${r.artifacts?.length ? `${r.artifacts.length} 项产物` : `${r.toolsUsed.length} 类工具`}）：${truncate(a.task, 24)}`
+        : `派发专职子智能体：${truncate(a.task, 28)}`,
     })
   },
 }

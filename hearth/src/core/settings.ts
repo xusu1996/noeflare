@@ -39,6 +39,11 @@ export interface CustomProviderItem extends CustomProviderConfig {
   id: string
 }
 
+export interface RouteOverride {
+  provider?: string
+  model?: string
+}
+
 export interface KernelSettings {
   schema: 3
   policy: PolicyPreset
@@ -57,6 +62,8 @@ export interface KernelSettings {
   includeSharedSkills: boolean
   hiddenModels: string[]
   disabledProviders: string[]
+  subagentRoutes?: Record<string, RouteOverride | null>
+  maxConcurrentLlm?: number
   permissions: KernelPermissions
   customProvider: CustomProviderConfig
   customProviders: CustomProviderItem[]
@@ -76,6 +83,41 @@ const RESERVED_PROVIDER_IDS = new Set(['magpie', 'deepseek', 'gemini', 'offline'
 function normalizeStringList(val: unknown): string[] {
   if (!Array.isArray(val)) return []
   return [...new Set(val.map(x => String(x || '').trim()).filter(Boolean))]
+}
+
+const SUBAGENT_ROUTE_ALIASES: Record<string, string> = {
+  'fact-checker': 'logic-critic',
+  'script-adapter': 'creator',
+}
+
+function normalizeRouteOverride(raw: unknown): RouteOverride | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as any
+  const provider = typeof r.provider === 'string' ? r.provider.trim() : ''
+  const model = typeof r.model === 'string' ? r.model.trim() : ''
+  if (!provider && !model) return null
+  return {
+    ...(provider ? {provider} : {}),
+    ...(model ? {model} : {}),
+  }
+}
+
+function normalizeSubagentRoutes(raw: unknown): Record<string, RouteOverride | null> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, RouteOverride | null> = {}
+  for (const [rawKey, rawVal] of Object.entries(raw as Record<string, unknown>)) {
+    const clean = String(rawKey || '').trim().toLowerCase().slice(0, 40)
+    if (!clean || !/^[a-z0-9_-]{1,40}$/.test(clean)) continue
+    const key = SUBAGENT_ROUTE_ALIASES[clean] || clean
+    out[key] = normalizeRouteOverride(rawVal)
+  }
+  return out
+}
+
+function normalizeMaxConcurrentLlm(raw: unknown, fallback = 6): number {
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(1, Math.min(16, Math.round(n)))
 }
 
 function normalizeCustomProviderId(raw: unknown, fallback = 'custom'): string {
@@ -155,6 +197,8 @@ const DEFAULTS: KernelSettings = {
   includeSharedSkills: false,
   hiddenModels: [],
   disabledProviders: [],
+  subagentRoutes: {},
+  maxConcurrentLlm: 6,
   permissions: DEFAULT_PERMISSIONS,
   customProvider: DEFAULT_CUSTOM_PROVIDER,
   customProviders: [],
@@ -223,6 +267,8 @@ export class Settings extends Service {
         includeSharedSkills,
         hiddenModels: normalizeStringList(saved.hiddenModels),
         disabledProviders: normalizeStringList(saved.disabledProviders),
+        subagentRoutes: normalizeSubagentRoutes(saved.subagentRoutes ?? this.defaults.subagentRoutes),
+        maxConcurrentLlm: normalizeMaxConcurrentLlm(saved.maxConcurrentLlm ?? this.defaults.maxConcurrentLlm, 6),
         customProvider,
         customProviders,
         permissions: {
@@ -287,6 +333,22 @@ export class Settings extends Service {
       if (patch.disabledProviders !== undefined) {
         if (!Array.isArray(patch.disabledProviders)) fail('E_INVALID', 'disabledProviders 必须是数组')
         next.disabledProviders = normalizeStringList(patch.disabledProviders)
+      }
+      if (patch.subagentRoutes !== undefined) {
+        if (patch.subagentRoutes === null || typeof patch.subagentRoutes !== 'object' || Array.isArray(patch.subagentRoutes)) {
+          fail('E_INVALID', 'subagentRoutes 必须是对象')
+        }
+        next.subagentRoutes = {
+          ...(next.subagentRoutes || {}),
+          ...normalizeSubagentRoutes(patch.subagentRoutes),
+        }
+      }
+      if (patch.maxConcurrentLlm !== undefined) {
+        const c = Number(patch.maxConcurrentLlm)
+        if (!Number.isFinite(c) || c < 1 || c > 16) {
+          fail('E_INVALID', '最大并发模型请求数应在 1～16 之间')
+        }
+        next.maxConcurrentLlm = Math.round(c)
       }
       if (patch.permissions !== undefined && typeof patch.permissions === 'object') {
         const merged = {...next.permissions}

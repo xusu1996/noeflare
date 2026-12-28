@@ -10,7 +10,7 @@ import {isSafeReadOnlyCommand} from '../plugins/research-env.ts'
 import {validName, sanitizeFileStem} from '../core/util.ts'
 import {usageOf} from '../agent/llm.ts'
 import {spillTextIfNeeded} from '../agent/tools.ts'
-import {scanScratchArtifacts} from '../agent/loop.ts'
+import {scanScratchArtifacts, isSubagentToolAllowed, normalizeSubagentRole} from '../agent/loop.ts'
 import {decodeModifiedUtf7, decodeRfc2047, decodeMimeBody} from '../mcp-servers/mail-mime.ts'
 import {sanitizeForPublish} from '../plugins/publish.ts'
 import {encodeQrSvg, encodePbbp2Frame, decodePbbp2Frame} from '../plugins/im-bots.ts'
@@ -1582,6 +1582,274 @@ rl.on('line', line => {
     } finally {
       await k11z.dispose()
       rmSync(root11z, {recursive: true, force: true})
+    }
+
+    // 12. Multi-partner CRUD + multi-topic sessions + partner route + dialogue-to-creation card + LLM semaphore + 4-role specialist subagents
+    const root12 = mkdtempSync(join(tmpdir(), 'hearth-selftest-12-'))
+    const data12 = join(root12, 'data')
+    mkdirSync(data12, {recursive: true})
+    const events12: any[] = []
+    let slowActive = 0
+    let slowMaxActive = 0
+    let customRouteHits = 0
+    const k12 = await createKernel({
+      dataDir: data12,
+      hostDir: root12,
+      credentials: 'env',
+      transport: {send: (m: any) => { if (m?.method) events12.push(m) }, onMessage: () => {}},
+      defaults: {provider: 'offline'},
+      providers: [
+        () => ({
+          id: 'mock-slow',
+          label: 'Slow Mock',
+          models: ['slow-v1'],
+          defaultModel: 'slow-v1',
+          supportsTools: true,
+          remote: false,
+          async chat(req) {
+            slowActive++
+            if (slowActive > slowMaxActive) slowMaxActive = slowActive
+            try {
+              await new Promise<void>((res, rej) => {
+                const t = setTimeout(res, 60)
+                req.signal?.addEventListener('abort', () => { clearTimeout(t); rej(new Error('aborted')) }, {once: true})
+              })
+              return {text: 'slow-ok', toolCalls: [], usage: usageOf(null), model: req.model || 'slow-v1'}
+            } finally {
+              slowActive--
+            }
+          },
+        }),
+        () => ({
+          id: 'mock-partner-route',
+          label: 'Partner Route Mock',
+          models: ['partner-m1'],
+          defaultModel: 'partner-m1',
+          supportsTools: true,
+          remote: false,
+          async chat(req) {
+            customRouteHits++
+            return {text: `routed:${req.model}`, toolCalls: [], usage: usageOf(null), model: req.model || 'partner-m1'}
+          },
+        }),
+      ],
+    })
+    try {
+      // 12a. Multi-partner CRUD, non-deletable noe, multi-topic sessions, partner route, work.create -> workbench:default + openWorkCard
+      const initPartners: any[] = await k12.call('partner.list', {})
+      const initNoe = initPartners.find(p => p.id === 'noe')
+      let noeDelDenied = false
+      try {
+        await k12.call('partner.delete', {partnerId: 'noe'})
+      } catch (e: any) {
+        noeDelDenied = e?.code === 'E_DENIED'
+      }
+      const savedCustom: any = await k12.call('partner.save', {
+        name: '林夏',
+        role: '深度专栏搭档',
+        avatar: 'match',
+        soul: '# 身份\n你是林夏，专注深度专栏构思。',
+        route: {provider: 'mock-partner-route', model: 'partner-m1'},
+      })
+      const customSpace = await k12.ctx.spaces.get(`partner:${savedCustom.id}`)
+      const topic2: any = await k12.call('partner.newTopic', {partnerId: savedCustom.id, title: '第二话题'})
+      const pSessions: any[] = await k12.call('partner.sessions', {partnerId: savedCustom.id})
+      // Partner-scoped agent.run without explicit route must use partner's configured route
+      const prevHits = customRouteHits
+      const pRun: any = await k12.call('agent.run', {spaceId: `partner:${savedCustom.id}`, sessionId: topic2.session.id, text: '你好'})
+      const pRunDone: any = await k12.ctx.agent.wait(pRun.runId)
+      // work.create tool called from partner:* must target workbench:default and return openWorkCard:true
+      const partnerToolCtx = {
+        spaceId: `partner:${savedCustom.id}`,
+        workId: null,
+        sessionId: topic2.session.id,
+        runId: 'r_p_wc',
+        policy: 'managed' as const,
+        signal: new AbortController().signal,
+        notify: () => {},
+      }
+      const partnerWc = await k12.ctx.tools.execute({
+        id: 'c_p_wc',
+        name: 'work.create',
+        args: {title: '对话流立项测试稿', body: '## 一\n\n测试正文。', kind: 'article'},
+      }, partnerToolCtx)
+      const delCustom: any = await k12.call('partner.delete', {partnerId: savedCustom.id})
+      const afterDelPartners: any[] = await k12.call('partner.list', {})
+      const partnerChangedEvents = events12.filter(e => e.method === 'partner/changed')
+      ok(
+        initNoe?.builtin === true && typeof initNoe?.soul === 'string' && initNoe.soul.length > 10 && initNoe.sessionCount >= 1 &&
+        noeDelDenied &&
+        !!savedCustom?.id && savedCustom.name === '林夏' && savedCustom.builtin === false &&
+        savedCustom.soul?.includes('深度专栏构思') && savedCustom.route?.provider === 'mock-partner-route' &&
+        customSpace.name.includes('林夏') &&
+        !!topic2?.session?.id && pSessions.length >= 2 && pSessions[0].updatedAt >= pSessions[1].updatedAt &&
+        pRunDone.reason === 'done' && pRunDone.text === 'routed:partner-m1' && customRouteHits === prevHits + 1 &&
+        partnerWc.ok && partnerWc.result?.spaceId === 'workbench:default' && partnerWc.result?.openWorkCard === true && !!partnerWc.result?.workId &&
+        delCustom?.ok === true && !afterDelPartners.some(p => p.id === savedCustom.id) &&
+        partnerChangedEvents.length >= 2,
+        '12a 多伙伴 CRUD、内置 Noe 防删、多话题会话、伙伴独立路由与对话流立项卡片（workbench:default + openWorkCard）均通过'
+      )
+
+      // 12b. Settings subagentRoutes & maxConcurrentLlm validation + LLM Semaphore concurrency & abort handling
+      const sInit: any = await k12.call('settings.get', {})
+      let badLowRejected = false
+      let badHighRejected = false
+      try { await k12.call('settings.update', {maxConcurrentLlm: 0}) } catch (e: any) { badLowRejected = e?.code === 'E_INVALID' }
+      try { await k12.call('settings.update', {maxConcurrentLlm: 17}) } catch (e: any) { badHighRejected = e?.code === 'E_INVALID' }
+      await k12.call('settings.update', {
+        maxConcurrentLlm: 2,
+        subagentRoutes: {'logic-critic': {provider: 'mock-partner-route', model: 'partner-m1'}},
+      })
+      const sAfter: any = await k12.call('settings.get', {})
+      slowActive = 0
+      slowMaxActive = 0
+      const semCalls = Array.from({length: 6}, (_, idx) =>
+        k12.ctx.llm.chat({provider: 'mock-slow', model: 'slow-v1'}, {messages: [{role: 'user', content: `job-${idx}`}]})
+      )
+      const abortCtrl = new AbortController()
+      const queuedAbortPromise = k12.ctx.llm.chat({provider: 'mock-slow', model: 'slow-v1'}, {
+        messages: [{role: 'user', content: 'abort-me'}],
+        signal: abortCtrl.signal,
+      })
+      setTimeout(() => abortCtrl.abort(), 15)
+      const [abortSettled, ...sixSettled] = await Promise.allSettled([queuedAbortPromise, ...semCalls])
+      const abortCancelled = abortSettled.status === 'rejected' && (abortSettled.reason as any)?.code === 'E_CANCELLED'
+      const allSixOk = sixSettled.every(r => r.status === 'fulfilled' && r.value.text === 'slow-ok')
+      ok(
+        sInit.maxConcurrentLlm === 6 && badLowRejected && badHighRejected &&
+        sAfter.maxConcurrentLlm === 2 && k12.ctx.llm.concurrency.limit === 2 &&
+        slowMaxActive === 2 && allSixOk && abortCancelled && k12.ctx.llm.concurrency.inFlight === 0 && k12.ctx.llm.concurrency.queued === 0,
+        '12b Settings 并发限流配置与 LLM 全局异步信号量（6 并发压测峰值=2、等待中 Abort 立即取消且零泄漏）均通过'
+      )
+
+      // 12c. 4-role specialist subagents: subagent.roles() RPC, aliases, role routing, roleName notification, work.derive & hard code-level tool denial
+      const rolesList: any[] = await k12.call('subagent.roles', {})
+      const roleIds = rolesList.map(r => r.id)
+      const criticRoleInfo = rolesList.find(r => r.id === 'logic-critic')
+      const aliasOk = normalizeSubagentRole('fact-checker') === 'logic-critic' && normalizeSubagentRole('script-adapter') === 'creator'
+      const matrixOk =
+        // researcher
+        isSubagentToolAllowed('researcher', 'web.search', 'read') &&
+        isSubagentToolAllowed('researcher', 'fs.write', 'write', {allowSandboxExec: true}) &&
+        !isSubagentToolAllowed('researcher', 'fs.write', 'write', {allowSandboxExec: false}) &&
+        !isSubagentToolAllowed('researcher', 'work.create', 'write', {allowSandboxExec: true}) &&
+        !isSubagentToolAllowed('researcher', 'work.propose', 'propose', {allowSandboxExec: true}) &&
+        !isSubagentToolAllowed('researcher', 'work.derive', 'write', {allowSandboxExec: true}) &&
+        !isSubagentToolAllowed('researcher', 'publish.dispatch', 'write', {allowSandboxExec: true}) &&
+        !isSubagentToolAllowed('researcher', 'publish.status', 'read', {allowSandboxExec: true}) &&
+        // logic-critic
+        isSubagentToolAllowed('logic-critic', 'work.read', 'read') &&
+        isSubagentToolAllowed('logic-critic', 'corpus.search', 'read') &&
+        !isSubagentToolAllowed('logic-critic', 'work.propose', 'propose') &&
+        !isSubagentToolAllowed('logic-critic', 'work.create', 'write') &&
+        !isSubagentToolAllowed('logic-critic', 'work.derive', 'write') &&
+        !isSubagentToolAllowed('logic-critic', 'fs.write', 'write', {allowSandboxExec: true}) &&
+        !isSubagentToolAllowed('logic-critic', 'shell.exec', 'write', {allowSandboxExec: true}) &&
+        !isSubagentToolAllowed('logic-critic', 'publish.dispatch', 'write') &&
+        // creator
+        isSubagentToolAllowed('creator', 'work.derive', 'write') &&
+        isSubagentToolAllowed('creator', 'work.propose', 'propose') &&
+        isSubagentToolAllowed('creator', 'script.time', 'read') &&
+        isSubagentToolAllowed('creator', 'fs.write', 'write') &&
+        isSubagentToolAllowed('creator', 'mcp.figma.export', 'write') &&
+        !isSubagentToolAllowed('creator', 'work.write', 'write') &&
+        !isSubagentToolAllowed('creator', 'work.delete', 'write') &&
+        !isSubagentToolAllowed('creator', 'publish.dispatch', 'write') &&
+        !isSubagentToolAllowed('creator', 'shell.exec', 'write') &&
+        // publisher
+        isSubagentToolAllowed('publisher', 'work.read', 'read') &&
+        isSubagentToolAllowed('publisher', 'publish.status', 'read') &&
+        isSubagentToolAllowed('publisher', 'publish.adapt', 'read') &&
+        isSubagentToolAllowed('publisher', 'publish.dispatch', 'write') &&
+        isSubagentToolAllowed('publisher', 'publish.dispatchBatch', 'write') &&
+        !isSubagentToolAllowed('publisher', 'work.propose', 'propose') &&
+        !isSubagentToolAllowed('publisher', 'work.create', 'write') &&
+        !isSubagentToolAllowed('publisher', 'work.write', 'write') &&
+        !isSubagentToolAllowed('publisher', 'fs.write', 'write') &&
+        !isSubagentToolAllowed('publisher', 'shell.exec', 'write')
+
+      // Runtime end-to-end verification:
+      // 1) logic-critic uses configured subagentRoutes[logic-critic] and emits roleName
+      const wbRootWork: any = await k12.call('work.create', {spaceId: 'workbench:default', title: '母本主稿', body: '## 章节一\n\n母本原始内容。'})
+      const criticRes = await k12.ctx.agent.runSubagent({
+        spaceId: 'workbench:default',
+        workId: wbRootWork.id,
+        task: '核查逻辑与引文',
+        role: 'fact-checker',
+        parentSessionId: 'sess_12c',
+      })
+      const criticEvt = events12.find(e => e.method === 'run/subagent' && e.params?.subagentId === criticRes.subagentId)
+
+      // 2) Mock LLM tries to call FORBIDDEN tools inside logic-critic & publisher, and calls work_derive inside creator
+      const origChat12 = k12.ctx.llm.chat.bind(k12.ctx.llm)
+      let criticToolResultPayload: any = null
+      let publisherToolResultPayload: any = null
+      let creatorDerivedId = ''
+      let sawCriticForbiddenInSpecs = false
+      try {
+        let phase = 'critic'
+        let turnCount = 0
+        ;(k12.ctx.llm as any).chat = async (_route: any, req: any) => {
+          turnCount++
+          if (phase === 'critic') {
+            if ((req.tools || []).some((t: any) => ['work_propose', 'work_create', 'shell_exec', 'fs_write'].includes(t.name))) {
+              sawCriticForbiddenInSpecs = true
+            }
+            if (turnCount === 1) {
+              return {text: '', toolCalls: [{id: 'fc_bad', name: 'work_propose', args: {edits: [], rationale: 'hack'}}], usage: usageOf(null), model: 'mock'}
+            }
+            const toolMsg = [...req.messages].reverse().find((m: any) => m.role === 'tool')
+            try { criticToolResultPayload = JSON.parse(String(toolMsg?.content || '{}')) } catch {}
+            return {text: '核查完成', toolCalls: [], usage: usageOf(null), model: 'mock'}
+          }
+          if (phase === 'publisher') {
+            if (turnCount === 1) {
+              return {text: '', toolCalls: [{id: 'pub_bad', name: 'fs_write', args: {path: 'hack.txt', content: 'no'}}], usage: usageOf(null), model: 'mock'}
+            }
+            const toolMsg = [...req.messages].reverse().find((m: any) => m.role === 'tool')
+            try { publisherToolResultPayload = JSON.parse(String(toolMsg?.content || '{}')) } catch {}
+            return {text: '分发完成', toolCalls: [], usage: usageOf(null), model: 'mock'}
+          }
+          if (phase === 'creator') {
+            if (turnCount === 1) {
+              return {text: '', toolCalls: [{id: 'cr_ok', name: 'work_derive', args: {kind: 'script', title: '母本主稿 · 口播版', body: '## 口播开场\n\n衍生口播稿。'}}], usage: usageOf(null), model: 'mock'}
+            }
+            const toolMsg = [...req.messages].reverse().find((m: any) => m.role === 'tool')
+            try { creatorDerivedId = JSON.parse(String(toolMsg?.content || '{}'))?.result?.workId || '' } catch {}
+            return {text: '衍生完成', toolCalls: [], usage: usageOf(null), model: 'mock'}
+          }
+          return origChat12(_route, req)
+        }
+
+        phase = 'critic'; turnCount = 0
+        await k12.ctx.agent.runSubagent({spaceId: 'workbench:default', workId: wbRootWork.id, task: '尝试越权改稿', role: 'logic-critic', route: {provider: 'offline'}})
+        phase = 'publisher'; turnCount = 0
+        await k12.ctx.agent.runSubagent({spaceId: 'workbench:default', workId: wbRootWork.id, task: '尝试越权写文件', role: 'publisher', route: {provider: 'offline'}})
+        phase = 'creator'; turnCount = 0
+        await k12.ctx.agent.runSubagent({spaceId: 'workbench:default', workId: wbRootWork.id, task: '衍生口播稿', role: 'creator', route: {provider: 'offline'}})
+      } finally {
+        ;(k12.ctx.llm as any).chat = origChat12
+      }
+      const parentAfterDerive: any = await k12.call('work.read', {spaceId: 'workbench:default', workId: wbRootWork.id})
+      const derivedChild: any = creatorDerivedId ? await k12.call('work.read', {spaceId: 'workbench:default', workId: creatorDerivedId}) : null
+
+      ok(
+        JSON.stringify(roleIds) === JSON.stringify(['researcher', 'logic-critic', 'creator', 'publisher']) &&
+        rolesList.every(r => r.name && r.description && r.permissionBadge && r.allowedToolsSummary) &&
+        criticRoleInfo?.route?.provider === 'mock-partner-route' &&
+        aliasOk && matrixOk &&
+        criticRes.role === 'logic-critic' && criticRes.roleName === '逻辑与引文核查' &&
+        criticRes.report === 'routed:partner-m1' && criticEvt?.params?.roleName === '逻辑与引文核查' &&
+        !sawCriticForbiddenInSpecs &&
+        criticToolResultPayload?.ok === false && criticToolResultPayload?.denied === true &&
+        publisherToolResultPayload?.ok === false && publisherToolResultPayload?.denied === true &&
+        !!derivedChild && derivedChild.parent === wbRootWork.id && derivedChild.kind === 'script' &&
+        String(parentAfterDerive.body).includes('母本原始内容'),
+        '12c 4 类专职子智能体注册表、别名兼容、独立模型路由、roleName 推送、work.derive 衍生子页与硬编码工具拦截均通过'
+      )
+    } finally {
+      await k12.dispose()
+      rmSync(root12, {recursive: true, force: true})
     }
 
   } finally {

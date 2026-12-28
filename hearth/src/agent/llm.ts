@@ -56,20 +56,119 @@ export interface Route { provider?: string, model?: string }
 const zeroUsage = (): Usage => ({promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0, reasoningTokens: 0})
 
 /**
+ * Lightweight abort-aware async semaphore for capping global concurrent LLM calls.
+ * Supports dynamic limit updates and cancels queued waiters cleanly on AbortSignal.
+ */
+export class AsyncSemaphore {
+  private limit: number
+  private active = 0
+  private queue: Array<{
+    resolve: (release: () => void) => void
+    reject: (err: unknown) => void
+    cleanup?: () => void
+  }> = []
+
+  constructor(limit = 6) {
+    this.limit = Math.max(1, Math.min(16, Math.round(limit) || 6))
+  }
+
+  get max() { return this.limit }
+  get inFlight() { return this.active }
+  get queued() { return this.queue.length }
+
+  setLimit(next: number) {
+    const clamped = Math.max(1, Math.min(16, Math.round(next) || 6))
+    this.limit = clamped
+    this.drain()
+  }
+
+  private drain() {
+    while (this.active < this.limit && this.queue.length > 0) {
+      const waiter = this.queue.shift()!
+      waiter.cleanup?.()
+      this.active++
+      waiter.resolve(this.makeReleaser())
+    }
+  }
+
+  private makeReleaser() {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.active = Math.max(0, this.active - 1)
+      this.drain()
+    }
+  }
+
+  acquire(signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) {
+      return Promise.reject(new HearthError('E_CANCELLED', '已取消'))
+    }
+    if (this.active < this.limit) {
+      this.active++
+      return Promise.resolve(this.makeReleaser())
+    }
+    return new Promise<() => void>((resolve, reject) => {
+      const entry: {
+        resolve: (release: () => void) => void
+        reject: (err: unknown) => void
+        cleanup?: () => void
+      } = {resolve, reject}
+      if (signal) {
+        const onAbort = () => {
+          const idx = this.queue.indexOf(entry)
+          if (idx >= 0) {
+            this.queue.splice(idx, 1)
+            reject(new HearthError('E_CANCELLED', '已取消'))
+          }
+        }
+        signal.addEventListener('abort', onAbort, {once: true})
+        entry.cleanup = () => signal.removeEventListener('abort', onAbort)
+      }
+      this.queue.push(entry)
+    })
+  }
+}
+
+/**
  * Provider registry and router. Providers are Cordis-scoped registrations, so a
  * plugin can add or remove a model backend at runtime without touching the loop.
  */
 export class Llm extends Service {
-  static inject = ['host']
+  static inject = ['host', 'settings']
   private providers = new Map<string, Provider>()
   private usageFile: string
   private usageLock = new KeyedMutex()
+  private semaphore: AsyncSemaphore
   defaultRoute: Required<Route>
 
-  constructor(ctx: Context, config: {dataDir: string, provider: string, model?: string}) {
+  constructor(ctx: Context, config: {dataDir: string, provider: string, model?: string, maxConcurrentLlm?: number}) {
     super(ctx, 'llm')
     this.usageFile = join(config.dataDir, 'usage.json')
     this.defaultRoute = {provider: config.provider, model: config.model || ''}
+    this.semaphore = new AsyncSemaphore(config.maxConcurrentLlm ?? 6)
+    ctx.effect(() => {
+      void ctx.settings.get().then(s => {
+        if (typeof s?.maxConcurrentLlm === 'number') this.semaphore.setLimit(s.maxConcurrentLlm)
+      }).catch(() => {})
+      const dispose = ctx.on('settings/updated' as any, (s: any) => {
+        if (typeof s?.maxConcurrentLlm === 'number') this.semaphore.setLimit(s.maxConcurrentLlm)
+      })
+      return () => { dispose() }
+    }, 'llm:concurrency-sync')
+  }
+
+  get concurrency() {
+    return {
+      limit: this.semaphore.max,
+      inFlight: this.semaphore.inFlight,
+      queued: this.semaphore.queued,
+    }
+  }
+
+  setMaxConcurrent(limit: number) {
+    this.semaphore.setLimit(limit)
   }
 
   register(provider: Provider) {
@@ -101,9 +200,14 @@ export class Llm extends Service {
 
   async chat(route: Route, req: LlmRequest): Promise<LlmResponse & {provider: string}> {
     const {provider, model} = this.resolve(route)
-    const res = await provider.chat({...req, model, tools: provider.supportsTools ? req.tools : undefined})
-    void this.record(res.usage)
-    return {...res, provider: provider.id}
+    const release = await this.semaphore.acquire(req.signal)
+    try {
+      const res = await provider.chat({...req, model, tools: provider.supportsTools ? req.tools : undefined})
+      void this.record(res.usage)
+      return {...res, provider: provider.id}
+    } finally {
+      release()
+    }
   }
 
   private record(u: Usage) {

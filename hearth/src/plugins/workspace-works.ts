@@ -891,30 +891,33 @@ export const workspaceWorksPlugin = {
       name: 'work.create',
       plugin: 'plugin-workspace-works',
       risk: 'write',
-      description: '在当前空间（或伙伴模式下指定的创作空间）新建一篇文稿（例如由长文衍生的口播稿或研究初稿）。会在磁盘上创建真实的 .md 文件。',
+      description: '新建一篇文稿。在「对话流」（伙伴模式）下默认自动立项到「创作流」托管工作区（workbench:default）并向界面返回跳转卡片，适合正式起草文章或脚本时使用（不要把几千字全文直接倾倒在聊天框里）。会在磁盘上创建真实的 .md 文件。',
       parameters: {
         type: 'object',
         required: ['title', 'body'],
         properties: {
-          spaceId: {type: 'string', description: '可选，目标创作空间 ID（伙伴模式下跨空间操作时使用）'},
+          spaceId: {type: 'string', description: '可选，目标创作空间 ID（伙伴模式下留空则默认立项到创作流 workbench:default）'},
           title: {type: 'string', maxLength: 80, description: '文稿主标题（决定文件名与首行 # 一级标题）'},
           body: {type: 'string', maxLength: 60000, description: '文稿 Markdown 正文。编辑器会将首行 # 一级标题识别为文稿主标题，因此正文内的各级章节请统一从 ## 二级标题开始编排，不要把正文第一节写成 # 一级标题'},
-          kind: {type: 'string', enum: ['article', 'script', 'note']},
+          kind: {type: 'string', enum: ['article', 'image_text', 'video', 'short_post', 'script', 'note']},
           folder: {type: 'string', maxLength: 200},
           parent: {type: 'string', description: '衍生自哪篇稿件（workId），默认当前稿件'},
         },
       },
       async run(args, t) {
-        const spaceId = await resolveTargetSpaceId(ctx, t.spaceId, args.spaceId)
+        const fromPartner = isPartnerSpaceId(t.spaceId)
+        const spaceId = fromPartner
+          ? ((typeof args.spaceId === 'string' && args.spaceId.trim() && !isPartnerSpaceId(args.spaceId.trim())) ? args.spaceId.trim() : WORKBENCH_SPACE_ID)
+          : await resolveTargetSpaceId(ctx, t.spaceId, args.spaceId)
         const check = await ctx.cite.check(args.body)
         const bad = check.items.filter(i => i.status === 'mismatch' || i.status === 'missing')
         if (bad.length) fail('E_INVALID', '新稿中的引用核对未通过：' + bad.map(b => `「${b.quote ?? ''}」[@${b.qid}] ${b.hint}`).join('；'))
         let folder = args.folder
-        if (folder === undefined && t.workId && !isPartnerSpaceId(t.spaceId)) folder = (await ctx.works.read(spaceId, t.workId).catch(() => null))?.folder
+        if (folder === undefined && t.workId && !fromPartner) folder = (await ctx.works.read(spaceId, t.workId).catch(() => null))?.folder
         const workspaceRoot = await ctx.spaces.root(spaceId)
         const doc = await ctx.works.create(spaceId, {
           title: args.title, body: args.body, kind: args.kind || 'article',
-          folder: folder || '', parent: args.parent || t.workId || undefined,
+          folder: folder || '', parent: args.parent || (!fromPartner ? (t.workId || undefined) : undefined),
         })
         await ctx.spaces.deskUpdate(spaceId, d => { d.items.unshift({workId: doc.id, addedAt: Date.now()}) })
         const allWorks = await ctx.catalog.list(spaceId, {limit: 500})
@@ -924,17 +927,88 @@ export const workspaceWorksPlugin = {
           .map(r => ({workId: r.id, rel: r.rel}))
         const charCount = String(args.body || '').replace(/\s+/g, '').length
         let openedInEditor = false
-        if (t.sessionId) {
+        if (t.sessionId && !fromPartner) {
           const openRes = await ctx.host.hostRequest('host/browserOpen', {workId: doc.id, spaceId, title: doc.title}, 2500).catch(() => null)
           openedInEditor = !!openRes
         }
         return {
+          id: doc.id,
           spaceId, workId: doc.id, rel: doc.rel, absPath: join(workspaceRoot, doc.rel), workspaceRoot,
           title: doc.title, kind: doc.kind, charCount, version: doc.version, openedInEditor,
+          ...(fromPartner ? {openWorkCard: true} : {}),
           ...(duplicateTitleWorks.length ? {duplicateTitleWorks} : {}),
         }
       },
       summarize: (a, r) => r ? `新建文稿 ${r.rel}` : `新建文稿《${a.title}》`,
+    })
+
+    ctx.tools.register({
+      name: 'work.derive',
+      plugin: 'plugin-workspace-works',
+      risk: 'write',
+      description: '基于母本主稿衍生一篇新形态或新视角子页面（如口播脚本、图文、短视频脚本、短文等），保留 parent 父子关联，绝不修改原母本正文。',
+      parameters: {
+        type: 'object',
+        properties: {
+          parentWorkId: {type: 'string', description: '母本稿件 workId（默认当前打开稿件）'},
+          kind: {type: 'string', enum: ['article', 'image_text', 'video', 'short_post', 'script', 'note'], description: '衍生形态类型'},
+          title: {type: 'string', maxLength: 120, description: '可选，衍生子页标题'},
+          body: {type: 'string', maxLength: 60000, description: '可选，衍生子页完整 Markdown 正文（引用原话必须逐字匹配 [@q-…]）'},
+          copyBody: {type: 'boolean', description: '当未传 body 时，是否复制母本正文作为初稿'},
+        },
+      },
+      async run(args, t) {
+        const spaceId = isPartnerSpaceId(t.spaceId) ? WORKBENCH_SPACE_ID : t.spaceId
+        const parentWorkId = needWork(t, args.parentWorkId)
+        const rawKind = String(args.kind || 'article').trim()
+        const kind = (VALID_DERIVE_KINDS.has(rawKind) ? rawKind : 'article') as any
+        if (typeof args.body === 'string' && args.body.trim()) {
+          const check = await ctx.cite.check(args.body)
+          const bad = check.items.filter(i => i.status === 'mismatch' || i.status === 'missing')
+          if (bad.length) fail('E_INVALID', '衍生稿中的引用核对未通过：' + bad.map(b => `「${b.quote ?? ''}」[@${b.qid}] ${b.hint}`).join('；'))
+        }
+        return workLifecycleLock.run(`derive:${spaceId}:${parentWorkId}`, async () => {
+          const src = await ctx.works.read(spaceId, parentWorkId)
+          const rootId = src.parent || src.id
+          const rootDoc = rootId === src.id ? src : await ctx.works.read(spaceId, rootId)
+          const suffixMap: Record<string, string> = {
+            script: '口播脚本',
+            image_text: '图文',
+            video: '视频脚本',
+            short_post: '短文',
+            article: '新视角',
+            note: '笔记',
+          }
+          const defaultTitle = `${rootDoc.title || '未命名'} · ${suffixMap[kind] || '衍生页'}`
+          const title = String(args.title || '').trim().slice(0, 120) || defaultTitle
+          const body = typeof args.body === 'string' && args.body.trim()
+            ? args.body
+            : (args.copyBody === true ? replaceLeadingHeading(rootDoc.body, title) : `# ${title}\n\n`)
+          const child = await ctx.works.create(spaceId, {
+            title,
+            kind,
+            parent: rootId,
+            body,
+            topic: rootDoc.topic,
+            status: 'draft',
+          })
+          await ctx.spaces.deskUpdate(spaceId, d => {
+            d.items = [{workId: child.id, addedAt: Date.now()}, ...d.items.filter(x => x.workId !== child.id)]
+          }).catch(() => {})
+          return {
+            id: child.id,
+            workId: child.id,
+            rootId,
+            parent: rootId,
+            spaceId,
+            title: child.title,
+            kind: child.kind,
+            rel: child.rel,
+            version: child.version,
+          }
+        })
+      },
+      summarize: (a, r) => r ? `衍生子页《${r.title}》（${r.kind}）` : `衍生子页（${a?.kind || 'article'}）`,
     })
 
     ctx.tools.register({

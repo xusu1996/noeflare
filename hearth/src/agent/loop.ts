@@ -1,10 +1,12 @@
 import {Context, Service} from 'cordis'
 import {mkdir, readdir, stat} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
-import {join} from 'node:path'
+import {dirname, join} from 'node:path'
 import {fail, toHearthError, HearthError} from '../core/errors.ts'
 import {shortId, now, truncate} from '../core/util.ts'
 import {estimateTokens, type ChatMessage, type SessionEvent, type ToolCall, type Usage} from '../session/store.ts'
+import {isPartnerSpaceId} from '../domain/spaces.ts'
+import {findPartnerProfile} from '../plugins/partners.ts'
 import {resolveModelProfile} from './deepseek.ts'
 import type {Route, LlmResponse} from './llm.ts'
 import type {PolicyPreset, ToolContext, ToolOutcome} from './tools.ts'
@@ -12,19 +14,177 @@ import type {RunContext} from './prompt.ts'
 import {PERSONA} from './prompt.ts'
 import type {ReasoningEffort} from '../core/settings.ts'
 
-const SUBAGENT_ROLES: Record<string, {allowSandboxExec: boolean, systemPrompt: string}> = {
+export type SubagentRoleId = 'researcher' | 'logic-critic' | 'creator' | 'publisher'
+
+export interface SubagentRoleDefinition {
+  id: SubagentRoleId
+  name: string
+  description: string
+  permissionBadge: string
+  allowedToolsSummary: string
+  allowSandboxExec: boolean
+  systemPrompt: string
+}
+
+export const SUBAGENT_ROLE_ALIASES: Record<string, SubagentRoleId> = {
+  'fact-checker': 'logic-critic',
+  'script-adapter': 'creator',
+}
+
+export const SUBAGENT_ROLES: Record<SubagentRoleId, SubagentRoleDefinition> = {
   researcher: {
+    id: 'researcher',
+    name: '调研与采集',
+    description: '围绕课题并行联网检索、深挖语料库与文稿、动态网页抓包及 /tmp 沙箱脚本数据清洗，输出高密度证据与出处清单。',
+    permissionBadge: '只读检索 · /tmp 沙箱 · 禁改文稿',
+    allowedToolsSummary: '只读检索工具（web / browser / corpus / work.read / fs.read）；自主模式下可在 /tmp 沙箱使用 fs.write / fs.edit / shell.exec；严禁新建或改动文稿及发布',
     allowSandboxExec: true,
-    systemPrompt: '你是 Noe 的独立研究与采集子智能体。你的职责是围绕调研或采集课题，主动并行调用检索工具（语料库 corpus_*、空间文稿 work_* / workspace_list、联网 web_search / web_fetch、本地参考文档 fs_*）。若获授临时沙箱脚本权限，处理动态网页/思维导图/大纲/SPA 时优先走数据面采集（如用 ego-browser 先查 skill 并在 goto 前挂载 CDP Network.enable 拦截 API JSON 写入临时目录，或滚动虚拟列表到底部并展开折叠节点），随后用 Python/Node 脚本做完整性核验（统计总节点数、非空字符数，排查“1、”无“2、”或“见下”无下文等截断破绽；绝不未核实接口就臆断为免费预览截断）。严禁向用户工作区写入中间文件，仅返回临时目录中的干净产物路径、数量统计、层级摘要与原话出处（语料附 [@q-…]，网页附标题与 URL，稿件附 workId）。不要寒暄，只给扎实证据与结论。',
+    systemPrompt: '你是 Noe 的「调研与采集」专职子智能体（researcher）。你的职责是围绕调研或采集课题，主动并行调用只读检索工具（语料库 corpus_*、空间文稿 work_read / work_tree / workspace_list、联网 web_search / web_fetch、浏览器 browser_*、本地参考文档 fs_read / fs_list / fs_search）。若获授 /tmp 临时沙箱脚本权限，处理动态网页/思维导图/大纲/SPA 时优先走数据面采集与 Python/Node 完整性核验（统计总节点数、非空字符数，排查截断破绽）。严禁向用户工作区写入中间文件，也绝不改动任何稿件或执行发布；仅返回临时目录中的干净产物路径、数量统计、层级摘要与原话出处（语料附 [@q-…]，网页附标题与 URL，稿件附 workId）。不要寒暄，只给扎实证据与结论。',
   },
-  'fact-checker': {
+  'logic-critic': {
+    id: 'logic-critic',
+    name: '逻辑与引文核查',
+    description: '逐字核对原话引用 [@q-…]、统计数据、出处链接与论证逻辑漏洞，输出结构化核查批注清单，严禁代写正文。',
+    permissionBadge: '仅只读核查与批注 · 严禁代写正文',
+    allowedToolsSummary: '严格只读检视（work.read / work.tree / workspace.list / corpus.* / cite.check / web.search / web.fetch / session.search / memory.read / skill.load）；零写入权限',
     allowSandboxExec: false,
-    systemPrompt: '你是 Noe 的独立事实与引用核查子智能体。你的职责是逐字核对引文、数据与来源链接，明确指出每一处「已核实 / 存疑 / 未找到出处」，保留原始 [@q-…] 编号与网页 URL。不要寒暄，直接输出核查清单。',
+    systemPrompt: '你是 Noe 的「逻辑与引文核查」专职子智能体（logic-critic）。你的职责是严格只读地检查稿件的逻辑链条、事实数据、原话引用 [@q-…] 与出处链接：逐条标明「已核实 / 存疑 / 逻辑跳步 / 未找到出处」，保留原始 [@q-…] 编号、段落编号与网页 URL。你只有只读核查权限，严禁代写或改写正文。不要寒暄，直接输出清晰可执行的核查批注清单。',
   },
-  'script-adapter': {
+  creator: {
+    id: 'creator',
+    name: '多形态衍生与视觉',
+    description: '基于母本主稿衍生口播脚本、图文、短视频脚本或短文子页面，生成 SVG/HTML 视觉素材并可调用已连接 MCP 工具，严禁篡改母本。',
+    permissionBadge: '仅限衍生子页与视觉素材 · 禁篡改母本',
+    allowedToolsSummary: '只读检索 + work.derive（衍生子页）/ work.propose / script.time / fs.write & fs.edit（/tmp 视觉素材）+ 已连接 mcp.* 工具；严禁直接覆写母本、删除稿件、外部命令或发布',
     allowSandboxExec: false,
-    systemPrompt: '你是 Noe 的独立口播改编顾问子智能体。你的职责是读取稿件与相关语料，分析哪些段落适合口播、给出节奏拆解、钩子候选与逐段语速估算（可调用 script_time），保留所有 [@q-…] 引用编号。不要寒暄，直接给出可执行改编方案。',
+    systemPrompt: '你是 Noe 的「多形态衍生与视觉」专职子智能体（creator）。你的职责是基于母本主稿做多形态改编与视觉辅助：① 读取母本与语料，通过 work_derive 创建衍生子页面（如口播脚本、图文、短视频脚本、短文等）或用 work_propose 提交对照修改建议，结合 script_time 测算口播节奏与时长，严格保留所有 [@q-…] 引用编号；② 生成配图、信息图等 SVG/HTML 视觉素材时写入专属 /tmp 临时目录（运行时会自动收集真实产物路径返回主智能体）；③ 按需调用已连接的 mcp.* 外部创作工具。严禁篡改母本、严禁执行发布。不要寒暄，直接交付衍生稿件 ID、视觉产物路径与关键说明。',
   },
+  publisher: {
+    id: 'publisher',
+    name: '多平台界面分发',
+    description: '读取定稿内容并按目标平台规格做排版适配，通过跨选题串行浏览器队列将草稿填入各平台编辑器，严禁自动点击发布。',
+    permissionBadge: '跨选题串行排队 · 严禁自动点击发布',
+    allowedToolsSummary: '仅限 work.read / work.tree / corpus.read / publish.status / publish.adapt / publish.dispatch / publish.dispatchBatch；严禁改稿、写文件与执行命令',
+    allowSandboxExec: false,
+    systemPrompt: '你是 Noe 的「多平台界面分发」专职子智能体（publisher）。你的职责是读取指定稿件、核对平台分发状态（publish_status），调用 publish_adapt 按各平台调性与字数上限做适配，再调用 publish_dispatch 或 publish_dispatchBatch（务必传入 workId 以确保跨选题独立任务空间与串行排队）将草稿填入目标平台编辑器。绝对安全红线：严禁自动点击任何发布/提交按钮，仅填入草稿供作者人工复核后亲自发布；严禁改动稿件正文或执行任意文件/命令操作。不要寒暄，简明回报各平台草稿填入状态。',
+  },
+}
+
+export const SUBAGENT_ROLE_LIST: SubagentRoleDefinition[] = [
+  SUBAGENT_ROLES.researcher,
+  SUBAGENT_ROLES['logic-critic'],
+  SUBAGENT_ROLES.creator,
+  SUBAGENT_ROLES.publisher,
+]
+
+const SUBAGENT_ALWAYS_DENY = new Set([
+  'subagent.research',
+  'ask_user',
+  'todo.update',
+  'work.write',
+  'work.delete',
+  'work.move',
+])
+
+const LOGIC_CRITIC_ALLOW = new Set([
+  'work.read',
+  'work.tree',
+  'work.list',
+  'workspace.list',
+  'corpus.list',
+  'corpus.search',
+  'corpus.read',
+  'corpus.backlinks',
+  'cite.check',
+  'web.search',
+  'web.fetch',
+  'session.search',
+  'memory.read',
+  'skill.load',
+])
+
+const CREATOR_EXTRA_ALLOW = new Set([
+  'work.derive',
+  'work.propose',
+  'script.time',
+  'fs.write',
+  'fs.edit',
+])
+
+const CREATOR_DENY = new Set([
+  'work.create',
+  'work.write',
+  'work.delete',
+  'work.move',
+  'shell.exec',
+  'fs.patch',
+  'corpus.add',
+  'corpus.update',
+  'memory.propose',
+])
+
+const PUBLISHER_ALLOW = new Set([
+  'work.read',
+  'work.tree',
+  'corpus.read',
+  'publish.status',
+  'publish.adapt',
+  'publish.dispatch',
+  'publish.dispatchBatch',
+])
+
+export function normalizeSubagentRole(raw?: string): SubagentRoleId {
+  const key = String(raw || '').trim().toLowerCase()
+  if (key in SUBAGENT_ROLE_ALIASES) return SUBAGENT_ROLE_ALIASES[key]
+  if (key in SUBAGENT_ROLES) return key as SubagentRoleId
+  return 'researcher'
+}
+
+/**
+ * Code-level hard tool allowlist/denial gate for specialist subagents.
+ * Applied BOTH before `tools.specs()` AND before every tool call in `runSubagent`.
+ */
+export function isSubagentToolAllowed(
+  roleRaw: string,
+  toolName: string,
+  toolRisk: string,
+  opts: {allowSandboxExec?: boolean, allowLocalFiles?: boolean} = {},
+): boolean {
+  const role = normalizeSubagentRole(roleRaw)
+  if (!toolName || SUBAGENT_ALWAYS_DENY.has(toolName)) return false
+  if (toolName.startsWith('automation.')) return false
+
+  if (role === 'researcher') {
+    if (toolName.startsWith('publish.')) return false
+    if (toolName === 'work.create' || toolName === 'work.propose' || toolName === 'work.derive') return false
+    if (toolRisk === 'read') return true
+    if (opts.allowSandboxExec && (toolName === 'fs.write' || toolName === 'fs.edit' || toolName === 'shell.exec')) {
+      return true
+    }
+    return false
+  }
+
+  if (role === 'logic-critic') {
+    if (toolName.startsWith('publish.')) return false
+    return LOGIC_CRITIC_ALLOW.has(toolName)
+  }
+
+  if (role === 'creator') {
+    if (toolName.startsWith('publish.')) return false
+    if (CREATOR_DENY.has(toolName)) return false
+    if (toolName.startsWith('mcp.')) return true
+    if (CREATOR_EXTRA_ALLOW.has(toolName)) {
+      if ((toolName === 'fs.write' || toolName === 'fs.edit') && opts.allowLocalFiles === false) return false
+      return true
+    }
+    return toolRisk === 'read'
+  }
+
+  if (role === 'publisher') {
+    return PUBLISHER_ALLOW.has(toolName)
+  }
+
+  return false
 }
 
 declare module 'cordis' {
@@ -76,6 +236,7 @@ interface ActiveRun {
   sessionId: string
   controller: AbortController
   startedAt: number
+  route?: Route
   done: Promise<RunResult>
 }
 
@@ -297,9 +458,11 @@ export class Agent extends Service {
   }
 
   /**
-   * Spawn or continue an isolated read-only specialist subagent run (DSH continuable pattern).
-   * Persists the subagent transcript under `.noeflare/sessions/_subagents/<subagentId>.jsonl`
-   * so follow-up calls with the same `subagentId` continue the exact conversation context.
+   * Spawn or continue an isolated specialist subagent run (DSH continuable pattern).
+   * Enforces hard code-level tool allowlists for the 4 built-in specialist roles
+   * (`researcher`, `logic-critic`, `creator`, `publisher`), supports per-role model routing,
+   * multimodal `__toolImages`, repeat-tool reminder, and persists transcripts under
+   * `.noeflare/sessions/_subagents/<subagentId>.jsonl`.
    */
   async runSubagent(input: {
     spaceId: string
@@ -316,11 +479,8 @@ export class Agent extends Service {
     maxSteps?: number
     signal?: AbortSignal
     onProgress?: (summary: string) => void
-  }): Promise<{subagentId: string, role: string, report: string, steps: number, toolsUsed: string[], scratchDir: string, usage: Usage}> {
+  }): Promise<{subagentId: string, role: SubagentRoleId, roleName: string, report: string, steps: number, toolsUsed: string[], scratchDir: string, artifacts: ScratchArtifact[], usage: Usage}> {
     const settings = await this.ctx.settings.get()
-    const route: Route = input.route || {provider: settings.provider, model: settings.model}
-    const resolved = this.ctx.llm.resolve(route)
-    const profile = resolveModelProfile(resolved.model, resolved.provider.id)
     const space = await this.ctx.spaces.get(input.spaceId)
     const signal = input.signal || new AbortController().signal
     const maxSteps = Math.min(Math.max(input.maxSteps || 12, 2), 24)
@@ -329,17 +489,36 @@ export class Agent extends Service {
       ? await this.ctx.sessions.readSubagentMessages(input.spaceId, input.subagentId).catch(() => null)
       : null
     const subagentId = (existing && input.subagentId) ? input.subagentId : shortId('sub')
-    const role = String(input.role || existing?.role || 'researcher')
+    const role = normalizeSubagentRole(input.role || existing?.role || 'researcher')
     const roleDef = SUBAGENT_ROLES[role]
+
+    const parentRoute = input.parentRunId ? this.runs.get(input.parentRunId)?.route : undefined
+    const configuredRoleRoute = settings.subagentRoutes?.[role]
+    let route: Route = input.route || parentRoute || {provider: settings.provider, model: settings.model}
+    if (!input.route && configuredRoleRoute && (configuredRoleRoute.provider || configuredRoleRoute.model)) {
+      const candidate: Route = {
+        provider: configuredRoleRoute.provider || settings.provider,
+        model: configuredRoleRoute.model || (configuredRoleRoute.provider && configuredRoleRoute.provider !== settings.provider ? undefined : settings.model),
+      }
+      try {
+        this.ctx.llm.resolve(candidate)
+        route = candidate
+      } catch { /* fall back to parent/global route if configured provider unavailable */ }
+    }
+    const resolved = this.ctx.llm.resolve(route)
+    const profile = resolveModelProfile(resolved.model, resolved.provider.id)
+
     const scratchDir = join(tmpdir(), 'noeflare-scratch', subagentId)
     await mkdir(scratchDir, {recursive: true}).catch(() => {})
-    const allowSandboxExec = (roleDef?.allowSandboxExec !== false) && input.parentPolicy === 'managed' && settings.permissions?.allowShellExec !== false && settings.permissions?.allowLocalFiles !== false
+    const allowLocalFiles = settings.permissions?.allowLocalFiles !== false
+    const allowSandboxExec = roleDef.allowSandboxExec && input.parentPolicy === 'managed' && settings.permissions?.allowShellExec !== false && allowLocalFiles
+    const effectivePolicy: PolicyPreset = (role === 'creator' || role === 'publisher' || allowSandboxExec) ? 'managed' : 'suggest'
     const tctx: ToolContext = {
       spaceId: input.spaceId,
       workId: input.workId || null,
       sessionId: null,
       runId: subagentId,
-      policy: allowSandboxExec ? 'managed' : 'suggest',
+      policy: effectivePolicy,
       subagentTmpOnly: true,
       scratchDir,
       contextWindow: profile.contextWindow,
@@ -353,7 +532,8 @@ export class Agent extends Service {
           sessionId: input.parentSessionId || null,
           spaceId: input.spaceId,
           subagentId,
-          role,
+          role: roleDef.id,
+          roleName: roleDef.name,
           step,
           status,
           summary,
@@ -362,16 +542,20 @@ export class Agent extends Service {
       input.onProgress?.(summary)
     }
 
-    // Read-only research tools by default; in managed parent runs also allow /tmp-confined fs.write/fs.edit/shell.exec
-    const sandboxExecTools = allowSandboxExec ? new Set(['fs.write', 'fs.edit', 'shell.exec']) : null
+    // Hard code-level tool allowlist enforced BEFORE tools.specs() AND before every tool call
     const allowedTools = this.ctx.tools
       .list()
-      .filter(t => (t.risk === 'read' && t.name !== 'subagent.research' && t.name !== 'ask_user' && t.name !== 'todo.update') || !!sandboxExecTools?.has(t.name))
+      .filter(t => isSubagentToolAllowed(role, t.name, t.risk, {allowSandboxExec, allowLocalFiles}))
       .map(t => t.name)
+    const allowedToolSet = new Set(allowedTools)
     const toolSpecs = this.ctx.tools.specs(tctx, allowedTools)
     const effort = input.reasoningEffort || settings.reasoningEffort || 'medium'
 
-    const roleSys = roleDef?.systemPrompt || '你是 Noe 的独立只读研究子智能体。请主动并行检索并只返回扎实证据、来源与结论，不要寒暄。'
+    const scratchHint = (role === 'researcher' && allowSandboxExec)
+      ? `；专属临时工作目录：${scratchDir}，严禁写入用户工作区。若需使用 ego-browser，直接执行 ego-browser skill 查看规范；临时产出请全部写进 ${scratchDir}（运行时会自动扫描并返回真实产物清单）`
+      : role === 'creator'
+        ? `；视觉素材专属临时目录：${scratchDir}（严禁覆写母本，SVG/HTML 视觉素材请写进 ${scratchDir}，衍生文稿请使用 work_derive）`
+        : ''
     const promptMsg: ChatMessage = {
       role: 'user',
       content: input.focus ? `任务：${input.task}\n重点关注：${input.focus}` : `任务：${input.task}`,
@@ -381,22 +565,59 @@ export class Agent extends Service {
       : [
           {
             role: 'system',
-            content: `${roleSys}（工作区：${space.name}${allowSandboxExec ? `；专属临时工作目录：${scratchDir}，严禁写入用户工作区。若需使用 ego-browser，直接执行 ego-browser skill 查看规范；临时产出请全部写进 ${scratchDir}（运行时会自动扫描并返回真实产物清单）` : ''}）`,
+            content: `${roleDef.systemPrompt}（工作区：${space.name}；权限锁：${roleDef.permissionBadge}${scratchHint}）`,
           },
           promptMsg,
         ]
 
-    emitSubProgress(0, 'started', `${existing ? '继续' : '启动'}子智能体[${role}]：${truncate(input.task, 42)}`)
+    emitSubProgress(0, 'started', `${existing ? '继续' : '启动'}[${roleDef.name}]：${truncate(input.task, 42)}`)
 
     let usage: Usage = {promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0, reasoningTokens: 0}
     const toolsUsed: string[] = []
     let steps = 0
     let finalReport = ''
+    let repeatChain: {sig: string, count: number} | null = null
+    let pendingReminders: string[] = []
+    const trackRepeat = (name: string, args: any, ok: boolean) => {
+      if (REPEAT_EXCLUDE.has(name)) return
+      if (REPEAT_RESTART_AFTER.has(name)) {
+        if (ok) repeatChain = null
+        return
+      }
+      const canonArgs = canonicalJson(args ?? {})
+      const sig = `${name}:${canonArgs}`
+      if (repeatChain?.sig === sig) repeatChain.count += 1
+      else repeatChain = {sig, count: 1}
+      if (REPEAT_THRESHOLDS.has(repeatChain.count)) {
+        if (repeatChain.count === 3) {
+          pendingReminders.push(`[循环提示] 你已以相同参数连续调用 ${name} 3 次，请先仔细分析上一次结果再决定下一步。`)
+        } else {
+          pendingReminders.push(`[循环提示] 你已以相同参数连续调用 ${name} ${repeatChain.count} 次（参数：${truncate(canonArgs, REPEAT_ARGS_PREVIEW)}）。请改变方法、收集不同证据，或立即收敛并汇报当前结论与卡点。`)
+        }
+      }
+    }
+
+    const executeGuardedTool = async (call: ToolCall): Promise<ToolOutcome> => {
+      const resolvedName = this.ctx.tools.resolveName(call.name)
+      if (!allowedToolSet.has(resolvedName)) {
+        return {
+          ok: false,
+          denied: true,
+          error: `权限拒绝：专职子智能体 [${roleDef.id} · ${roleDef.name}] 禁止调用工具 ${resolvedName}（${roleDef.permissionBadge}）`,
+          summary: `${resolvedName} 被角色权限拦截`,
+        }
+      }
+      return this.ctx.tools.execute(call, tctx)
+    }
 
     try {
       for (let step = 0; step < maxSteps; step++) {
         if (signal.aborted) throw new HearthError('E_CANCELLED', '已取消')
         steps++
+        if (pendingReminders.length) {
+          messages.push({role: 'user', content: pendingReminders.join('\n')})
+          pendingReminders = []
+        }
         const res = await this.ctx.llm.chat(route, {
           messages,
           tools: toolSpecs,
@@ -420,26 +641,43 @@ export class Agent extends Service {
           ...(res.reasoning ? {reasoning_content: res.reasoning} : {}),
           tool_calls: calls.map(c => ({id: c.id, type: 'function' as const, function: {name: c.name, arguments: JSON.stringify(c.args ?? {})}})),
         })
-        const canAllParallel = calls.every(c => this.ctx.tools.canParallelize(c, tctx))
+        const canAllParallel = calls.every(c => {
+          const rn = this.ctx.tools.resolveName(c.name)
+          return allowedToolSet.has(rn) && this.ctx.tools.canParallelize(c, tctx)
+        })
         const outcomes = canAllParallel
-          ? await Promise.all(calls.map(c => this.ctx.tools.execute(c, tctx)))
+          ? await Promise.all(calls.map(c => executeGuardedTool(c)))
           : await (async () => {
               const list: ToolOutcome[] = []
-              for (const c of calls) list.push(await this.ctx.tools.execute(c, tctx))
+              for (const c of calls) list.push(await executeGuardedTool(c))
               return list
             })()
+        const pendingVisionImages: {tool: string, images: {dataUrl: string, name?: string}[]}[] = []
         for (let i = 0; i < calls.length; i++) {
           const resolvedName = this.ctx.tools.resolveName(calls[i].name)
           toolsUsed.push(resolvedName)
           emitSubProgress(steps, 'progress', outcomes[i].summary)
+          trackRepeat(resolvedName, calls[i].args, outcomes[i].ok)
           messages.push({
             role: 'tool',
             tool_call_id: calls[i].id,
             content: truncate(JSON.stringify(
               outcomes[i].ok
                 ? {ok: true, result: outcomes[i].result}
-                : {ok: false, error: outcomes[i].error, ...(outcomes[i].result !== undefined ? {result: outcomes[i].result} : {})}
+                : {ok: false, ...(outcomes[i].denied ? {denied: true} : {}), error: outcomes[i].error, ...(outcomes[i].result !== undefined ? {result: outcomes[i].result} : {})}
             ), profile.toolOutputMaxChars),
+          })
+          if (profile.vision && outcomes[i].images?.length) {
+            pendingVisionImages.push({tool: resolvedName, images: outcomes[i].images!.slice(0, 4)})
+          }
+        }
+        for (const item of pendingVisionImages) {
+          messages.push({
+            role: 'user',
+            content: [
+              {type: 'text', text: `[工具 ${item.tool} 返回的图片附件]`},
+              ...item.images.map(im => ({type: 'image_url' as const, image_url: {url: im.dataUrl}})),
+            ],
           })
         }
         if (maxSteps >= 4 && step === maxSteps - 3) {
@@ -463,12 +701,19 @@ export class Agent extends Service {
         finalReport = wrap.text.trim()
         if (finalReport) messages.push({role: 'assistant', content: finalReport})
       }
-      await this.ctx.sessions.saveSubagentMessages(input.spaceId, subagentId, messages, role).catch(() => {})
+      const messagesToPersist = messages.map(m => {
+        if (!Array.isArray(m.content)) return m
+        const textOnly = m.content
+          .map(part => part.type === 'text' ? part.text : '[图片附件已省略]')
+          .join('\n')
+        return {...m, content: textOnly}
+      })
+      await this.ctx.sessions.saveSubagentMessages(input.spaceId, subagentId, messagesToPersist, role).catch(() => {})
       const artifacts = await scanScratchArtifacts(scratchDir)
-      emitSubProgress(steps, 'done', `子智能体[${role}]完成（${steps} 轮 · ${artifacts.length ? `${artifacts.length} 项产物` : `${[...new Set(toolsUsed)].length} 类工具`}）`)
-      return {subagentId, role, report: finalReport || '未检索到相关有效信息。', steps, toolsUsed: [...new Set(toolsUsed)], scratchDir, artifacts, usage}
+      emitSubProgress(steps, 'done', `[${roleDef.name}]完成（${steps} 轮 · ${artifacts.length ? `${artifacts.length} 项产物` : `${[...new Set(toolsUsed)].length} 类工具`}）`)
+      return {subagentId, role, roleName: roleDef.name, report: finalReport || '未检索到相关有效信息。', steps, toolsUsed: [...new Set(toolsUsed)], scratchDir, artifacts, usage}
     } catch (e: any) {
-      emitSubProgress(steps, 'error', `子智能体[${role}]中断：${truncate(e?.message || String(e), 48)}`)
+      emitSubProgress(steps, 'error', `[${roleDef.name}]中断：${truncate(e?.message || String(e), 48)}`)
       throw e
     }
   }
@@ -479,7 +724,25 @@ export class Agent extends Service {
     const notify = (method: string, params: any) => this.ctx.rpc.notify(method, {runId: run.id, sessionId, spaceId, ...params})
     const settings = await this.ctx.settings.get()
     const policy: PolicyPreset = input.policy || settings.policy
-    const route: Route = input.route || {provider: settings.provider, model: settings.model}
+    let route: Route = input.route || {provider: settings.provider, model: settings.model}
+    if (!input.route && isPartnerSpaceId(spaceId)) {
+      const pRoot = await this.ctx.spaces.root(spaceId).catch(() => '')
+      if (pRoot) {
+        const partner = await findPartnerProfile(dirname(pRoot), spaceId.slice(8)).catch(() => null)
+        const pRoute = partner?.route
+        if (pRoute && (pRoute.provider || pRoute.model)) {
+          const candidate: Route = {
+            provider: pRoute.provider || settings.provider,
+            model: pRoute.model || (pRoute.provider && pRoute.provider !== settings.provider ? undefined : settings.model),
+          }
+          try {
+            this.ctx.llm.resolve(candidate)
+            route = candidate
+          } catch { /* fall back to global route if partner provider is unavailable */ }
+        }
+      }
+    }
+    run.route = route
     const resolvedRoute = this.ctx.llm.resolve(route)
     const profile = resolveModelProfile(resolvedRoute.model, resolvedRoute.provider.id)
     // Strict DeepSeek Harness `dsh-agent-loop` alignment: no arbitrary hardcoded step cap.
