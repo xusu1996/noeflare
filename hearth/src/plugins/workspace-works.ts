@@ -430,9 +430,8 @@ export const workspaceWorksPlugin = {
       }).catch(() => {})
       return {work: draftDoc}
     }, '将已定稿作品重新开启为创作修订任务')
-    m('work.delete', async p => {
-      const spaceId = str(p.spaceId, 'spaceId'), workId = str(p.workId, 'workId')
-      const res = await ctx.works.delete(spaceId, workId, {expectAlreadyTrashed: p.expectAlreadyTrashed === true})
+    const deleteOneWork = async (spaceId: string, workId: string, expectAlreadyTrashed: boolean) => {
+      const res = await ctx.works.delete(spaceId, workId, {expectAlreadyTrashed})
       if (isWorkbenchSpaceId(spaceId)) {
         await ctx.spaces.deskUpdate(WORKBENCH_SPACE_ID, d => {
           if (d.checkouts) delete d.checkouts[workId]
@@ -444,7 +443,48 @@ export const workspaceWorksPlugin = {
         ctx.works.purgeVersions(spaceId, workId).catch(() => {}),
       ])
       return res
+    }
+    m('work.delete', async p => {
+      const spaceId = str(p.spaceId, 'spaceId'), workId = str(p.workId, 'workId')
+      return deleteOneWork(spaceId, workId, p.expectAlreadyTrashed === true)
     }, '安全删除文稿文件并同步目录索引')
+    m('work.batchMove', async p => {
+      const spaceId = str(p.spaceId, 'spaceId')
+      if (!Array.isArray(p.workIds)) fail('E_INVALID', '缺少参数 workIds（必须是数组）')
+      const folder = String(p.folder ?? '').trim()
+      let moved = 0
+      const failed: {workId: string, error: string}[] = []
+      for (const rawId of p.workIds) {
+        const workId = String(rawId || '').trim()
+        if (!workId) continue
+        try {
+          const ensured = await ctx.works.ensureId(spaceId, workId)
+          await ctx.works.move(spaceId, ensured.id, {folder}, {expectVersion: ensured.version, dedupe: true})
+          moved++
+        } catch (e: any) {
+          failed.push({workId, error: e?.message || String(e)})
+        }
+      }
+      return {moved, failed}
+    }, '批量移动多篇文稿到指定目录（逐项错误聚合）')
+    m('work.batchDelete', async p => {
+      const spaceId = str(p.spaceId, 'spaceId')
+      if (!Array.isArray(p.workIds)) fail('E_INVALID', '缺少参数 workIds（必须是数组）')
+      const expectAlreadyTrashed = p.expectAlreadyTrashed === true
+      let deleted = 0
+      const failed: {workId: string, error: string}[] = []
+      for (const rawId of p.workIds) {
+        const workId = String(rawId || '').trim()
+        if (!workId) continue
+        try {
+          await deleteOneWork(spaceId, workId, expectAlreadyTrashed)
+          deleted++
+        } catch (e: any) {
+          failed.push({workId, error: e?.message || String(e)})
+        }
+      }
+      return {deleted, failed}
+    }, '批量安全删除多篇文稿（逐项错误聚合）')
 
     // ---- proposals ----
     m('proposal.list', p => ctx.proposals.list(str(p.spaceId, 'spaceId'), {workId: p.workId, status: p.status, sessionId: p.sessionId}), '列出修改建议')

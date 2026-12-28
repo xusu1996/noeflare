@@ -1180,6 +1180,132 @@ rl.on('line', line => {
       await new Promise<void>(r => feishuMock.close(() => r()))
     }
 
+    // 11w. includeSharedSkills default-off & v2->v3 migration, corpus multi-tags, and 4 batch RPCs
+    const root11w = mkdtempSync(join(tmpdir(), 'hearth-selftest-11w-'))
+    const data11wDefault = join(root11w, 'data-default')
+    const data11wMig = join(root11w, 'data-mig')
+    const space11w = join(root11w, 'space')
+    mkdirSync(data11wDefault, {recursive: true})
+    mkdirSync(data11wMig, {recursive: true})
+    mkdirSync(space11w, {recursive: true})
+    // Seed a legacy schema v1 settings.json with autoCompactTokens:32000 & includeSharedSkills:true
+    writeFileSync(join(data11wMig, 'settings.json'), JSON.stringify({
+      schema: 1,
+      autoCompactTokens: 32000,
+      includeSharedSkills: true,
+    }))
+    const data11wV2 = join(root11w, 'data-v2')
+    mkdirSync(data11wV2, {recursive: true})
+    writeFileSync(join(data11wV2, 'settings.json'), JSON.stringify({
+      schema: 2,
+      autoCompactTokens: 64000,
+      includeSharedSkills: true,
+    }))
+    const make11w = (dd: string) => createKernel({
+      dataDir: dd,
+      hostDir: root11w,
+      credentials: 'env',
+      transport: {send: () => {}, onMessage: () => {}},
+      defaults: {provider: 'offline'},
+    })
+    const kDef = await make11w(data11wDefault)
+    const kMigV1 = await make11w(data11wMig)
+    const kMigV2 = await make11w(data11wV2)
+    try {
+      // 11w-1: includeSharedSkills default false + v1->v3 & v2->v3 migration + user re-enable persistence
+      const sDef: any = await kDef.call('settings.get', {})
+      const sV1: any = await kMigV1.call('settings.get', {})
+      const sV2: any = await kMigV2.call('settings.get', {})
+      const persistedV2 = JSON.parse(readFileSync(join(data11wV2, 'settings.json'), 'utf8'))
+      await kMigV2.call('settings.update', {includeSharedSkills: true})
+      const kMigV2Reload = await make11w(data11wV2)
+      let sV2AfterReload: any = null
+      try {
+        sV2AfterReload = await kMigV2Reload.call('settings.get', {})
+      } finally {
+        await kMigV2Reload.dispose()
+      }
+      const w1SettingsOk =
+        sDef.schema === 3 && sDef.includeSharedSkills === false &&
+        sV1.schema === 3 && sV1.autoCompactTokens === 0 && sV1.includeSharedSkills === false &&
+        sV2.schema === 3 && sV2.autoCompactTokens === 64000 && sV2.includeSharedSkills === false &&
+        persistedV2.schema === 3 && persistedV2.includeSharedSkills === false &&
+        sV2AfterReload?.schema === 3 && sV2AfterReload?.includeSharedSkills === true
+
+      // 11w-2: corpus multi-tags & topic bidirectional compatibility (including [] clear)
+      const cA: any = await kDef.call('corpus.add', {text: '多标签归一化第一条。', tags: ['#AI', 'AI', ' 写作 ', '###', '']})
+      const cB: any = await kDef.call('corpus.add', {text: '旧式单标签兼容第二条。', topic: '#清晨'})
+      const cC: any = await kDef.call('corpus.add', {text: '无标签对照第三条。', tags: []})
+      const cBUpdated: any = await kDef.call('corpus.update', {ref: cB.qid, topic: '#独立'})
+      const cACleared: any = await kDef.call('corpus.update', {ref: cA.id, tags: []})
+      const cARestored: any = await kDef.call('corpus.update', {ref: cA.id, tags: ['AI', '工具']})
+      const listByTopic: any = await kDef.call('corpus.list', {topic: '工具'})
+      const listByTag: any = await kDef.call('corpus.list', {tag: '#ai'})
+      const listByTags: any = await kDef.call('corpus.list', {tags: ['独立', '工具']})
+      const searchByTag: any = await kDef.call('corpus.search', {query: '#工具'})
+      const w2TagsOk =
+        JSON.stringify(cA.tags) === JSON.stringify(['AI', '写作']) && cA.topic === 'AI' &&
+        JSON.stringify(cB.tags) === JSON.stringify(['清晨']) && cB.topic === '清晨' &&
+        Array.isArray(cC.tags) && cC.tags.length === 0 && cC.topic === undefined &&
+        JSON.stringify(cBUpdated.tags) === JSON.stringify(['独立']) && cBUpdated.topic === '独立' &&
+        Array.isArray(cACleared.tags) && cACleared.tags.length === 0 && cACleared.topic === undefined &&
+        JSON.stringify(cARestored.tags) === JSON.stringify(['AI', '工具']) && cARestored.topic === 'AI' &&
+        listByTopic.total === 1 && listByTopic.items[0].id === cA.id &&
+        listByTag.total === 1 && listByTag.items[0].id === cA.id &&
+        listByTags.total === 2 &&
+        searchByTag.some((h: any) => h.id === cA.id)
+
+      // 11w-3: corpus.batchTag & corpus.batchRemove (by id & qid)
+      const btRes: any = await kDef.call('corpus.batchTag', {
+        ids: [cA.id, cB.qid, 'q-nonexistent'],
+        addTags: ['#精选', '精选'],
+        removeTags: ['#AI'],
+      })
+      const cAAfterBatch: any = await kDef.call('corpus.get', {ref: cA.id})
+      const cBAfterBatch: any = await kDef.call('corpus.get', {ref: cB.id})
+      const brRes: any = await kDef.call('corpus.batchRemove', {ids: [cA.qid, cC.id, 'q-nonexistent']})
+      const afterBr: any = await kDef.call('corpus.list', {})
+      const w3CorpusBatchOk =
+        btRes.updated === 2 && btRes.items.length === 2 &&
+        JSON.stringify(cAAfterBatch.tags) === JSON.stringify(['工具', '精选']) && cAAfterBatch.topic === '工具' &&
+        JSON.stringify(cBAfterBatch.tags) === JSON.stringify(['独立', '精选']) && cBAfterBatch.topic === '独立' &&
+        brRes.removed === 2 && brRes.removedIds.length === 2 &&
+        afterBr.total === 1 && afterBr.items[0].id === cB.id
+
+      // 11w-4: work.batchMove & work.batchDelete with partial invalid ID error aggregation
+      const sp11w: any = await kDef.call('space.mount', {path: space11w, name: '批量测试空间'})
+      const bw1: any = await kDef.call('work.create', {spaceId: sp11w.id, title: '批量稿一', body: '内容一'})
+      const bw2: any = await kDef.call('work.create', {spaceId: sp11w.id, title: '批量稿二', body: '内容二'})
+      const bmSess: any = await kDef.call('session.create', {spaceId: sp11w.id, workId: bw1.id, title: '待清理会话'})
+      await kDef.ctx.sessions.append(sp11w.id, bmSess.id, [{type: 'user', text: '临时'}])
+      const bmRes: any = await kDef.call('work.batchMove', {spaceId: sp11w.id, workIds: [bw1.id, bw2.id, 'w-missing-move'], folder: '归档'})
+      const bw1Moved: any = await kDef.call('work.read', {spaceId: sp11w.id, workId: bw1.id})
+      const bw2Moved: any = await kDef.call('work.read', {spaceId: sp11w.id, workId: bw2.id})
+      const bdRes: any = await kDef.call('work.batchDelete', {spaceId: sp11w.id, workIds: [bw1.id, 'w-missing-del']})
+      const bdFailRes: any = await kDef.call('work.batchDelete', {spaceId: sp11w.id, workIds: [bw2.id], expectAlreadyTrashed: true})
+      const bmSessAfter: any = await kDef.call('session.list', {spaceId: sp11w.id, workId: bw1.id})
+      const listAfterBd: any = await kDef.call('work.list', {spaceId: sp11w.id})
+      const w4WorkBatchOk =
+        bmRes.moved === 2 && bmRes.failed.length === 1 && bmRes.failed[0].workId === 'w-missing-move' && !!bmRes.failed[0].error &&
+        bw1Moved.folder === '归档' && bw2Moved.folder === '归档' &&
+        bdRes.deleted >= 1 && bdRes.failed.length === 0 &&
+        bdFailRes.deleted === 0 && bdFailRes.failed.length === 1 && bdFailRes.failed[0].workId === bw2.id && !!bdFailRes.failed[0].error &&
+        existsSync(join(space11w, bw2Moved.rel)) &&
+        !existsSync(join(space11w, bw1Moved.rel)) &&
+        bmSessAfter.length === 0 &&
+        listAfterBd.total === 1 && listAfterBd.items[0].id === bw2.id
+
+      ok(
+        w1SettingsOk && w2TagsOk && w3CorpusBatchOk && w4WorkBatchOk,
+        '11w 共享技能默认关闭与 v2→v3 迁移、语料多标签双向兼容，以及 4 个批量 RPC 错误聚合均通过'
+      )
+    } finally {
+      await kDef.dispose()
+      await kMigV1.dispose()
+      await kMigV2.dispose()
+      rmSync(root11w, {recursive: true, force: true})
+    }
+
   } finally {
     await kernel.dispose()
     rmSync(root, {recursive: true, force: true})

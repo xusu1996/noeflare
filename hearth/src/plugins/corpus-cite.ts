@@ -1,6 +1,7 @@
 import type {Context} from 'cordis'
 import {fail} from '../core/errors.ts'
 import {truncate} from '../core/util.ts'
+import {normalizeCorpusTag, normalizeCorpusTags} from '../domain/corpus.ts'
 import {plainText} from '../domain/markdown.ts'
 import type {ToolContext} from '../agent/tools.ts'
 
@@ -47,6 +48,14 @@ export const corpusCitePlugin = {
     const handleAdd = (p: any) => ctx.corpus.add(p || {})
     const handleUpdate = (p: any) => ctx.corpus.update(str(p.ref || p.qid || p.id, 'ref'), p || {})
     const handleRemove = (p: any) => ctx.corpus.remove(str(p.ref || p.qid || p.id, 'ref'))
+    const handleBatchRemove = (p: any) => {
+      if (!Array.isArray(p?.ids)) fail('E_INVALID', '缺少参数 ids（必须是数组）')
+      return ctx.corpus.batchRemove(p.ids)
+    }
+    const handleBatchTag = (p: any) => {
+      if (!Array.isArray(p?.ids)) fail('E_INVALID', '缺少参数 ids（必须是数组）')
+      return ctx.corpus.batchTag({ids: p.ids, addTags: p.addTags, removeTags: p.removeTags})
+    }
     const handleBacklinks = (p: any) => ctx.corpus.backlinks(str(p.spaceId, 'spaceId'), str(p.qid || p.ref, 'qid'))
 
     m('corpus.list', handleList, '分页列出与筛选语料库')
@@ -55,6 +64,8 @@ export const corpusCitePlugin = {
     m('corpus.add', handleAdd, '向统一语料库新增一条语料')
     m('corpus.update', handleUpdate, '更新语料原文、主题标签或备注')
     m('corpus.remove', handleRemove, '从语料库删除一条语料')
+    m('corpus.batchRemove', handleBatchRemove, '批量删除多条语料')
+    m('corpus.batchTag', handleBatchTag, '批量增删多条语料的标签')
     m('corpus.backlinks', handleBacklinks, '反查某条语料被当前空间哪些文稿引用')
 
     // ---- cite.check RPC ----
@@ -68,11 +79,13 @@ export const corpusCitePlugin = {
       name: 'corpus.list',
       plugin: 'plugin-corpus-cite',
       risk: 'read',
-      description: '分页列出作者全局语料库里的语料（带 qid、原文摘要、备注、来源、标签 topic、捕捉时间与当前空间被引用次数 usedCount）。可按 topic、sourceType 或仅看有备注/未引用筛选。',
+      description: '分页列出作者全局语料库里的语料（带 qid、原文摘要、备注、来源、标签 tags/topic、捕捉时间与当前空间被引用次数 usedCount）。可按 topic、tag、tags、sourceType 或仅看有备注/未引用筛选。',
       parameters: {
         type: 'object',
         properties: {
-          topic: {type: 'string', description: '按主题标签筛选'},
+          topic: {type: 'string', description: '按主题标签筛选（模糊匹配任意标签）'},
+          tag: {type: 'string', description: '按单个标签精确筛选'},
+          tags: {type: 'array', items: {type: 'string'}, description: '按多个标签任一匹配筛选'},
           sourceType: {type: 'string', description: 'screen / image / web / ai / manual / file'},
           hasNote: {type: 'boolean', description: '仅看有备注的语料'},
           onlyUnused: {type: 'boolean', description: '仅看尚未被当前空间稿件引用的语料'},
@@ -99,11 +112,27 @@ export const corpusCitePlugin = {
           } catch {}
         }
         let filtered = allItems
-        if (args.topic) filtered = filtered.filter(f => (f.topic || '').includes(args.topic))
+        if (args.topic) {
+          const want = normalizeCorpusTag(args.topic).toLowerCase()
+          if (want) {
+            filtered = filtered.filter(f =>
+              (f.tags || []).some(tag => tag.toLowerCase().includes(want)) ||
+              (f.topic || '').toLowerCase().includes(want)
+            )
+          }
+        }
+        if (args.tag) {
+          const want = normalizeCorpusTag(args.tag).toLowerCase()
+          if (want) filtered = filtered.filter(f => (f.tags || []).some(tag => tag.toLowerCase() === want))
+        }
+        if (Array.isArray(args.tags) && args.tags.length) {
+          const wants = new Set(normalizeCorpusTags(args.tags).map(tag => tag.toLowerCase()))
+          if (wants.size) filtered = filtered.filter(f => (f.tags || []).some(tag => wants.has(tag.toLowerCase())))
+        }
         if (args.sourceType) filtered = filtered.filter(f => f.sourceType === args.sourceType)
         if (args.hasNote) filtered = filtered.filter(f => !!f.note.trim())
         if (args.onlyUnused) filtered = filtered.filter(f => !usageCount.get(f.qid.toLowerCase()))
-        const topics = [...new Set(allItems.map(f => f.topic).filter(Boolean))]
+        const topics = [...new Set(allItems.flatMap(f => (f.tags && f.tags.length ? f.tags : (f.topic ? [f.topic] : []))))]
         const offset = args.offset || 0
         const limit = Math.min(args.limit || 40, 100)
         return {
@@ -118,6 +147,7 @@ export const corpusCitePlugin = {
             sourceType: f.sourceType,
             originTitle: f.originTitle,
             originUrl: f.originUrl,
+            tags: f.tags || [],
             topic: f.topic || '',
             form: f.form || '',
             usedCount: usageCount.get(f.qid.toLowerCase()) || 0,
@@ -152,6 +182,7 @@ export const corpusCitePlugin = {
             qid: h.item.qid,
             text: truncate(h.item.text, 800),
             ...(allowNote ? {note: h.item.note} : {}),
+            tags: h.item.tags || [],
             topic: h.item.topic || '',
             sourceType: h.item.sourceType,
             source: h.item.source + (h.item.originTitle ? ' · ' + h.item.originTitle : ''),
@@ -183,7 +214,7 @@ export const corpusCitePlugin = {
         return {
           qid: f.qid, text: f.text, ...(allowNote ? {note: f.note} : {}),
           context: truncate(f.context, 3000), source: f.source, sourceType: f.sourceType,
-          originTitle: f.originTitle, originUrl: f.originUrl, topic: f.topic || '', form: f.form || '',
+          originTitle: f.originTitle, originUrl: f.originUrl, tags: f.tags || [], topic: f.topic || '', form: f.form || '',
           createdAt: f.createdAt, createdAtText: fmtTime(f.createdAt), backlinks: bl.backlinks,
         }
       },
@@ -217,7 +248,8 @@ export const corpusCitePlugin = {
         properties: {
           text: {type: 'string', maxLength: 4000, description: '要收录的准确原文'},
           note: {type: 'string', maxLength: 1000, description: '可选备注或用途说明'},
-          topic: {type: 'string', maxLength: 48, description: '可选选题标签'},
+          tags: {type: 'array', items: {type: 'string'}, description: '可选多个标签（自动去除前导 # 与重复项）'},
+          topic: {type: 'string', maxLength: 48, description: '可选单个选题标签（兼容旧参数）'},
           source: {type: 'string', maxLength: 80, description: '来源名称（如网站或资料名）'},
           originTitle: {type: 'string', maxLength: 160, description: '来源文章或页面标题'},
           originUrl: {type: 'string', maxLength: 1000, description: '来源网址'},
@@ -228,6 +260,7 @@ export const corpusCitePlugin = {
         const added = await ctx.corpus.add({
           text: args.text,
           note: args.note,
+          ...(args.tags !== undefined ? {tags: args.tags} : {}),
           topic: args.topic,
           source: args.source || (args.originUrl ? '网页摘录' : 'Noe 提炼'),
           sourceType: args.originUrl ? 'web' : 'ai',
@@ -235,7 +268,7 @@ export const corpusCitePlugin = {
           originUrl: args.originUrl,
           context: args.context,
         })
-        return {ok: true, qid: added.qid, id: added.id, text: truncate(added.text, 160), topic: added.topic || ''}
+        return {ok: true, qid: added.qid, id: added.id, text: truncate(added.text, 160), tags: added.tags || [], topic: added.topic || ''}
       },
       summarize: (_a, r) => r ? `收入语料库 [${r.qid}]` : '收入新语料',
     })
@@ -244,19 +277,24 @@ export const corpusCitePlugin = {
       name: 'corpus.update',
       plugin: 'plugin-corpus-cite',
       risk: 'write',
-      description: '为一条语料更新主题标签（topic）或备注（note），不会篡改原始摘录正文。',
+      description: '为一条语料更新标签（tags 或兼容的 topic）或备注（note），不会篡改原始摘录正文。',
       parameters: {
         type: 'object',
         required: ['qid'],
         properties: {
           qid: {type: 'string'},
-          topic: {type: 'string', maxLength: 48},
+          tags: {type: 'array', items: {type: 'string'}, description: '可选完整标签列表（传 [] 清空标签）'},
+          topic: {type: 'string', maxLength: 48, description: '可选单个主题标签（兼容旧参数）'},
           note: {type: 'string', maxLength: 1000},
         },
       },
       async run(args) {
-        const updated = await ctx.corpus.update(args.qid, {topic: args.topic, note: args.note})
-        return {ok: true, qid: updated.qid, topic: updated.topic || '', note: updated.note}
+        const updated = await ctx.corpus.update(args.qid, {
+          ...(args.tags !== undefined ? {tags: args.tags} : {}),
+          topic: args.topic,
+          note: args.note,
+        })
+        return {ok: true, qid: updated.qid, tags: updated.tags || [], topic: updated.topic || '', note: updated.note}
       },
       summarize: a => `更新语料 ${a.qid} 的标签与备注`,
     })

@@ -201,7 +201,7 @@ export class Skills extends Service {
   async list(spaceId?: string): Promise<SkillInfo[]> {
     const settings = await this.ctx.settings.get()
     const disabled = new Set(settings.disabledSkills || [])
-    const includeShared = settings.includeSharedSkills !== false
+    const includeShared = settings.includeSharedSkills === true
 
     const builtin = await this.scan(this.builtinDir, 'builtin')
     const builtinNames = new Set(builtin.map(s => s.name))

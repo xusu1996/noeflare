@@ -36,7 +36,7 @@ export interface CustomProviderConfig {
 }
 
 export interface KernelSettings {
-  schema: 2
+  schema: 3
   policy: PolicyPreset
   provider: string
   model: string
@@ -76,7 +76,7 @@ const DEFAULT_PERMISSIONS: KernelPermissions = {
 }
 
 const DEFAULTS: KernelSettings = {
-  schema: 2,
+  schema: 3,
   policy: 'suggest',
   provider: 'magpie',
   model: 'deepseek/deepseek-flash',
@@ -86,7 +86,7 @@ const DEFAULTS: KernelSettings = {
   speakingRate: 240,
   autoCompactTokens: 0,
   disabledSkills: [],
-  includeSharedSkills: true,
+  includeSharedSkills: false,
   permissions: DEFAULT_PERMISSIONS,
   customProvider: DEFAULT_CUSTOM_PROVIDER,
 }
@@ -107,10 +107,16 @@ export class Settings extends Service {
   async get(): Promise<KernelSettings> {
     if (!this.cache) {
       const saved = await readJSON<any>(this.file, {})
+      const savedSchema = typeof saved.schema === 'number' ? saved.schema : 0
       // Smoothly migrate schema v1's hardcoded 32k compaction cap to v2 dynamic model-window scaling (0)
       let autoCompactTokens = typeof saved.autoCompactTokens === 'number' ? saved.autoCompactTokens : this.defaults.autoCompactTokens
-      if ((!saved.schema || saved.schema < 2) && autoCompactTokens === 32000) {
+      if (savedSchema < 2 && autoCompactTokens === 32000) {
         autoCompactTokens = 0
+      }
+      // Smoothly migrate schema < 3 to default includeSharedSkills off (users can re-enable afterwards)
+      let includeSharedSkills = typeof saved.includeSharedSkills === 'boolean' ? saved.includeSharedSkills : this.defaults.includeSharedSkills
+      if (savedSchema < 3) {
+        includeSharedSkills = false
       }
       const savedPerms = saved.permissions || {}
       const corpusPerm = typeof savedPerms.allowCorpusSearch === 'boolean'
@@ -119,8 +125,9 @@ export class Settings extends Service {
       this.cache = {
         ...this.defaults,
         ...saved,
-        schema: 2,
+        schema: 3,
         autoCompactTokens,
+        includeSharedSkills,
         customProvider: {
           ...DEFAULT_CUSTOM_PROVIDER,
           ...(this.defaults.customProvider || {}),
@@ -134,7 +141,7 @@ export class Settings extends Service {
           allowFuelSearch: corpusPerm,
         },
       }
-      if (!saved.schema || saved.schema < 2) {
+      if (savedSchema < 3) {
         await writeJSON(this.file, this.cache).catch(() => {})
       }
     }
@@ -143,7 +150,7 @@ export class Settings extends Service {
 
   async update(patch: Partial<KernelSettings>) {
     return this.lock.run('settings', async () => {
-      const next = {...(await this.get()), schema: 2 as const}
+      const next = {...(await this.get()), schema: 3 as const}
       if (patch.policy !== undefined) {
         if (!['suggest', 'draft', 'managed'].includes(patch.policy)) fail('E_INVALID', '未知的自主程度')
         next.policy = patch.policy

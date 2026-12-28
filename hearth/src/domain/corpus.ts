@@ -26,9 +26,27 @@ export interface CorpusItem {
   originBundleID?: string
   originTitle: string
   originUrl: string
+  tags?: string[]
   topic?: string
   form?: string
   createdAt: number
+}
+
+export function normalizeCorpusTag(raw: unknown): string {
+  return String(raw ?? '').trim().replace(/^#+/, '').trim()
+}
+
+export function normalizeCorpusTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    const t = normalizeCorpusTag(item)
+    if (!t || seen.has(t)) continue
+    seen.add(t)
+    out.push(t)
+  }
+  return out
 }
 
 const normalizeForSearch = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '')
@@ -100,6 +118,16 @@ export class CorpusStore extends Service {
     let created = Number(c.createdAt) || 0
     if (!created && typeof c.date === 'number') created = fromSwiftDate(c.date)
     if (!created || Number.isNaN(created)) created = now()
+    let tags: string[]
+    if (Array.isArray(c.tags)) {
+      tags = normalizeCorpusTags(c.tags)
+    } else if (c.tags === undefined && c.topic) {
+      const single = normalizeCorpusTag(c.topic)
+      tags = single ? [single] : []
+    } else {
+      tags = []
+    }
+    const topic = tags[0] || undefined
     return {
       id: String(c.id || uuid().toUpperCase()),
       qid: '',
@@ -112,13 +140,14 @@ export class CorpusStore extends Service {
       ...(c.originBundleID ? {originBundleID: String(c.originBundleID)} : {}),
       originTitle: String(c.originTitle || ''),
       originUrl: String(c.originUrl || ''),
-      ...(c.topic ? {topic: String(c.topic).trim()} : {}),
+      tags,
+      ...(topic ? {topic} : {}),
       ...(c.form ? {form: String(c.form).trim()} : {}),
       createdAt: created,
     }
   }
 
-  private async ensureMigrated() {
+  private async ensureMigrated(locked = false) {
     if (this.migrated) return
     this.migrated = true
     const hasCanonical = await exists(this.corpusFile)
@@ -126,7 +155,7 @@ export class CorpusStore extends Service {
     const hasLegacyFuel = await exists(this.legacyFuelFile)
     if (hasCanonical && !hasLegacyFuel) return
 
-    await this.lock.run('corpus', async () => {
+    const run = async () => {
       const byId = new Map<string, CorpusItem>()
       const addRawList = (arr: any[]) => {
         for (const raw of arr) {
@@ -155,7 +184,9 @@ export class CorpusStore extends Service {
         const merged = [...byId.values()].sort((a, b) => b.createdAt - a.createdAt)
         await writeJSON(this.corpusFile, merged)
       }
-    })
+    }
+    if (locked) await run()
+    else await this.lock.run('corpus', run)
   }
 
   private async readDisk(): Promise<CorpusItem[]> {
@@ -189,7 +220,7 @@ export class CorpusStore extends Service {
    * so existing user quotes can never be silently overwritten by an empty array.
    */
   private async readDiskStrict(): Promise<CorpusItem[]> {
-    await this.ensureMigrated()
+    await this.ensureMigrated(true)
     const target = (await exists(this.corpusFile))
       ? this.corpusFile
       : (this.legacyClipsFile && await exists(this.legacyClipsFile) ? this.legacyClipsFile : null)
@@ -261,11 +292,31 @@ export class CorpusStore extends Service {
 
   async tryGet(ref: string) { try { return await this.get(ref) } catch { return null } }
 
-  async list(filter: {query?: string, source?: string, sourceType?: string, topic?: string, hasNote?: boolean, limit?: number, offset?: number} = {}) {
+  async list(filter: {query?: string, source?: string, sourceType?: string, topic?: string, tag?: string, tags?: string[], hasNote?: boolean, limit?: number, offset?: number} = {}) {
     let items = await this.all()
     if (filter.source) items = items.filter(f => f.source === filter.source || f.sourceType === filter.source)
     if (filter.sourceType) items = items.filter(f => f.sourceType === filter.sourceType)
-    if (filter.topic) items = items.filter(f => (f.topic || '').includes(filter.topic!))
+    if (filter.topic) {
+      const want = normalizeCorpusTag(filter.topic).toLowerCase()
+      if (want) {
+        items = items.filter(f =>
+          (f.tags || []).some(t => t.toLowerCase().includes(want)) ||
+          (f.topic || '').toLowerCase().includes(want)
+        )
+      }
+    }
+    if (filter.tag) {
+      const want = normalizeCorpusTag(filter.tag).toLowerCase()
+      if (want) {
+        items = items.filter(f => (f.tags || []).some(t => t.toLowerCase() === want))
+      }
+    }
+    if (Array.isArray(filter.tags) && filter.tags.length) {
+      const wants = new Set(normalizeCorpusTags(filter.tags).map(t => t.toLowerCase()))
+      if (wants.size) {
+        items = items.filter(f => (f.tags || []).some(t => wants.has(t.toLowerCase())))
+      }
+    }
     if (filter.hasNote) items = items.filter(f => !!f.note.trim())
     if (filter.query?.trim()) items = (await this.search(filter.query, 2000)).map(x => x.item)
     const offset = filter.offset ?? 0
@@ -273,20 +324,25 @@ export class CorpusStore extends Service {
     return {total: items.length, items: items.slice(offset, offset + limit)}
   }
 
-  /** Lexical + CJK bigram ranking across text, notes, source and topic metadata. */
+  /** Lexical + CJK bigram ranking across text, notes, source, tags and topic metadata. */
   async search(query: string, limit = 8) {
     const q = normalizeForSearch(query || '')
     if (!q) return []
+    const qNoHash = q.replace(/^#+/, '')
     const qb = bigrams(q)
     const terms = (query || '').split(/[\s,，、]+/).map(normalizeForSearch).filter(Boolean)
     const scored = (await this.all()).map(item => {
       const text = normalizeForSearch(item.text), note = normalizeForSearch(item.note)
-      const meta = normalizeForSearch([item.source, item.originTitle, item.topic || ''].join(' '))
+      const itemTags = item.tags || (item.topic ? [item.topic] : [])
+      const meta = normalizeForSearch([item.source, item.originTitle, item.topic || '', ...itemTags].join(' '))
       let score = 0
       if (text.includes(q)) score += 10
       if (note.includes(q)) score += 6
-      if (meta.includes(q)) score += 3
-      for (const t of terms) if (t.length > 1 && (text.includes(t) || note.includes(t))) score += 2
+      if (meta.includes(q) || (qNoHash && qNoHash !== q && itemTags.some(t => normalizeForSearch(t).includes(qNoHash)))) score += 3
+      for (const t of terms) {
+        const tNoHash = t.replace(/^#+/, '')
+        if (t.length > 1 && (text.includes(t) || note.includes(t) || (tNoHash && meta.includes(tNoHash)))) score += 2
+      }
       const fb = bigrams(item.text + item.note)
       let overlap = 0
       for (const g of qb) if (fb.has(g)) overlap++
@@ -308,6 +364,7 @@ export class CorpusStore extends Service {
     originBundleID?: string
     originTitle?: string
     originUrl?: string
+    tags?: string[]
     topic?: string
     form?: string
     createdAt?: number
@@ -337,6 +394,7 @@ export class CorpusStore extends Service {
         ...(input.originBundleID ? {originBundleID: String(input.originBundleID)} : {}),
         originTitle: input.originTitle || '',
         originUrl: input.originUrl || '',
+        ...(input.tags !== undefined ? {tags: input.tags} : {}),
         topic: input.topic,
         form: input.form,
         createdAt: resolvedCreatedAt,
@@ -349,7 +407,7 @@ export class CorpusStore extends Service {
     }))
   }
 
-  async update(ref: string, patch: {text?: string, note?: string, topic?: string, form?: string, source?: string, originTitle?: string, originUrl?: string, context?: string}): Promise<CorpusItem> {
+  async update(ref: string, patch: {text?: string, note?: string, tags?: string[], topic?: string, form?: string, source?: string, originTitle?: string, originUrl?: string, context?: string}): Promise<CorpusItem> {
     const target = await this.get(ref)
     return this.lock.run('corpus', async () => withFileLock(this.corpusFile + '.lock', async () => {
       const items = [...(await this.readDiskStrict())]
@@ -358,11 +416,19 @@ export class CorpusStore extends Service {
       const cur = items[idx]
       const nextText = patch.text !== undefined ? String(patch.text).trim() : cur.text
       if (!nextText) fail('E_INVALID', '语料原文不能为空')
+      let nextTagsPatch: {tags?: string[], topic?: string} = {}
+      if (patch.tags !== undefined) {
+        const normTags = normalizeCorpusTags(patch.tags)
+        nextTagsPatch = {tags: normTags, topic: normTags[0] || undefined}
+      } else if (patch.topic !== undefined) {
+        const cleanTopic = normalizeCorpusTag(patch.topic)
+        nextTagsPatch = {tags: cleanTopic ? [cleanTopic] : [], topic: cleanTopic || undefined}
+      }
       items[idx] = this.normalizeItem({
         ...cur,
         text: nextText,
         ...(patch.note !== undefined ? {note: String(patch.note)} : {}),
-        ...(patch.topic !== undefined ? {topic: String(patch.topic).trim() || undefined} : {}),
+        ...nextTagsPatch,
         ...(patch.form !== undefined ? {form: String(patch.form).trim() || undefined} : {}),
         ...(patch.source !== undefined ? {source: String(patch.source).trim() || cur.source} : {}),
         ...(patch.originTitle !== undefined ? {originTitle: String(patch.originTitle).trim()} : {}),
@@ -384,6 +450,68 @@ export class CorpusStore extends Service {
       await this.writeDisk(items)
       this.ctx.emit('corpus/changed', {action: 'remove', id: target.id, qid: target.qid})
       return true
+    }))
+  }
+
+  async batchRemove(ids: string[]): Promise<{removed: number, removedIds: string[]}> {
+    if (!Array.isArray(ids)) fail('E_INVALID', 'ids 必须是数组')
+    const refs = [...new Set(ids.map(r => String(r || '').trim().replace(/^\[@|\]$/g, '').toLowerCase()).filter(Boolean))]
+    if (!refs.length) return {removed: 0, removedIds: []}
+    const refSet = new Set(refs)
+    return this.lock.run('corpus', async () => withFileLock(this.corpusFile + '.lock', async () => {
+      const items = await this.readDiskStrict()
+      const removedIds: string[] = []
+      const kept: CorpusItem[] = []
+      for (const item of items) {
+        if (refSet.has(item.id.toLowerCase()) || refSet.has(item.qid.toLowerCase())) {
+          removedIds.push(item.id)
+        } else {
+          kept.push(item)
+        }
+      }
+      if (removedIds.length > 0) {
+        await this.writeDisk(kept)
+        this.ctx.emit('corpus/changed', {action: 'remove'})
+      }
+      return {removed: removedIds.length, removedIds}
+    }))
+  }
+
+  async batchTag(input: {ids: string[], addTags?: string[], removeTags?: string[]}): Promise<{updated: number, items: CorpusItem[]}> {
+    if (!Array.isArray(input?.ids)) fail('E_INVALID', 'ids 必须是数组')
+    const refs = [...new Set(input.ids.map(r => String(r || '').trim().replace(/^\[@|\]$/g, '').toLowerCase()).filter(Boolean))]
+    if (!refs.length) return {updated: 0, items: []}
+    const refSet = new Set(refs)
+    const toAdd = normalizeCorpusTags(input.addTags)
+    const toRemoveLower = new Set(normalizeCorpusTags(input.removeTags).map(t => t.toLowerCase()))
+    if (!toAdd.length && !toRemoveLower.size) return {updated: 0, items: []}
+    return this.lock.run('corpus', async () => withFileLock(this.corpusFile + '.lock', async () => {
+      const items = await this.readDiskStrict()
+      const updatedIds: string[] = []
+      const nextItems = items.map(item => {
+        if (!refSet.has(item.id.toLowerCase()) && !refSet.has(item.qid.toLowerCase())) return item
+        const curTags = normalizeCorpusTags(item.tags ?? (item.topic ? [item.topic] : []))
+        const kept = curTags.filter(t => !toRemoveLower.has(t.toLowerCase()))
+        const merged = normalizeCorpusTags([...kept, ...toAdd])
+        const changed = merged.length !== curTags.length || merged.some((t, i) => t !== curTags[i])
+        if (!changed) return item
+        updatedIds.push(item.id)
+        return this.normalizeItem({
+          ...item,
+          tags: merged,
+          topic: merged[0] || undefined,
+        })
+      })
+      if (updatedIds.length > 0) {
+        await this.writeDisk(nextItems)
+        this.assignQids(nextItems)
+        this.ctx.emit('corpus/changed', {action: 'update'})
+      }
+      const updatedIdSet = new Set(updatedIds)
+      return {
+        updated: updatedIds.length,
+        items: nextItems.filter(x => updatedIdSet.has(x.id)),
+      }
     }))
   }
 
