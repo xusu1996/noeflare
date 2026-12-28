@@ -8,6 +8,9 @@ INSTALL=0
 BUMP_APP=0
 BUMP_HEARTH=0
 CHECK_VERSION=0
+SIGN=0
+BUILD_DMG=0
+NOTARIZE=0
 CHANNEL="${NOEFLARE_CHANNEL:-test}"
 for arg in "$@"; do
   if [ "$arg" = "--install" ]; then
@@ -25,6 +28,14 @@ for arg in "$@"; do
     BUMP_HEARTH=1
   elif [ "$arg" = "--check-version" ]; then
     CHECK_VERSION=1
+  elif [ "$arg" = "--sign" ]; then
+    SIGN=1
+  elif [ "$arg" = "--dmg" ]; then
+    BUILD_DMG=1
+  elif [ "$arg" = "--notarize" ]; then
+    SIGN=1
+    BUILD_DMG=1
+    NOTARIZE=1
   else
     echo "Unknown flag: $arg" >&2
     exit 1
@@ -196,10 +207,109 @@ with open(path, 'wb') as f:
 print(f'Patched Info.plist OK ({display_name} / {bundle_id})')
 PY
 
-echo "==> [6/6] Ad-hoc signing ${DISPLAY_NAME}.app..."
-codesign --force --deep --sign - "$APP_BUNDLE"
-codesign -v "$APP_BUNDLE"
+if [ "$SIGN" -eq 1 ]; then
+  SIGN_IDENTITY="${NOEFLARE_SIGN_IDENTITY:-}"
+  if [ -z "$SIGN_IDENTITY" ]; then
+    SIGN_IDENTITY="$(security find-identity -v -p codesigning | sed -n 's/.*"Developer ID Application: \([^"]*\)".*/Developer ID Application: \1/p' | head -n 1)"
+  fi
+  if [ -z "$SIGN_IDENTITY" ]; then
+    echo "ERROR: No 'Developer ID Application' certificate found in keychain." >&2
+    echo "Please create one in Xcode -> Settings -> Accounts -> Manage Certificates -> '+' -> Developer ID Application," >&2
+    echo "or set NOEFLARE_SIGN_IDENTITY explicitly." >&2
+    exit 1
+  fi
+
+  ENT_MAIN="$ROOT/build/entitlements.mac.plist"
+  ENT_HELPER="$ROOT/build/entitlements.mac.helper.plist"
+  echo "==> [6/6] Developer ID signing (Hardened Runtime, inside-out): $SIGN_IDENTITY"
+
+  sign_bin() {
+    local target="$1"
+    local ent="${2:-}"
+    if [ ! -e "$target" ]; then
+      return 0
+    fi
+    if [ -n "$ent" ]; then
+      codesign --force --options runtime --timestamp --entitlements "$ent" --sign "$SIGN_IDENTITY" "$target"
+    else
+      codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$target"
+    fi
+  }
+
+  # 1. Embedded Node runtime & native capture helper
+  sign_bin "$APP_PAYLOAD/hearth/runtime/bin/node" "$ENT_MAIN"
+  sign_bin "$APP_PAYLOAD/native/mac/bin/NoefLareCaptureHelper" "$ENT_HELPER"
+
+  # 2. Inner dylibs & helpers inside Electron / Squirrel frameworks
+  FW_DIR="$APP_BUNDLE/Contents/Frameworks"
+  for lib in "$FW_DIR/Electron Framework.framework/Versions/A/Libraries/"*.dylib; do
+    [ -e "$lib" ] && sign_bin "$lib"
+  done
+  for helper_bin in "$FW_DIR/Electron Framework.framework/Versions/A/Helpers/"*; do
+    [ -f "$helper_bin" ] && [ -x "$helper_bin" ] && sign_bin "$helper_bin"
+  done
+  sign_bin "$FW_DIR/Squirrel.framework/Versions/A/Resources/ShipIt"
+
+  # 3. Frameworks
+  for fw in \
+    "$FW_DIR/Electron Framework.framework" \
+    "$FW_DIR/Mantle.framework" \
+    "$FW_DIR/ReactiveObjC.framework" \
+    "$FW_DIR/Squirrel.framework"; do
+    [ -d "$fw" ] && sign_bin "$fw"
+  done
+
+  # 4. Electron Helper apps
+  for helper_app in "$FW_DIR/Electron Helper"*.app; do
+    [ -d "$helper_app" ] && sign_bin "$helper_app" "$ENT_MAIN"
+  done
+
+  # 5. Main app bundle
+  sign_bin "$APP_BUNDLE" "$ENT_MAIN"
+  codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+else
+  echo "==> [6/6] Ad-hoc signing ${DISPLAY_NAME}.app..."
+  codesign --force --deep --sign - "$APP_BUNDLE"
+  codesign --verify --deep --strict "$APP_BUNDLE"
+fi
 echo "Built: $APP_BUNDLE"
+
+if [ "$BUILD_DMG" -eq 1 ]; then
+  ARCH="$(uname -m)"
+  DMG_PATH="$OUT_DIR/${DISPLAY_NAME}-${VERSION}-mac-${ARCH}.dmg"
+  STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/noeflare-dmg.XXXXXX")"
+  trap 'rm -rf "$STAGE_DIR"' EXIT
+  echo "==> Packaging DMG: $DMG_PATH"
+  ditto "$APP_BUNDLE" "$STAGE_DIR/${DISPLAY_NAME}.app"
+  ln -s /Applications "$STAGE_DIR/Applications"
+  rm -f "$DMG_PATH"
+  hdiutil create -volname "$DISPLAY_NAME" -srcfolder "$STAGE_DIR" -ov -format UDZO "$DMG_PATH"
+  rm -rf "$STAGE_DIR"
+  trap - EXIT
+  if [ "$SIGN" -eq 1 ]; then
+    codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
+    codesign --verify --verbose=2 "$DMG_PATH"
+  fi
+  echo "DMG: $DMG_PATH"
+fi
+
+if [ "$NOTARIZE" -eq 1 ]; then
+  NOTARY_PROFILE="${NOEFLARE_NOTARY_PROFILE:-noeflare-notary}"
+  echo "==> Submitting DMG for Apple Notarization (profile: $NOTARY_PROFILE)..."
+  if ! xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+    echo "ERROR: notarytool keychain profile '$NOTARY_PROFILE' not found or invalid." >&2
+    echo "Run this once to store your App-Specific Password in keychain:" >&2
+    echo "  xcrun notarytool store-credentials \"$NOTARY_PROFILE\" --apple-id \"<YOUR_APPLE_ID>\" --team-id \"L929Z34RN9\" --password \"<APP_SPECIFIC_PASSWORD>\"" >&2
+    exit 1
+  fi
+  xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+  echo "==> Stapling notarization ticket..."
+  xcrun stapler staple "$DMG_PATH"
+  xcrun stapler validate "$DMG_PATH"
+  xcrun stapler staple "$APP_BUNDLE" || true
+  spctl --assess --type execute --verbose=2 "$APP_BUNDLE" || true
+  echo "Notarized & stapled: $DMG_PATH"
+fi
 
 if [ "$INSTALL" -eq 1 ]; then
   TARGET_APP="/Applications/${DISPLAY_NAME}.app"
