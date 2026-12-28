@@ -1,5 +1,6 @@
 import { app, BrowserWindow, webContents, ipcMain, globalShortcut, dialog, shell, clipboard, Menu, Tray, nativeImage, nativeTheme, safeStorage, protocol, session } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, copyFileSync, unlinkSync, statSync, realpathSync, watch } from 'node:fs'
+import { readdir as readdirAsync, lstat as lstatAsync, rm as rmAsync } from 'node:fs/promises'
 import { join, dirname, basename, extname, resolve, relative, isAbsolute } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -385,6 +386,198 @@ function isAllowedLocalPath(targetPath) {
     const rel = relative(realRoot, realTarget)
     return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
   })
+}
+
+async function getFileSizeSafe(filePath) {
+  try {
+    const st = await lstatAsync(filePath)
+    return st.isFile() ? st.size : 0
+  } catch {
+    return 0
+  }
+}
+
+async function getDirSizeSafe(dirPath, seen = new Set()) {
+  const key = resolve(dirPath)
+  if (seen.has(key)) return 0
+  seen.add(key)
+  let total = 0
+  let entries
+  try {
+    entries = await readdirAsync(dirPath, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  for (const ent of entries) {
+    if (ent.isSymbolicLink()) continue
+    const full = join(dirPath, ent.name)
+    if (ent.isDirectory()) {
+      total += await getDirSizeSafe(full, seen)
+    } else if (ent.isFile()) {
+      try {
+        const st = await lstatAsync(full)
+        if (st.isFile()) total += st.size
+      } catch {}
+    }
+  }
+  return total
+}
+
+async function listChildDirsSafe(parentDir) {
+  try {
+    const entries = await readdirAsync(parentDir, { withFileTypes: true })
+    return entries
+      .filter(ent => ent.isDirectory() && !ent.isSymbolicLink())
+      .map(ent => join(parentDir, ent.name))
+  } catch {
+    return []
+  }
+}
+
+async function emptyDirContentsSafe(dirPath) {
+  let freed = 0
+  let entries
+  try {
+    entries = await readdirAsync(dirPath, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  for (const ent of entries) {
+    const full = join(dirPath, ent.name)
+    const sizeBefore = ent.isSymbolicLink()
+      ? 0
+      : ent.isDirectory()
+        ? await getDirSizeSafe(full)
+        : await getFileSizeSafe(full)
+    try {
+      await rmAsync(full, { recursive: true, force: true })
+      freed += sizeBefore
+    } catch {}
+  }
+  return freed
+}
+
+async function collectStorageTargets() {
+  const hearthDir = join(DATA_DIR, 'hearth')
+  const hearthSpacesRoot = join(hearthDir, 'spaces')
+  const managedSpacesRoot = join(DATA_DIR, 'Spaces')
+
+  const hearthSpaceDirs = await listChildDirsSafe(hearthSpacesRoot)
+  const managedSpaceDirs = await listChildDirsSafe(managedSpacesRoot)
+  const mountedSpaceDirs = []
+  const spacesReg = readJson(join(hearthDir, 'spaces.json'), null)
+  if (Array.isArray(spacesReg?.spaces)) {
+    for (const s of spacesReg.spaces) {
+      if (s?.path && typeof s.path === 'string') mountedSpaceDirs.push(resolve(s.path))
+    }
+  }
+
+  const dedupeDirs = list => {
+    const seen = new Set()
+    const out = []
+    for (const p of list) {
+      const key = resolve(p)
+      if (!seen.has(key)) {
+        seen.add(key)
+        out.push(key)
+      }
+    }
+    return out
+  }
+
+  const allSpaceDirs = dedupeDirs([...hearthSpaceDirs, ...managedSpaceDirs, ...mountedSpaceDirs])
+  const internalSpaceDirs = dedupeDirs([...hearthSpaceDirs, ...managedSpaceDirs])
+
+  const sessionAndAssetDirs = dedupeDirs([
+    ...hearthSpaceDirs.flatMap(d => [join(d, 'sessions'), join(d, '.noeflare', 'sessions')]),
+    ...internalSpaceDirs.map(d => join(d, '.noeflare', 'assets')),
+    ...mountedSpaceDirs.flatMap(d => [join(d, '.noeflare', 'sessions'), join(d, '.noeflare', 'assets')]),
+    join(DATA_DIR, 'assets'),
+  ])
+
+  const snapshotDirs = dedupeDirs(
+    allSpaceDirs.flatMap(d => [join(d, '.noeflare', 'versions'), join(d, '.noeflare', 'trash')])
+  )
+  const tempDir = join(tmpdir(), 'noeflare-tool-spill')
+
+  const userDataDir = app.getPath('userData')
+  const browserPartDir = join(userDataDir, 'Partitions', 'noeflare-browser')
+
+  return { hearthDir, sessionAndAssetDirs, snapshotDirs, tempDir, browserPartDir }
+}
+
+async function computeBrowserCacheSize(browserPartDir) {
+  let apiCacheSize = 0
+  try {
+    const browserSession = session.fromPartition('persist:noeflare-browser')
+    apiCacheSize = Math.max(0, Number(await browserSession.getCacheSize()) || 0)
+  } catch {}
+  const httpCacheDir = await getDirSizeSafe(join(browserPartDir, 'Cache'))
+  const codeCacheDir = await getDirSizeSafe(join(browserPartDir, 'Code Cache'))
+  const gpuCacheDir = await getDirSizeSafe(join(browserPartDir, 'GPUCache'))
+  return Math.max(apiCacheSize, httpCacheDir) + codeCacheDir + gpuCacheDir
+}
+
+async function computeStorageStats() {
+  const { hearthDir, sessionAndAssetDirs, snapshotDirs, tempDir, browserPartDir } = await collectStorageTargets()
+
+  // 1. corpusAndConfig
+  const configCandidates = new Set([
+    resolve(CORPUS_FILE),
+    resolve(LEGACY_CLIPS_FILE),
+    resolve(join(DATA_DIR, 'preferences.json')),
+    resolve(PREFS_FILE),
+    resolve(LAYOUT_FILE),
+    resolve(join(DATA_DIR, 'drafts.json')),
+    resolve(DRAFTS_FILE),
+  ])
+  try {
+    const hearthEntries = await readdirAsync(hearthDir, { withFileTypes: true })
+    for (const ent of hearthEntries) {
+      if (ent.isFile() && ent.name.endsWith('.json')) {
+        configCandidates.add(resolve(join(hearthDir, ent.name)))
+      }
+    }
+  } catch {}
+  let corpusAndConfig = 0
+  for (const fp of configCandidates) {
+    corpusAndConfig += await getFileSizeSafe(fp)
+  }
+
+  // 2. sessionsAndMedia
+  let sessionsAndMedia = 0
+  const mediaSeen = new Set()
+  for (const dir of sessionAndAssetDirs) {
+    sessionsAndMedia += await getDirSizeSafe(dir, mediaSeen)
+  }
+
+  // 3. snapshotsAndTrash (snapshots + temp spill)
+  let snapshots = 0
+  const snapSeen = new Set()
+  for (const dir of snapshotDirs) {
+    snapshots += await getDirSizeSafe(dir, snapSeen)
+  }
+  const temp = await getDirSizeSafe(tempDir)
+  const snapshotsAndTrash = snapshots + temp
+
+  // 4. browserCache
+  const browserCache = await computeBrowserCacheSize(browserPartDir)
+
+  const totalBytes = corpusAndConfig + sessionsAndMedia + snapshotsAndTrash + browserCache
+  return {
+    totalBytes,
+    categories: {
+      corpusAndConfig,
+      sessionsAndMedia,
+      snapshotsAndTrash,
+      browserCache,
+    },
+    cleanable: {
+      browserCache,
+      snapshots,
+      temp,
+    },
+  }
 }
 
 function mimeTypeForPreview(filePath) {
@@ -1783,14 +1976,21 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
     }
     case 'aiStatus': {
       const target = String(body.provider || 'deepseek')
+      const statuses = {
+        deepseek: !!getSecret('deepseek'),
+        gemini: !!getSecret('gemini'),
+        custom: !!getSecret('custom')
+      }
+      if (Array.isArray(body.providers)) {
+        for (const rawId of body.providers) {
+          const id = String(rawId || '').trim()
+          if (id) statuses[id] = !!getSecret(id)
+        }
+      }
       return {
         configured: !!getSecret(target),
         provider: target,
-        statuses: {
-          deepseek: !!getSecret('deepseek'),
-          gemini: !!getSecret('gemini'),
-          custom: !!getSecret('custom')
-        }
+        statuses
       }
     }
     case 'aiSaveKey': {
@@ -1805,9 +2005,12 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
     }
     case 'aiTest': {
       const target = String(body.provider || 'deepseek')
+      const isCustom = target === 'custom' || target.startsWith('custom:')
       const key = getSecret(target)
-      if (!key && target !== 'custom') throw new Error(`尚未配置 ${target} API 密钥`)
-      const rawBase = target === 'custom'
+      if (!key && (!isCustom || body.requiresKey)) {
+        throw new Error(`尚未配置 ${target} API 密钥`)
+      }
+      const rawBase = isCustom
         ? String(body.baseURL || '').trim().replace(/\/+$/, '')
         : target === 'gemini'
           ? 'https://generativelanguage.googleapis.com/v1beta/openai'
@@ -1819,6 +2022,37 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
       })
       if (!resp.ok) throw new Error(`${target} 鉴权或连接失败（HTTP ${resp.status}）`)
       return { ok: true }
+    }
+    case 'storageStats':
+      return await computeStorageStats()
+    case 'storageClean': {
+      const target = String(body.target || '')
+      const { snapshotDirs, tempDir, browserPartDir } = await collectStorageTargets()
+      if (target === 'browserCache') {
+        const before = await computeBrowserCacheSize(browserPartDir)
+        const browserSession = session.fromPartition('persist:noeflare-browser')
+        // Strictly clear caches only — NEVER clear cookies or localstorage so logins stay intact.
+        await browserSession.clearCache()
+        await browserSession.clearStorageData({ storages: ['cachestorage', 'shadercache'] })
+        const after = await computeBrowserCacheSize(browserPartDir)
+        return { ok: true, freedBytes: Math.max(0, before - after) }
+      }
+      if (target === 'snapshots') {
+        let freedBytes = 0
+        for (const dir of snapshotDirs) {
+          const parentName = basename(dirname(dir))
+          const leafName = basename(dir)
+          if (parentName !== '.noeflare' || (leafName !== 'versions' && leafName !== 'trash')) continue
+          freedBytes += await emptyDirContentsSafe(dir)
+        }
+        return { ok: true, freedBytes }
+      }
+      if (target === 'temp') {
+        if (basename(tempDir) !== 'noeflare-tool-spill') return { ok: true, freedBytes: 0 }
+        const freedBytes = await emptyDirContentsSafe(tempDir)
+        return { ok: true, freedBytes }
+      }
+      throw new Error('不支持的清理目标：' + target)
     }
     case 'theme':
       nativeTheme.themeSource = body.night ? 'dark' : 'light'
