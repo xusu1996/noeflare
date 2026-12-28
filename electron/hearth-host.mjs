@@ -9,10 +9,11 @@ const BLOCKED_FROM_WEB = new Set(['kernel.shutdown'])
 const METHOD_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_.]*$/
 
 export class HearthHost {
-  constructor({ rootDir, dataDir, getCredential, deliver, onHostRequest }) {
+  constructor({ rootDir, dataDir, getCredential, setCredential, deliver, onHostRequest }) {
     this.rootDir = rootDir
     this.dataDir = dataDir
     this.getCredential = getCredential
+    this.setCredential = setCredential
     this.deliver = deliver
     this.onHostRequest = onHostRequest
     this.child = null
@@ -49,6 +50,8 @@ export class HearthHost {
     })
     this.child = child
     this.allowedMethods = null
+    child.stdin?.on('error', () => {})
+    child.on('error', () => {})
 
     const rl = createInterface({ input: child.stdout })
     rl.on('line', line => {
@@ -116,21 +119,30 @@ export class HearthHost {
     const parent = join(this.dataDir, 'Spaces')
     mkdirSync(parent, { recursive: true })
     const target = join(parent, '日常散稿')
-    return this._grant(target, '日常散稿', true)
+    mkdirSync(target, { recursive: true })
+    return this._grant(target, '日常散稿', false)
   }
 
-  authorize(selectedPath, name, create = false) {
-    const cleanName = String(name || '').trim()
+  defaultSpace(documentsDir) {
+    const target = join(documentsDir, 'NoefLare')
+    mkdirSync(target, { recursive: true })
+    return this._grant(target, '默认空间', false)
+  }
+
+  authorize(selectedPath, name) {
     const base = realpathSync(selectedPath)
-    const label = create ? cleanName : (cleanName || base.split(/[\\/]/).pop() || '工作空间')
-    const winReserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i
-    if (!label || label.startsWith('.') || /[<>:"/\\|?*\0]/.test(label) || /[. ]$/.test(label) || winReserved.test(label)) {
-      throw new Error('请填写有效的空间名称，避免特殊字符（< > : " / \\ | ? *）、保留名或隐藏文件夹。')
+    if (!existsSync(base) || !lstatSync(base).isDirectory()) {
+      throw new Error('请选择有效的文件夹。')
     }
-    const target = create ? join(base, label) : base
-    if (create && existsSync(target)) throw new Error('同名文件夹已经存在，请换一个名称或直接打开。')
-    if (!create && (!existsSync(target) || !lstatSync(target).isDirectory())) throw new Error('请选择有效的文件夹。')
-    return this._grant(target, label, create)
+    const cleanName = String(name || '').trim()
+    const fallbackName = base.split(/[\\/]/).filter(Boolean).pop() || '工作区'
+    const label = cleanName || fallbackName
+    const winReserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i
+    if (!label || /[<>:"/\\|?*\0]/.test(label) || /[. ]$/.test(label) || winReserved.test(label)) {
+      throw new Error('请填写有效的工作区名称，避免特殊字符（< > : " / \\ | ? *）或保留名。')
+    }
+    // Always mount the exact directory selected by the user (no nested double-folder creation).
+    return this._grant(base, label, false)
   }
 
   _grant(targetPath, name, create) {
@@ -202,8 +214,10 @@ export class HearthHost {
   }
 
   _write(obj) {
-    if (!this.child?.stdin?.writable) throw new Error('Hearth stdin 不可用')
-    this.child.stdin.write(JSON.stringify(obj) + '\n')
+    if (!this.child?.stdin || this.child.stdin.destroyed || !this.child.stdin.writable) {
+      throw new Error('Hearth stdin 不可用')
+    }
+    this.child.stdin.write(JSON.stringify(obj) + '\n', () => {})
   }
 
   async _handleFromKernel(msg) {
@@ -213,6 +227,10 @@ export class HearthHost {
         if (msg.method === 'host/credential') {
           const secret = await this.getCredential(msg.params?.provider)
           this._write({ jsonrpc: '2.0', id: msg.id, result: { apiKey: secret || null, secret: secret || null } })
+        } else if (msg.method === 'host/setCredential') {
+          if (!this.setCredential) throw new Error('宿主未提供密钥存储接口')
+          await this.setCredential(String(msg.params?.provider || ''), String(msg.params?.value || ''))
+          this._write({ jsonrpc: '2.0', id: msg.id, result: { ok: true } })
         } else if (this.onHostRequest) {
           const result = await this.onHostRequest(msg.method, msg.params || {})
           this._write({ jsonrpc: '2.0', id: msg.id, result: result ?? null })
@@ -226,6 +244,9 @@ export class HearthHost {
     }
     // Kernel -> Web notification
     if (msg.method) {
+      if (msg.method === 'rpc/methodsChanged' && Array.isArray(msg.params?.methods)) {
+        this.allowedMethods = new Set(msg.params.methods.filter(m => !BLOCKED_FROM_WEB.has(m)))
+      }
       this.deliver(msg)
       return
     }

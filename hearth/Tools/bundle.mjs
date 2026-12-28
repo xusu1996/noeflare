@@ -37,6 +37,18 @@ await build({
   bundle: true, platform: 'browser', format: 'esm', target: ['safari17'],
   banner: {js: `// Hearth ${pkg.version} — WebView client for noe/1.`},
 })
+mkdirSync(join(out, 'mcp'), {recursive: true})
+for (const mcpName of ['feishu-mcp', 'qq-mail-mcp']) {
+  await build({
+    entryPoints: [join(root, `src/mcp-servers/${mcpName}.ts`)],
+    outfile: join(out, `mcp/${mcpName}.mjs`),
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node22',
+    banner: {js: `// NoefLare built-in MCP server: ${mcpName} (zero external deps)`},
+  })
+}
 writeFileSync(join(out, 'package.json'), JSON.stringify({name: pkg.name, version: pkg.version, type: 'module', private: true}, null, 2) + '\n')
 const licenses = ['cordis', '@deepseek-ai/cosmokit', 'cosmokit', 'schemastery', '@standard-schema/spec']
   .filter(n => existsSync(join(root, 'node_modules', n, 'package.json')))

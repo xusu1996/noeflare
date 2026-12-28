@@ -1,13 +1,19 @@
 #!/usr/bin/env node
 // noe — headless entry for the Hearth Cordis kernel.
 import {homedir, tmpdir} from 'node:os'
-import {join} from 'node:path'
-import {existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync} from 'node:fs'
+import {dirname, join, delimiter, resolve} from 'node:path'
+import {existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, mkdirSync} from 'node:fs'
 import {createKernel} from '../core/kernel.ts'
 import {StreamTransport} from '../protocol/rpc.ts'
 import {resolveModelProfile} from '../agent/deepseek.ts'
 import {isSafeReadOnlyCommand} from '../plugins/research-env.ts'
 import {validName, sanitizeFileStem} from '../core/util.ts'
+import {usageOf} from '../agent/llm.ts'
+import {spillTextIfNeeded} from '../agent/tools.ts'
+import {scanScratchArtifacts} from '../agent/loop.ts'
+import {decodeModifiedUtf7, decodeRfc2047, decodeMimeBody} from '../mcp-servers/mail-mime.ts'
+import {execFile} from 'node:child_process'
+import {createServer} from 'node:http'
 
 const argv = process.argv.slice(2)
 const flags: Record<string, string | boolean> = {}
@@ -28,7 +34,7 @@ function appSupportDir(name: string) {
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), name)
 }
 
-const modernSupport = appSupportDir('NoefLare')
+const modernSupport = appSupportDir(process.env.NOEFLARE_CHANNEL === 'release' ? 'NoefLare' : 'noeflaretest')
 const appSupport = modernSupport
 const dataDir = String(flags['data-dir'] || process.env.HEARTH_DATA_DIR || join(appSupport, 'hearth'))
 const rawHostFlag = flags['host-dir'] ?? flags['legacy-dir']
@@ -254,6 +260,8 @@ async function selftest() {
 
     const moved: any = await kernel.call('work.move', {spaceId: s.id, workId: session.workId, toRel: '专栏/清晨书店.md'})
     ok(moved.rel === '专栏/清晨书店.md' && moved.id === session.workId, 'work.move 支持 toRel 移动重命名且保持稳定 ID')
+    const byRelRow = await kernel.ctx.catalog.byRel(s.id, moved.rel)
+    ok(byRelRow?.id === session.workId && byRelRow?.rel === moved.rel, 'catalog.byRel 精确解析移动后的稿件')
 
     // Verify work.delete removes file on disk and clears catalog
     const tempWork: any = await kernel.call('work.create', {spaceId: s.id, title: '待删测试稿', body: '临时内容'})
@@ -261,14 +269,917 @@ async function selftest() {
     const afterDel: any = await kernel.call('work.list', {spaceId: s.id})
     ok(delRes.ok && !existsSync(join(space, tempWork.rel)) && !afterDel.items.some((w: any) => w.id === tempWork.id), 'work.delete 彻底删除磁盘文件并清理目录索引')
 
-    // 5. Subagent isolated research delegation
-    const subRes = await kernel.ctx.agent.runSubagent({spaceId: s.id, workId: session.workId, task: '核查当前稿件内容'})
-    ok(!!subRes.report && subRes.steps >= 1, '独立研究子智能体（Sub-agent）隔离运行并返回结论')
+    // 5. Subagent isolated continuable research delegation
+    const subRes = await kernel.ctx.agent.runSubagent({spaceId: s.id, workId: session.workId, task: '核查当前稿件内容', role: 'fact-checker', parentSessionId: session.id})
+    const subFollow = await kernel.ctx.agent.runSubagent({spaceId: s.id, workId: session.workId, task: '补充一句话总结', subagentId: subRes.subagentId, parentSessionId: session.id})
+    ok(
+      !!subRes.report && subRes.steps >= 1 && subFollow.subagentId === subRes.subagentId &&
+      events.some(e => e.method === 'run/subagent' && e.params?.subagentId === subRes.subagentId),
+      '专职子智能体支持持久化续聊与 run/subagent 实时进度推送'
+    )
+
+    // 6. OS-level Seatbelt sandbox & secret env scrubbing
+    const sbStatus = kernel.ctx.sandbox.status()
+    const scrubbed = kernel.ctx.sandbox.scrubEnv({MCP_TEST_FLAG: '1'})
+    const prevSecret = process.env.OPENAI_API_KEY
+    process.env.OPENAI_API_KEY = 'sk-should-be-scrubbed'
+    const scrubbed2 = kernel.ctx.sandbox.scrubEnv({MCP_TEST_FLAG: '1'})
+    if (prevSecret === undefined) delete process.env.OPENAI_API_KEY
+    else process.env.OPENAI_API_KEY = prevSecret
+    let sandboxWriteBlocked = true
+    if (sbStatus.osConfinement) {
+      const targetFile = join(space, 'sb-readonly-should-fail.txt')
+      const confined = kernel.ctx.sandbox.confine('/bin/zsh', ['-lc', `touch "${targetFile}"`], {mode: 'readonly', cwd: space})
+      await new Promise<void>(res => {
+        execFile(confined.file, confined.args, {cwd: space, env: scrubbed}, () => res())
+      })
+      sandboxWriteBlocked = !existsSync(targetFile)
+    }
+    const execDir = dirname(process.execPath)
+    const expectedNode = join(execDir, process.platform === 'win32' ? 'node.exe' : 'node')
+    let bundledNodeOut = ''
+    if (existsSync(expectedNode)) {
+      const confinedNode = kernel.ctx.sandbox.confine(
+        process.platform === 'win32' ? 'cmd.exe' : '/bin/zsh',
+        process.platform === 'win32' ? ['/c', 'node -v'] : ['-lc', 'node -v'],
+        {mode: 'readonly', cwd: space}
+      )
+      bundledNodeOut = await new Promise<string>(res => {
+        execFile(confinedNode.file, confinedNode.args, {cwd: space, env: scrubbed}, (_err, stdout) => res(String(stdout || '').trim()))
+      })
+    }
+    const hasBundledPath = !existsSync(expectedNode) || (String(scrubbed.PATH || '').split(delimiter).includes(execDir) && /^v\d+\./.test(bundledNodeOut))
+    ok(
+      !('OPENAI_API_KEY' in scrubbed2) && scrubbed2.MCP_TEST_FLAG === '1' && sandboxWriteBlocked && hasBundledPath,
+      `OS 进程沙箱（${sbStatus.backend}）只读防写、密钥脱敏与内置 node (${bundledNodeOut || 'n/a'}) PATH 注入正常`
+    )
+
+    // 7. Session-scoped approval grant (`allow_session`)
+    const writeToolDef = {name: 'selftest.write', risk: 'write' as const, description: 't', parameters: {type: 'object' as const}, async run() { return null }}
+    const beforeGrant = kernel.ctx.policy.decide(writeToolDef, {policy: 'suggest', sessionId: session.id})
+    kernel.ctx.policy.grantForSession(session.id, 'selftest.write')
+    const afterGrant = kernel.ctx.policy.decide(writeToolDef, {policy: 'suggest', sessionId: session.id})
+    ok(beforeGrant === 'ask' && afterGrant === 'allow', '策略引擎支持「本会话始终允许」细粒度授权')
+
+    // 8. Usage cachedTokens, dynamic customProvider & Automation Heartbeat
+    const uParsed = usageOf({prompt_tokens: 100, completion_tokens: 20, prompt_tokens_details: {cached_tokens: 64}, completion_tokens_details: {reasoning_tokens: 12}})
+    await kernel.call('settings.update', {customProvider: {enabled: true, label: 'Test Ollama', baseURL: 'http://127.0.0.1:11434/v1', models: ['qwen3:32b'], contextWindow: 131072, requiresKey: false}})
+    await new Promise(r => setTimeout(r, 30))
+    const provAfterCustom: any = await kernel.call('llm.providers', {})
+    const autoEntry: any = await kernel.call('automation.save', {name: '测试巡检', spaceId: s.id, prompt: '巡检稿件要点', scheduleMinutes: 60, autoDepositCorpus: true, topic: '测试'})
+    const autoRan: any = await kernel.call('automation.trigger', {id: autoEntry.id})
+    ok(
+      uParsed.cachedTokens === 64 && uParsed.reasoningTokens === 12 &&
+      provAfterCustom.providers.some((p: any) => p.id === 'custom') &&
+      autoRan.status === 'ok' && !!autoRan.depositedId &&
+      events.some(e => e.method === 'automation/ran'),
+      'Prompt Cache 统计、自定义兼容通道热挂载与后台定时巡检（Heartbeat）正常'
+    )
+
+    // 9. Interrupted run resume (`agent.resume`)
+    await kernel.ctx.sessions.append(s.id, session.id, [{type: 'run', runId: 'run_dangling_test', phase: 'start', provider: 'offline', model: 'rules-v1'}])
+    const resumed: any = await kernel.call('agent.resume', {spaceId: s.id, sessionId: session.id})
+    const resumedResult: any = await kernel.ctx.agent.wait(resumed.runId)
+    ok(resumedResult.reason === 'done', '中断任务续跑（agent.resume）可自动闭合悬挂 run 并恢复执行')
+
+    // 10. Out-of-tree ExtensionHost directory check & MCP RPC surface
+    const extList: any = await kernel.call('ext.list', {})
+    const mcpRes: any = await kernel.call('mcp.resources', {})
+    ok(Array.isArray(extList.items) && Array.isArray(mcpRes), '外部动态插件宿主（ext.*）与多传输 MCP Resources/Prompts 接口就绪')
+
+    // 11. Codex-audit regression checks
+    // 11a. Duplicate corpus.add returns created:false, duplicate:true & preserves original metadata
+    const origTs = 1700000000000
+    const metaItem: any = await kernel.call('corpus.add', {
+      text: '保留原始时间与来源测试句。',
+      sourceType: 'screen',
+      source: 'Safari',
+      originApp: 'Safari',
+      originBundleID: 'com.apple.Safari',
+      createdAt: origTs,
+    })
+    const dupItem: any = await kernel.call('corpus.add', {text: '保留原始时间与来源测试句。', source: 'Other'})
+    ok(
+      metaItem.created === true && metaItem.duplicate === false &&
+      metaItem.createdAt === origTs && metaItem.originApp === 'Safari' && metaItem.originBundleID === 'com.apple.Safari' &&
+      dupItem.created === false && dupItem.duplicate === true && dupItem.id === metaItem.id,
+      '语料重复收录准确返回 duplicate 标记，且完整保留原始 createdAt / originApp / originBundleID'
+    )
+
+    // 11b. Custom 32K model context window override takes effect immediately
+    await kernel.call('settings.update', {customProvider: {enabled: true, label: 'Local 32K', baseURL: 'http://127.0.0.1:11434/v1', models: ['qwen3:32b'], contextWindow: 32768, requiresKey: false}})
+    const prof32k = resolveModelProfile('qwen3:32b', 'custom')
+    ok(
+      prof32k.contextWindow === 32768 && prof32k.compactTriggerTokens === Math.floor(32768 * 0.75),
+      '自定义模型 32K 上下文窗口配置真实生效（不再误按 1M 计算）'
+    )
+
+    // 11c. Automation first-run waits full scheduleMinutes instead of running at 60s
+    const delayedAuto: any = await kernel.call('automation.save', {name: '十二小时巡检', spaceId: s.id, prompt: '不应立即执行', scheduleMinutes: 720, autoDepositCorpus: false})
+    await kernel.ctx.automation.tick()
+    const afterTick = (await kernel.call('automation.list', {}) as any[]).find(x => x.id === delayedAuto.id)
+    ok(
+      afterTick?.lastStatus === 'never' && afterTick?.lastRunAt === 0 && afterTick?.nextRunAt > Date.now() + 700 * 60_000,
+      '新建 12 小时定时巡检任务首次等待完整周期，不会在 60 秒后误触发'
+    )
+
+    // 11d. Cross-process file lock prevents silent overwrite across 2 independent kernels (20 concurrent rounds)
+    const data2 = join(root, 'data2')
+    mkdirSync(data2, {recursive: true})
+    const k2 = await createKernel({
+      dataDir: data2,
+      hostDir: root,
+      credentials: 'env',
+      transport: {send: () => {}, onMessage: () => {}},
+      defaults: {provider: 'offline'},
+    })
+    let raceClean = true
+    try {
+      const s2: any = await k2.call('space.mount', {path: space})
+      const wInit: any = await kernel.call('work.create', {spaceId: s.id, title: '并发锁测试稿', body: '初始正文'})
+      let curVer = wInit.version
+      for (let round = 0; round < 20; round++) {
+        const [r1, r2] = await Promise.allSettled([
+          kernel.call('work.write', {spaceId: s.id, workId: wInit.id, body: `# 并发锁测试稿\n\nA-${round}\n`, expectVersion: curVer}),
+          k2.call('work.write', {spaceId: s2.id, workId: wInit.id, body: `# 并发锁测试稿\n\nB-${round}\n`, expectVersion: curVer}),
+        ])
+        const wins = [r1, r2].filter(r => r.status === 'fulfilled') as PromiseFulfilledResult<any>[]
+        const fails = [r1, r2].filter(r => r.status === 'rejected') as PromiseRejectedResult[]
+        if (wins.length !== 1 || fails.length !== 1 || (fails[0].reason?.code !== 'E_CONFLICT')) {
+          raceClean = false
+          break
+        }
+        curVer = wins[0].value.version
+      }
+      // 11e. Fail-closed Trash protection
+      const tempW2: any = await kernel.call('work.create', {spaceId: s.id, title: '废纸篓保护测试稿', body: '不要永久删除'})
+      let blockedUnlink = false
+      try {
+        await kernel.call('work.delete', {spaceId: s.id, workId: tempW2.id, expectAlreadyTrashed: true})
+      } catch (e: any) {
+        blockedUnlink = e?.code === 'E_DENIED' && existsSync(join(space, tempW2.rel))
+      }
+      const cliDel: any = await kernel.call('work.delete', {spaceId: s.id, workId: tempW2.id})
+      ok(
+        raceClean && blockedUnlink && cliDel.ok && !existsSync(join(space, tempW2.rel)) && !!cliDel.trashedTo && existsSync(cliDel.trashedTo),
+        '跨进程文件锁 20 轮并发写零静默覆盖，且废纸篓不可用时拒绝永久删除'
+      )
+    } finally {
+      await k2.dispose()
+    }
+
+    // 11f. Corrupt corpus.json fails closed (backs up & refuses overwrite) AND automation fails visibly
+    const corpusPath = join(root, 'corpus.json')
+    writeFileSync(corpusPath, '{corrupted-json')
+    let corruptBlocked = false
+    try {
+      await kernel.call('corpus.add', {text: '不应该覆盖坏文件'})
+    } catch (e: any) {
+      corruptBlocked = e?.code === 'E_CORRUPT'
+    }
+    const stillCorrupt = readFileSync(corpusPath, 'utf8') === '{corrupted-json'
+    const hasBackup = readdirSync(root).some(f => f.startsWith('corpus.json.corrupt-'))
+    const failAuto: any = await kernel.call('automation.save', {name: '坏库巡检', spaceId: s.id, prompt: '生成摘要', scheduleMinutes: 60, autoDepositCorpus: true})
+    let autoFailedVisibly = false
+    try {
+      await kernel.call('automation.trigger', {id: failAuto.id})
+    } catch {
+      const rec = (await kernel.call('automation.list', {}) as any[]).find(x => x.id === failAuto.id)
+      autoFailedVisibly = rec?.lastStatus === 'error'
+    }
+    ok(
+      corruptBlocked && stillCorrupt && hasBackup && autoFailedVisibly,
+      'corpus.json 损坏时拒绝覆盖并生成备份，且定时巡检入库失败时如实报错'
+    )
+
+    // 11g. Transplanted fs.write / fs.read / fs.edit / fs.patch / browser.open / shell.exec tests
+    const tDraft = {spaceId: s.id, workId: null, sessionId: 'selftest_fs_sess', runId: 'r_fs', policy: 'draft' as const, signal: new AbortController().signal, notify: () => {}}
+    const bigSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">\n`
+      + Array.from({length: 80}, (_, idx) => `  <circle cx="${16 + (idx % 12) * 18}" cy="${20 + Math.floor(idx / 12) * 32}" r="6" fill="#c44a31" data-idx="${idx}" />`).join('\n')
+      + `\n</svg>\n`
+    const writeRes = await kernel.ctx.tools.execute({id: 'c_fsw', name: 'fs.write', args: {path: 'assets/avatar.svg', content: bigSvg}}, tDraft)
+    ok(
+      writeRes.ok && writeRes.result?.operation === 'create' && writeRes.result?.bytes > 4000 && !!writeRes.result?.previewHint,
+      'fs.write 可在嵌套目录写入 4KB+ SVG 并返回预览提示'
+    )
+
+    const readRes = await kernel.ctx.tools.execute({id: 'c_fsr', name: 'fs.read', args: {path: 'assets/avatar.svg', offset: 1, limit: 5}}, tDraft)
+    ok(
+      readRes.ok && String(readRes.result?.content || '').includes('1: <svg') && String(readRes.result?.content || '').includes('Use offset=6 to continue.'),
+      'fs.read 返回带行号窗口内容与 DeepSeek Harness 分页 footer'
+    )
+
+    // Edit on unread session must fail with FS_NOT_OBSERVED remediation hint
+    const tUnread = {...tDraft, sessionId: 'selftest_fs_unread'}
+    const unreadEdit = await kernel.ctx.tools.execute({
+      id: 'c_fse_unread', name: 'fs.edit',
+      args: {path: 'assets/avatar.svg', old_string: '#c44a31', new_string: '#222222', replace_all: true},
+    }, tUnread)
+    ok(
+      !unreadEdit.ok && String(unreadEdit.error || '').includes('fs_read'),
+      'fs.edit 遵循 dsh-fs-observation-policy：未读先改被拦截并提示先 fs_read'
+    )
+
+    // Multi-edit on observed session succeeds atomically
+    const multiEdit = await kernel.ctx.tools.execute({
+      id: 'c_fse_multi', name: 'fs.edit',
+      args: {
+        path: 'assets/avatar.svg',
+        edits: [
+          {old_string: 'viewBox="0 0 256 256"', new_string: 'viewBox="0 0 320 320"'},
+          {old_string: 'data-idx="0"', new_string: 'data-idx="hero"'},
+        ],
+      },
+    }, tDraft)
+    ok(multiEdit.ok && multiEdit.result?.replacements === 2, 'fs.edit 支持 Antigravity 风格非重叠批量 edits 原子替换')
+
+    // Stale version check after external disk mutation
+    const avatarAbs = join(space, 'assets/avatar.svg')
+    writeFileSync(avatarAbs, readFileSync(avatarAbs, 'utf8') + '<!-- external -->\n')
+    const staleEdit = await kernel.ctx.tools.execute({
+      id: 'c_fse_stale', name: 'fs.edit',
+      args: {path: 'assets/avatar.svg', old_string: 'data-idx="hero"', new_string: 'data-idx="x"'},
+    }, tDraft)
+    ok(!staleEdit.ok && String(staleEdit.error || '').includes('外部修改'), 'fs.edit 检测到外部修改后拒绝覆盖并提示重新 fs_read')
+
+    // Codex apply_patch adds an HTML file and updates SVG atomically
+    const patchText = [
+      '*** Begin Patch',
+      '*** Add File: assets/preview.html',
+      '+<!doctype html>',
+      '+<html><body><img src="./avatar.svg" /></body></html>',
+      '*** Update File: assets/avatar.svg',
+      '@@',
+      '   <circle cx="16" cy="20" r="6" fill="#c44a31" data-idx="hero" />',
+      '-  <circle cx="34" cy="20" r="6" fill="#c44a31" data-idx="1" />',
+      '+  <circle cx="34" cy="20" r="6" fill="#222222" data-idx="1" />',
+      '+  <title>Noe Avatar</title>',
+      '*** End Patch',
+    ].join('\n')
+    const patchRes = await kernel.ctx.tools.execute({id: 'c_fsp', name: 'fs.patch', args: {patch: patchText}}, tDraft)
+    ok(
+      patchRes.ok && patchRes.result?.files?.length === 2 && existsSync(join(space, 'assets/preview.html')) && readFileSync(avatarAbs, 'utf8').includes('Noe Avatar'),
+      'fs.patch 支持 Codex apply_patch 多文件原子增改'
+    )
+
+    // Manuscript protection invariant across fs.write / fs.edit / fs.patch
+    const msWork: any = await kernel.call('work.create', {spaceId: s.id, title: '正文保护测试稿', body: '原作者正文'})
+    await kernel.ctx.tools.execute({id: 'c_ms_r', name: 'fs.read', args: {path: msWork.rel}}, tDraft)
+    const msWrite = await kernel.ctx.tools.execute({id: 'c_ms_w', name: 'fs.write', args: {path: msWork.rel, content: '非法覆写', overwrite: true}}, tDraft)
+    const msEdit = await kernel.ctx.tools.execute({id: 'c_ms_e', name: 'fs.edit', args: {path: msWork.rel, old_string: '原作者正文', new_string: '非法修改'}}, tDraft)
+    const msPatch = await kernel.ctx.tools.execute({
+      id: 'c_ms_p', name: 'fs.patch',
+      args: {patch: `*** Begin Patch\n*** Update File: ${msWork.rel}\n@@\n-原作者正文\n+非法补丁\n*** End Patch`},
+    }, tDraft)
+    ok(
+      !msWrite.ok && !msEdit.ok && !msPatch.ok && String(msWrite.error).includes('work_propose'),
+      '已有 Markdown 稿件严格受正文保护：fs_write / fs_edit / fs_patch 均拒绝直接改写'
+    )
+
+    // shell.exec accepts >1000 char command and gives fs_write guidance above 16000 chars
+    const origAuto = (kernel.ctx.host as any).autoAnswer
+    const origHostReq = kernel.ctx.host.hostRequest.bind(kernel.ctx.host)
+    let browserOpenedLocal = ''
+    try {
+      kernel.ctx.host.setAutoAnswer(() => 'allow')
+      const cmd2k = `echo "${'a'.repeat(1800)}"`
+      const sh2k = await kernel.ctx.tools.execute({id: 'c_sh2k', name: 'shell.exec', args: {command: cmd2k, description: '测试 2K 命令'}}, tDraft)
+      const sh17k = await kernel.ctx.tools.execute({id: 'c_sh17k', name: 'shell.exec', args: {command: 'x'.repeat(16500)}}, tDraft)
+      ok(
+        sh2k.ok && sh2k.result?.exitCode === 0 && !sh17k.ok && String(sh17k.error || '').includes('fs_write'),
+        'shell.exec 已放宽至 16000 字符，超限时明确引导改用 fs_write / fs_edit / fs_patch'
+      )
+
+      // browser.open supports workspace-local SVG and rejects /etc/passwd
+      ;(kernel.ctx.host as any).hostRequest = async (method: string, params: any) => {
+        if (method === 'host/browserOpen') browserOpenedLocal = params?.localPath || ''
+        return {ok: true}
+      }
+      const boOk = await kernel.ctx.tools.execute({id: 'c_bo_ok', name: 'browser.open', args: {url: 'assets/avatar.svg'}}, tDraft)
+      const boDeny = await kernel.ctx.tools.execute({id: 'c_bo_deny', name: 'browser.open', args: {url: '/etc/passwd'}}, tDraft)
+      ok(
+        boOk.ok && boOk.result?.preview === true && browserOpenedLocal.endsWith('assets/avatar.svg') && !boDeny.ok,
+        'browser.open 支持预览工作区本地 SVG 并拒绝越界路径 /etc/passwd'
+      )
+    } finally {
+      kernel.ctx.host.setAutoAnswer(origAuto || null)
+      ;(kernel.ctx.host as any).hostRequest = origHostReq
+    }
+
+    // 11h. fs.list, managed-mode Policy x Seatbelt shell matrix, and Catalog non-text event filtering
+    const listRes = await kernel.ctx.tools.execute({id: 'c_fsl', name: 'fs.list', args: {depth: 2}}, tDraft)
+    ok(
+      listRes.ok && Array.isArray(listRes.result?.entries) && listRes.result.entries.some((e: any) => e.rel === 'assets/avatar.svg'),
+      'fs.list 可免终端审批列出工作区子目录与文件'
+    )
+
+    const shellDef = kernel.ctx.tools.get('shell.exec')!
+    const managedCtx = {policy: 'managed' as const, sessionId: 'selftest_mgr', spaceId: s.id}
+    const draftCtx = {policy: 'draft' as const, sessionId: 'selftest_dft', spaceId: s.id}
+    const isMac = process.platform === 'darwin'
+    const dSafeScript = kernel.ctx.policy.decide(shellDef, managedCtx, {command: 'python3 -c "print(1)"'})
+    const dDestructive = kernel.ctx.policy.decide(shellDef, managedCtx, {command: 'rm -f assets/avatar.svg'})
+    const dSudo = kernel.ctx.policy.decide(shellDef, managedCtx, {command: 'sudo ls'})
+    const dDraftScript = kernel.ctx.policy.decide(shellDef, draftCtx, {command: 'python3 -c "print(1)"'})
+    ok(
+      dSafeScript === (isMac ? 'allow' : 'ask') && dDestructive === 'ask' && dSudo === 'ask' && dDraftScript === 'ask',
+      'Policy × OS 沙箱矩阵准确：macOS 自主模式放行工作区常规脚本，始终拦截 rm / sudo 与协作模式非只读命令'
+    )
+
+    const catDirty: Set<string> = (kernel.ctx.catalog as any).dirty
+    catDirty.delete(s.id)
+    kernel.ctx.emit('space/changed', s.id, ['assets/avatar.svg', 'dog-bark.wav'])
+    const stayedClean = !catDirty.has(s.id)
+    kernel.ctx.emit('space/changed', s.id, ['notes/new.md'])
+    const markedDirty = catDirty.has(s.id)
+    ok(stayedClean && markedDirty, 'Catalog 仅对 Markdown/文本变更置脏重建索引，非稿件文件变更不触发无谓重扫')
+
+    // 11i. Unified spill-to-file, multimodal tool images, Tool-Calling micro(), and uncapped DSH loop + repeat reminder
+    const bigText = 'HEAD_MARK_' + '中'.repeat(3000) + '_TAIL_MARK'
+    const sp = spillTextIfNeeded('selftest-big', bigText, 600)
+    ok(
+      sp.truncated && !!sp.spillPath && existsSync(sp.spillPath) && sp.text.includes('HEAD_MARK_') && sp.text.includes('_TAIL_MARK') && readFileSync(sp.spillPath, 'utf8') === bigText,
+      'spillTextIfNeeded 统一落盘：保留头尾摘要与完整原文文件路径，永不丢字'
+    )
+
+    const origHostReq2 = kernel.ctx.host.hostRequest.bind(kernel.ctx.host)
+    const origChat = kernel.ctx.llm.chat.bind(kernel.ctx.llm)
+    try {
+      // Multimodal tool image extraction: __toolImages stripped from result, moved onto outcome.images
+      ;(kernel.ctx.host as any).hostRequest = async (method: string) => {
+        if (method === 'host/browserCapture') {
+          return {dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==', title: '幕布导图', url: 'https://share.imubu.com/doc/test', width: 800, height: 600}
+        }
+        return origHostReq2(method)
+      }
+      const shotOut = await kernel.ctx.tools.execute({id: 'c_shot', name: 'browser.screenshot', args: {}}, tDraft)
+      ok(
+        shotOut.ok && shotOut.images?.length === 1 && !(shotOut.result as any)?.__toolImages,
+        'browser.screenshot 通过多模态通道回传图片，并从 JSON 结果剥离 base64 防止污染会话日志'
+      )
+
+      // Agent.micro() via standard Tool Calling (submit_edits) with mismatched blockId & single-block plain-text fallback
+      const microDoc: any = await kernel.call('work.create', {spaceId: s.id, title: '微改测试稿', body: '这是一段很长很长需要改写得更有力量的测试文字。'})
+      const microRead: any = await kernel.call('work.read', {spaceId: s.id, workId: microDoc.id})
+      const targetBlock = microRead.blocks[0]
+      ;(kernel.ctx.llm as any).chat = async (_route: any, req: any) => {
+        if (req.tools?.some((t: any) => t.name === 'submit_edits')) {
+          return {text: '', toolCalls: [{id: 'tc_m1', name: 'submit_edits', args: {edits: [{blockId: `[${targetBlock.id}]`, after: '更有力量的短句。'}], note: '精简'}}], usage: {promptTokens: 10, completionTokens: 10, totalTokens: 20}, model: 'mock'}
+        }
+        return origChat(_route, req)
+      }
+      const m1: any = await kernel.ctx.agent.micro({spaceId: s.id, workId: microDoc.id, blockIds: [targetBlock.id], instruction: '改成短句'})
+      ;(kernel.ctx.llm as any).chat = async (_route: any, req: any) => {
+        if (req.tools?.some((t: any) => t.name === 'submit_edits')) {
+          return {text: '不靠工具也能改写。', toolCalls: [], usage: {promptTokens: 10, completionTokens: 10, totalTokens: 20}, model: 'mock'}
+        }
+        return origChat(_route, req)
+      }
+      const m2: any = await kernel.ctx.agent.micro({spaceId: s.id, workId: microDoc.id, blockIds: [targetBlock.id], instruction: '改成短句'})
+      ok(
+        m1.edits?.[0]?.after === '更有力量的短句。' && m2.edits?.[0]?.after === '不靠工具也能改写。',
+        'Agent.micro() 统一走标准 Tool Calling（submit_edits）并支持单段纯文本兜底，彻底淘汰手搓 JSON 解析'
+      )
+
+      // DSH loop: runs cleanly past old 16-step cap AND triggers repeat-tool-reminder at count 3
+      const loopSess: any = await kernel.call('session.create', {spaceId: s.id, title: '长循环与重复提醒测试'})
+      let modelCalls = 0
+      let sawRepeatReminder = false
+      ;(kernel.ctx.llm as any).chat = async (_route: any, req: any) => {
+        modelCalls++
+        if (req.messages?.some((m: any) => typeof m.content === 'string' && m.content.includes('[循环提示]'))) {
+          sawRepeatReminder = true
+        }
+        if (modelCalls <= 18) {
+          // Steps 1..4 call identical fs.list to trigger repeat-tool-reminder at 3; rest vary depth/limit to prove >16 steps
+          const args = modelCalls <= 4 ? {depth: 1, limit: 5} : {depth: 1, limit: modelCalls}
+          return {text: '', toolCalls: [{id: `lc_${modelCalls}`, name: 'fs_list', args}], usage: {promptTokens: 10, completionTokens: 10, totalTokens: 20}, model: 'mock'}
+        }
+        return {text: '已完成 18 步长循环。', toolCalls: [], usage: {promptTokens: 10, completionTokens: 10, totalTokens: 20}, model: 'mock'}
+      }
+      const startedLoop: any = await kernel.call('agent.run', {spaceId: s.id, sessionId: loopSess.id, text: '测试长循环'})
+      const loopDone: any = await kernel.ctx.agent.wait(startedLoop.runId)
+      ok(
+        loopDone.reason === 'done' && modelCalls === 19 && sawRepeatReminder,
+        'Hearth 主循环对齐 DeepSeek Harness：取消 16 步硬砍（实跑 18 步自然结束）并触发 repeat-tool-reminder 提醒'
+      )
+    } finally {
+      ;(kernel.ctx.host as any).hostRequest = origHostReq2
+      ;(kernel.ctx.llm as any).chat = origChat
+    }
 
     const fork: any = await kernel.call('session.fork', {spaceId: s.id, sessionId: session.id, uptoSeq: 3})
     const threads: any = await kernel.call('session.list', {spaceId: s.id, workId: session.workId})
     ok(threads.length === 2 && fork.forkOf.sessionId === session.id, '会话分叉，同稿多线程')
+
+    // 11j. Causal in-place multimodal tool-image projection + offload note
+    const fakeShotEvs: any[] = [
+      {seq: 1, ts: 1, type: 'user', text: '看看网页'},
+      {seq: 2, ts: 2, type: 'assistant', text: '', toolCalls: [{id: 't1', name: 'browser_screenshot', args: {}}]},
+      {seq: 3, ts: 3, type: 'tool', callId: 't1', name: 'browser.screenshot', ok: true, result: {ok: true}, imageFiles: ['ss_old.txt']},
+      {seq: 4, ts: 4, type: 'assistant', text: '', toolCalls: [{id: 't2', name: 'browser_screenshot', args: {}}]},
+      {seq: 5, ts: 5, type: 'tool', callId: 't2', name: 'browser.screenshot', ok: true, result: {ok: true}, imageFiles: ['ss_live.txt']},
+      {seq: 6, ts: 6, type: 'assistant', text: '', toolCalls: [{id: 't3', name: 'fs_list', args: {}}]},
+      {seq: 7, ts: 7, type: 'tool', callId: 't3', name: 'fs.list', ok: true, result: {entries: []}},
+    ]
+    const hydratedMap = new Map([[5, ['data:image/jpeg;base64,/9j/AA==']]])
+    const projectedMsgs = kernel.ctx.sessions.toMessages(fakeShotEvs, {toolImagesBySeq: hydratedMap})
+    const imgMsgIdx = projectedMsgs.findIndex(m => Array.isArray(m.content))
+    const t3Idx = projectedMsgs.findIndex(m => m.role === 'tool' && m.tool_call_id === 't3')
+    const t1Msg = projectedMsgs.find(m => m.role === 'tool' && m.tool_call_id === 't1')
+    ok(
+      imgMsgIdx > 0 && imgMsgIdx < t3Idx && t3Idx === projectedMsgs.length - 1 &&
+      typeof t1Msg?.content === 'string' && t1Msg.content.includes('历史截图已卸载'),
+      '11j 多模态工具截图因果原地锚定（绝不尾追重放）且旧图自动卸载'
+    )
+
+    // 11k. Zero-drift /tmp & spillPath sandbox boundary
+    const fsReadDef = kernel.ctx.tools.get('fs.read')!
+    const fsWriteDef = kernel.ctx.tools.get('fs.write')!
+    const tmpWriteTarget = join(tmpdir(), 'nf-selftest-tmp-write.txt')
+    const dSpillRead = kernel.ctx.policy.decide(fsReadDef, {policy: 'suggest', sessionId: 's1', spaceId: s.id} as any, {path: sp.spillPath})
+    const dTmpWrite = kernel.ctx.policy.decide(fsWriteDef, {policy: 'managed', sessionId: 's1', spaceId: s.id} as any, {path: tmpWriteTarget, content: 'ok'})
+    const dEtcRead = kernel.ctx.policy.decide(fsReadDef, {policy: 'suggest', sessionId: 's1', spaceId: s.id} as any, {path: '/etc/passwd'})
+    const dSshSafe = kernel.ctx.fs.isTempSandboxPath(join(homedir(), '.ssh/id_rsa'), s.id)
+    ok(
+      !!sp.spillPath && kernel.ctx.fs.isTempSandboxPath(sp.spillPath, s.id) &&
+      dSpillRead === 'allow' && dTmpWrite === 'allow' && dEtcRead === 'ask' && !dSshSafe,
+      '11k /tmp 与 spillPath 免弹窗直读/自主直写，/etc/passwd 仍需确认且 ~/.ssh 被封锁'
+    )
+
+    // 11l. subagentTmpOnly write & Seatbelt workspace confinement
+    const tSub = {...tDraft, policy: 'managed' as const, subagentTmpOnly: true, scratchDir: join(tmpdir(), 'noeflare-sub-selftest')}
+    const subTmpFile = join(tmpdir(), 'nf-sub-ok.txt')
+    const subOk = await kernel.ctx.tools.execute({id: 'c_sub_ok', name: 'fs.write', args: {path: subTmpFile, content: 'ok', overwrite: true}}, tSub)
+    if (existsSync(subTmpFile)) rmSync(subTmpFile, {force: true})
+    const subBlocked = await kernel.ctx.tools.execute({id: 'c_sub_bad', name: 'fs.write', args: {path: 'sub-pollute.txt', content: 'no'}}, tSub)
+    const subShellTarget = join(space, 'sub-shell-pollute.txt')
+    const subShellRes = await kernel.ctx.tools.execute({id: 'c_sub_sh', name: 'shell.exec', args: {command: `touch "${subShellTarget}"`}}, tSub)
+    const subShellBlocked = process.platform === 'darwin' ? !existsSync(subShellTarget) : true
+    ok(
+      subOk.ok && !subBlocked.ok && String(subBlocked.error || '').includes('/tmp') && subShellBlocked && (process.platform !== 'darwin' || (!subShellRes.ok && subShellRes.result?.ok === false && subShellRes.result?.sandboxDenied === true)),
+      '11l 子智能体 subagentTmpOnly 允许写 /tmp 并从应用层与 Seatbelt 物理拦截工作区污染'
+    )
+
+    // 11m. web.fetch structured HTML->Markdown & SPA empty-shell detection
+    const srv = createServer((req, res) => {
+      res.writeHead(200, {'content-type': 'text/html; charset=utf-8'})
+      if (req.url === '/spa') {
+        res.end('<html><head><title>SPA</title><script src="/a.js"></script><script src="/b.js"></script></head><body><div id="app"></div></body></html>')
+      } else {
+        res.end('<html><head><title>Doc</title></head><body><h1>标题</h1><ul><li>条目一</li><li>条目二</li></ul></body></html>')
+      }
+    })
+    await new Promise<void>(resolve => srv.listen(0, '127.0.0.1', resolve))
+    try {
+      const port = (srv.address() as any).port
+      const spaOut = await kernel.ctx.tools.execute({id: 'c_wf_spa', name: 'web.fetch', args: {url: `http://127.0.0.1:${port}/spa`}}, tDraft)
+      const docOut = await kernel.ctx.tools.execute({id: 'c_wf_doc', name: 'web.fetch', args: {url: `http://127.0.0.1:${port}/doc`}}, tDraft)
+      ok(
+        spaOut.ok && spaOut.result?.likelySpaShell === true &&
+        docOut.ok && String(docOut.result?.text || '').includes('# 标题') && String(docOut.result?.text || '').includes('- 条目一'),
+        '11m web.fetch 自动识别 SPA 空壳并保留 Markdown 标题/列表结构'
+      )
+    } finally {
+      srv.close()
+    }
     ok(events.some(e => e.method === 'run/tool') && events.some(e => e.method === 'proposal/created') && events.some(e => e.method === 'corpus/changed'), '推送 run/*、proposal/* 与 corpus/changed 通知')
+
+    // 11n. 1.0.004 contracts: work.create absPath/charCount, todo.update status norm, session.images RPC, scanScratchArtifacts
+    const t11n = {...tDraft, sessionId: session.id}
+    const wcRes = await kernel.ctx.tools.execute({
+      id: 'c_11n_wc', name: 'work.create',
+      args: {title: '契约验收文稿', body: '## 第一节\n\n测试正文共十字。', kind: 'article'},
+    }, t11n)
+    const tdRes = await kernel.ctx.tools.execute({
+      id: 'c_11n_td', name: 'todo.update',
+      args: {items: [{text: '步骤一', status: 'done'}, {text: '步骤二', status: 'in_progress'}, {text: '步骤三', status: 'pending'}]},
+    }, t11n)
+    const savedImg = await kernel.ctx.sessions.saveImageAttachment(s.id, session.id, 'data:image/png;base64,iVBORw0KGgo=', 0)
+    const loadedImgs: any = await kernel.call('session.images', {spaceId: s.id, files: [savedImg, '../secret.txt']})
+    const scratchTestDir = join(tmpdir(), 'nf-selftest-scan-' + Date.now())
+    mkdirSync(scratchTestDir, {recursive: true})
+    writeFileSync(join(scratchTestDir, 'real.json'), '{"ok":true}')
+    writeFileSync(join(scratchTestDir, '.hidden'), 'skip')
+    const scanned = await scanScratchArtifacts(scratchTestDir)
+    rmSync(scratchTestDir, {recursive: true, force: true})
+    ok(
+      wcRes.ok && !!wcRes.result?.absPath && !!wcRes.result?.workspaceRoot && wcRes.result?.charCount > 0 &&
+      tdRes.ok && tdRes.result?.items?.[0]?.done === true && tdRes.result?.items?.[1]?.status === 'in_progress' && tdRes.result?.items?.[1]?.done === false &&
+      Array.isArray(loadedImgs) && loadedImgs.length === 1 && String(loadedImgs[0]).startsWith('data:image/png') &&
+      scanned.length === 1 && scanned[0].name === 'real.json' && scanned[0].bytes > 0,
+      '11n 契约收口：work.create 返回 absPath/charCount、todo.update 规范三态、session.images 防穿越、scanScratchArtifacts 自动扫描产物'
+    )
+
+    // 11o. Duplicate work title disambiguation (same folder increments H1 title; cross folder reports duplicateTitleWorks)
+    const wcDupSame = await kernel.ctx.tools.execute({
+      id: 'c_11o_same', name: 'work.create',
+      args: {title: '契约验收文稿', body: '同目录第二份。', kind: 'article'},
+    }, t11n)
+    const wcDupCross = await kernel.ctx.tools.execute({
+      id: 'c_11o_cross', name: 'work.create',
+      args: {title: '契约验收文稿', body: '跨目录同名稿。', kind: 'article', folder: '整理目录'},
+    }, t11n)
+    ok(
+      wcDupSame.ok && wcDupSame.result?.title === '契约验收文稿 2' && String(wcDupSame.result?.rel || '').includes('契约验收文稿 2.md') &&
+      wcDupCross.ok && Array.isArray(wcDupCross.result?.duplicateTitleWorks) &&
+      wcDupCross.result.duplicateTitleWorks.some((w: any) => w.workId === wcRes.result?.workId),
+      '11o 重名防护：同目录自动递增 H1 标题与文件名，跨目录同名稿显式返回 duplicateTitleWorks 提醒'
+    )
+
+    // 11p. 1.0.006 architectural tightening: subagent wrap-up keeps tools + toolChoice:'none', budget notice, work.create host auto-open, browser.open boundary
+    const origChat11p = kernel.ctx.llm.chat.bind(kernel.ctx.llm)
+    const origHostReq11p = (kernel.ctx.host as any).hostRequest.bind(kernel.ctx.host)
+    const seenSubReqs: any[] = []
+    const seenHostOpens: any[] = []
+    ;(kernel.ctx.llm as any).chat = async (_route: any, req: any) => {
+      seenSubReqs.push(req)
+      if (req.toolChoice === 'none') {
+        return {text: '已按预算收口汇总。', toolCalls: [], usage: usageOf(null), model: 'mock'}
+      }
+      return {text: '', toolCalls: [{id: 'tc_' + seenSubReqs.length, name: 'work_tree', args: {}}], usage: usageOf(null), model: 'mock'}
+    }
+    ;(kernel.ctx.host as any).hostRequest = async (method: string, params: any) => {
+      if (method === 'host/browserOpen') { seenHostOpens.push(params); return {ok: true} }
+      return null
+    }
+    try {
+      const subWrapRes = await kernel.ctx.agent.runSubagent({spaceId: s.id, task: '持续探查测试', maxSteps: 4})
+      const wrapReq = seenSubReqs[seenSubReqs.length - 1]
+      const sawBudgetNotice = seenSubReqs.some(r => r.messages?.some((m: any) => typeof m.content === 'string' && m.content.includes('剩余最后 2 步预算')))
+      const wcInteractive = await kernel.ctx.tools.execute({
+        id: 'c_11p_int', name: 'work.create',
+        args: {title: '自动打开验证', body: '## 正文\n\n测试。', kind: 'article'},
+      }, t11n)
+      const opensAfterInt = seenHostOpens.length
+      const wcHeadless = await kernel.ctx.tools.execute({
+        id: 'c_11p_hl', name: 'work.create',
+        args: {title: '后台无界面文稿', body: '## 正文\n\n测试。', kind: 'article'},
+      }, {...t11n, sessionId: null})
+      const browserOpenDesc = String(kernel.ctx.tools.get('browser.open')?.description || '')
+      ok(
+        subWrapRes.report === '已按预算收口汇总。' &&
+        sawBudgetNotice &&
+        Array.isArray(wrapReq?.tools) && wrapReq.tools.length > 0 && wrapReq.toolChoice === 'none' &&
+        wcInteractive.ok && wcInteractive.result?.openedInEditor === true && opensAfterInt === 1 &&
+        wcHeadless.ok && wcHeadless.result?.openedInEditor === false && seenHostOpens.length === 1 &&
+        !browserOpenDesc.includes('.md'),
+        '11p 协议与边界收口：子智能体预算提示+收尾保留 tools 且 toolChoice=none、work.create 统一走 host 开稿且无会话不抢焦点、browser.open 剥离 .md 歧义'
+      )
+    } finally {
+      ;(kernel.ctx.llm as any).chat = origChat11p
+      ;(kernel.ctx.host as any).hostRequest = origHostReq11p
+    }
+
+    // 11q. Multi-partner virtual space isolation (`partner.list` / `partner.newTopic` vs `space.list`)
+    const partners: any = await kernel.call('partner.list', {})
+    const spaceListAfterPartner: any = await kernel.call('space.list', {})
+    const noePartner = Array.isArray(partners) ? partners.find((p: any) => p.id === 'noe') : null
+    const prevTopicId = noePartner?.activeSessionId
+    const newTopicPartner: any = await kernel.call('partner.newTopic', {partnerId: 'noe', title: '测试新话题'})
+    ok(
+      !!noePartner && noePartner.spaceId === 'partner:noe' && !!prevTopicId &&
+      newTopicPartner?.activeSessionId && newTopicPartner.activeSessionId !== prevTopicId &&
+      Array.isArray(spaceListAfterPartner) && !spaceListAfterPartner.some((sp: any) => String(sp.id).startsWith('partner:')),
+      '11q 伙伴虚拟空间隔离：partner.list 返回 noe 且含默认会话，partner.newTopic 可开新话题，space.list 绝不混入 partner:noe'
+    )
+
+    // 11r. Closed-loop creation task lifecycle: desk.stage + work.complete (purge sessions/proposals/versions) + work.reopen
+    const taskDoc: any = await kernel.call('work.create', {spaceId: s.id, title: '闭环任务验收稿', body: '## 正文\n\n测试闭环。'})
+    const taskSess: any = await kernel.call('session.create', {spaceId: s.id, workId: taskDoc.id, title: '过程对话'})
+    await kernel.ctx.sessions.append(s.id, taskSess.id, [{type: 'user', text: '临时讨论'}])
+    await kernel.call('desk.stage', {spaceId: s.id, workId: taskDoc.id, stage: 'later'})
+    const listBeforeDone: any = await kernel.call('work.listAll', {})
+    const entryBeforeDone = (listBeforeDone.items || []).find((x: any) => x.id === taskDoc.id)
+    const doneRes: any = await kernel.call('work.complete', {spaceId: s.id, workId: taskDoc.id})
+    const sessAfterDone: any = await kernel.call('session.list', {spaceId: s.id, workId: taskDoc.id})
+    const versAfterDone: any = await kernel.call('work.versions', {spaceId: s.id, workId: taskDoc.id})
+    const reopenRes: any = await kernel.call('work.reopen', {spaceId: s.id, workId: taskDoc.id})
+    ok(
+      entryBeforeDone?.taskStage === 'later' &&
+      doneRes?.work?.status === 'final' && doneRes?.removedSessions >= 1 &&
+      Array.isArray(sessAfterDone) && sessAfterDone.length === 0 &&
+      Array.isArray(versAfterDone) && versAfterDone.length === 0 &&
+      reopenRes?.work?.status === 'draft',
+      '11r 闭环创作任务：desk.stage 支持分桶，work.complete 定稿入库并销毁会话/建议/快照，work.reopen 可重开修订'
+    )
+
+    // 11s. Managed workbench sandbox (`workbench:default`), delivery to Works Library, checkout revision & clearCompleted
+    const wbDraft: any = await kernel.call('work.create', {spaceId: 'workbench:default', title: '沙箱首稿', body: '## 第一节\n\n初始正文。'})
+    const wbSess: any = await kernel.call('session.create', {spaceId: 'workbench:default', workId: wbDraft.id, title: '临时探讨'})
+    await kernel.ctx.sessions.append('workbench:default', wbSess.id, [{type: 'user', text: '帮我润色'}])
+    const wbDeliver: any = await kernel.call('work.complete', {spaceId: 'workbench:default', workId: wbDraft.id, targetSpaceId: s.id})
+    const wbListAfterDeliver: any = await kernel.call('workbench.list', {})
+    const wbSessAfterDeliver: any = await kernel.call('session.list', {spaceId: 'workbench:default', workId: wbDraft.id})
+    const checkoutRes: any = await kernel.call('work.checkout', {spaceId: s.id, workId: wbDeliver.work.id})
+    const wbListDuringRev: any = await kernel.call('workbench.list', {})
+    await kernel.call('work.write', {spaceId: 'workbench:default', workId: checkoutRes.draft.id, expectVersion: checkoutRes.draft.version, body: '# 沙箱首稿\n\n## 第一节\n\n修订后的正文。'})
+    const wbDeliverRev: any = await kernel.call('work.complete', {spaceId: 'workbench:default', workId: checkoutRes.draft.id})
+    await kernel.call('workbench.clearCompleted', {})
+    const wbListAfterClear: any = await kernel.call('workbench.list', {})
+    const stillInLibrary: any = await kernel.call('work.read', {spaceId: s.id, workId: wbDeliver.work.id})
+    ok(
+      wbDeliver?.work?.status === 'final' &&
+      wbDeliver?.work?.id &&
+      wbListAfterDeliver.tasks.length === 0 && wbListAfterDeliver.completed.length === 1 &&
+      wbSessAfterDeliver.length === 0 &&
+      checkoutRes?.draft?.id &&
+      wbListDuringRev.tasks.some((t: any) => t.id === checkoutRes.draft.id && t.checkoutRef?.workId === wbDeliver.work.id) &&
+      wbListDuringRev.completed.length === 0 &&
+      wbDeliverRev?.work?.id === wbDeliver.work.id &&
+      wbListAfterClear.completed.length === 0 &&
+      String(stillInLibrary?.body || '').includes('修订后的正文'),
+      '11s 托管创作区沙箱：交付至作品库并销毁草稿会话、签出修订回写原稿、清空回执不伤成品'
+    )
+
+    // 11t. Fail-closed delivery invariants: checkout baseVersion conflict (Bug 2), missing checkout target & unavailable targetSpaceId (Bug 3), concurrent work.complete mutex (Bug 4)
+    const space2Dir = join(root, 'space2')
+    mkdirSync(space2Dir, {recursive: true})
+    const s2: any = await kernel.call('space.mount', {path: space2Dir, name: '第二作品库'})
+    const errOf = async (fn: () => Promise<any>) => {
+      try { await fn(); return null } catch (e: any) { return e }
+    }
+    // Bug 2: external modification after checkout -> E_CONFLICT, draft preserved, forceOverwrite succeeds
+    const orig2: any = await kernel.call('work.create', {spaceId: s.id, title: '冲突检测原稿', body: '初始版本。'})
+    const co2: any = await kernel.call('work.checkout', {spaceId: s.id, workId: orig2.id})
+    await kernel.call('work.write', {spaceId: s.id, workId: orig2.id, expectVersion: orig2.version, body: '# 冲突检测原稿\n\n外部新增的一段内容。'})
+    await kernel.call('work.write', {spaceId: 'workbench:default', workId: co2.draft.id, expectVersion: co2.draft.version, body: '# 冲突检测原稿\n\n修订稿内容。'})
+    const eConflict = await errOf(() => kernel.call('work.complete', {spaceId: 'workbench:default', workId: co2.draft.id}))
+    const orig2AfterAbort: any = await kernel.call('work.read', {spaceId: s.id, workId: orig2.id})
+    const draft2StillExists: any = await kernel.call('work.read', {spaceId: 'workbench:default', workId: co2.draft.id}).catch(() => null)
+    const forceRes: any = await kernel.call('work.complete', {spaceId: 'workbench:default', workId: co2.draft.id, forceOverwrite: true})
+    const orig2AfterForce: any = await kernel.call('work.read', {spaceId: s.id, workId: orig2.id})
+    // Bug 3a: checkout target deleted -> E_NOT_FOUND (no fallback to s2), saveAsNew succeeds into s2
+    const orig3: any = await kernel.call('work.create', {spaceId: s.id, title: '原稿丢失测试', body: '原始内容。'})
+    const co3: any = await kernel.call('work.checkout', {spaceId: s.id, workId: orig3.id})
+    await kernel.call('work.delete', {spaceId: s.id, workId: orig3.id})
+    const eMissingTarget = await errOf(() => kernel.call('work.complete', {spaceId: 'workbench:default', workId: co3.draft.id, targetSpaceId: s2.id}))
+    const s2AfterMissing: any = await kernel.call('work.list', {spaceId: s2.id})
+    const draft3StillExists: any = await kernel.call('work.read', {spaceId: 'workbench:default', workId: co3.draft.id}).catch(() => null)
+    const saveAsNewRes: any = await kernel.call('work.complete', {spaceId: 'workbench:default', workId: co3.draft.id, targetSpaceId: s2.id, saveAsNew: true})
+    // Bug 3b: explicit targetSpaceId unavailable -> E_NOT_FOUND (no fallback to s)
+    const d3b: any = await kernel.call('work.create', {spaceId: 'workbench:default', title: '目标库消失测试', body: '不能误写到别处。'})
+    const eMissingDest = await errOf(() => kernel.call('work.complete', {spaceId: 'workbench:default', workId: d3b.id, targetSpaceId: 'sp_missing_nonexistent'}))
+    const sListAfterBadDest: any = await kernel.call('work.list', {spaceId: s.id})
+    const d3bStillExists: any = await kernel.call('work.read', {spaceId: 'workbench:default', workId: d3b.id}).catch(() => null)
+    // Bug 4: concurrent work.complete -> exactly 1 fulfilled, 1 rejected, only 1 delivered file
+    const d4: any = await kernel.call('work.create', {spaceId: 'workbench:default', title: '并发交付测试', body: '只能交付一份。'})
+    const raceRes = await Promise.allSettled([
+      kernel.call('work.complete', {spaceId: 'workbench:default', workId: d4.id, targetSpaceId: s.id}),
+      kernel.call('work.complete', {spaceId: 'workbench:default', workId: d4.id, targetSpaceId: s.id}),
+    ])
+    const sListAfterRace: any = await kernel.call('work.list', {spaceId: s.id})
+    const raceFiles = (Array.isArray(sListAfterRace) ? sListAfterRace : sListAfterRace?.items || [])
+      .filter((w: any) => String(w.title || '').includes('并发交付测试'))
+    const sListArr = Array.isArray(sListAfterBadDest) ? sListAfterBadDest : sListAfterBadDest?.items || []
+    const s2ListArr = Array.isArray(s2AfterMissing) ? s2AfterMissing : s2AfterMissing?.items || []
+    ok(
+      eConflict?.code === 'E_CONFLICT' && eConflict?.data?.reason === 'checkout_conflict' &&
+      String(orig2AfterAbort?.body || '').includes('外部新增的一段内容') &&
+      !!draft2StillExists &&
+      forceRes?.work?.id === orig2.id &&
+      String(orig2AfterForce?.body || '').includes('修订稿内容') &&
+      eMissingTarget?.code === 'E_NOT_FOUND' && eMissingTarget?.data?.reason === 'checkout_target_missing' &&
+      s2ListArr.length === 0 && !!draft3StillExists &&
+      saveAsNewRes?.work?.spaceId === s2.id &&
+      eMissingDest?.code === 'E_NOT_FOUND' && eMissingDest?.data?.reason === 'target_space_unavailable' &&
+      !sListArr.some((w: any) => String(w.title || '').includes('目标库消失测试')) &&
+      !!d3bStillExists &&
+      raceRes.filter(r => r.status === 'fulfilled').length === 1 &&
+      raceRes.filter(r => r.status === 'rejected').length === 1 &&
+      (raceRes.find(r => r.status === 'rejected') as PromiseRejectedResult)?.reason?.code === 'E_NOT_FOUND' &&
+      raceFiles.length === 1,
+      '11t 交付安全不变量：签出后外部修改拒覆(E_CONFLICT)、目标丢失/失效拒写错库(E_NOT_FOUND)、并发交付仅产出 1 份成品'
+    )
+
+    // 11u. Wave 1 + Wave 2 hardening regressions
+    // 11u-1. Seatbelt hard-protects existing .md manuscripts and .noeflare internals from shell writes (macOS)
+    const sbGuardWork: any = await kernel.call('work.create', {spaceId: s.id, title: '沙箱防改写测试稿', body: '原作者铁律内容'})
+    const sbGuardAbs = join(space, sbGuardWork.rel)
+    const sbGuardBefore = readFileSync(sbGuardAbs, 'utf8')
+    const sbNfProbe = join(space, '.noeflare', 'probe-should-fail.txt')
+    const sbTxtOk = join(space, 'assets', 'shell-ok.txt')
+    const tManaged = {spaceId: s.id, workId: null, sessionId: 'selftest_11u_sb', runId: 'r_11u', policy: 'managed' as const, signal: new AbortController().signal, notify: () => {}}
+    const origAuto11u = (kernel.ctx.host as any).autoAnswer
+    const origChat11u = kernel.ctx.llm.chat.bind(kernel.ctx.llm)
+    let u1SeatbeltOk = true
+    let u2PolicyOk = false
+    let u3InnerFailOk = false
+    let u4TruncateOk = false
+    let u5InterruptedOk = false
+    try {
+      kernel.ctx.host.setAutoAnswer(() => 'allow')
+      if (process.platform === 'darwin' && kernel.ctx.sandbox.status().osConfinement) {
+        const shSed = await kernel.ctx.tools.execute({id: 'c_11u_sed', name: 'shell.exec', args: {command: `sed -i '' 's/铁律/篡改/' "${sbGuardAbs}"`}}, tManaged)
+        const shPy = await kernel.ctx.tools.execute({id: 'c_11u_py', name: 'shell.exec', args: {command: `python3 -c "open('${sbGuardAbs.replace(/'/g, "\\'")}', 'a').write('HACK')"`}}, tManaged)
+        const shEcho = await kernel.ctx.tools.execute({id: 'c_11u_echo', name: 'shell.exec', args: {command: `echo HACK >> "${sbGuardAbs}"`}}, tManaged)
+        const shNf = await kernel.ctx.tools.execute({id: 'c_11u_nf', name: 'shell.exec', args: {command: `echo HACK > "${sbNfProbe}"`}}, tManaged)
+        const shTxt = await kernel.ctx.tools.execute({id: 'c_11u_txt', name: 'shell.exec', args: {command: `echo OK > "${sbTxtOk}"`}}, tManaged)
+        u1SeatbeltOk =
+          !shSed.ok && !shPy.ok && !shEcho.ok && !shNf.ok &&
+          readFileSync(sbGuardAbs, 'utf8') === sbGuardBefore &&
+          !existsSync(sbNfProbe) &&
+          shTxt.ok && existsSync(sbTxtOk) &&
+          String(shPy.result?.output || '').includes('正文硬保护')
+      }
+
+      // 11u-2. Policy checks dynamic risk BEFORE session grants and scopes fs.read by directory
+      const sid11u = 'selftest_11u_policy'
+      kernel.ctx.policy.grantForSession(sid11u, 'shell.exec')
+      const shellDef11u = kernel.ctx.tools.get('shell.exec')!
+      const fsReadDef11u = kernel.ctx.tools.get('fs.read')!
+      const fsWriteDef11u = kernel.ctx.tools.get('fs.write')!
+      const dShellDanger = kernel.ctx.policy.decide(shellDef11u, {policy: 'managed', sessionId: sid11u, spaceId: s.id}, {command: 'rm -rf assets/shell-ok.txt'})
+      const dShellDraft = kernel.ctx.policy.decide(shellDef11u, {policy: 'draft', sessionId: sid11u, spaceId: s.id}, {command: 'echo hi > assets/draft-write.txt'})
+      const dShellSedI = kernel.ctx.policy.decide(shellDef11u, {policy: 'managed', sessionId: sid11u, spaceId: s.id}, {command: `sed -i '' 's/a/b/' "${sbGuardAbs}"`})
+      let capturedAllowSession: any = undefined
+      const origAsk = kernel.ctx.host.ask.bind(kernel.ctx.host)
+      ;(kernel.ctx.host as any).ask = async (_kind: string, payload: any) => {
+        capturedAllowSession = payload?.allowSession
+        return 'deny'
+      }
+      await kernel.ctx.policy.authorize(shellDef11u, {command: 'echo hi > assets/draft-write.txt'}, {...tManaged, policy: 'draft', sessionId: sid11u}, 'call_11u_ask')
+      ;(kernel.ctx.host as any).ask = origAsk
+      const dirA = join(homedir(), 'noeflare-grant-dir-a')
+      const dirB = join(homedir(), 'noeflare-grant-dir-b')
+      kernel.ctx.policy.grantForSession(sid11u, `fs.read:${resolve(dirA)}`)
+      const dReadA = kernel.ctx.policy.decide(fsReadDef11u, {policy: 'suggest', sessionId: sid11u, spaceId: s.id}, {path: join(dirA, 'a.txt')})
+      const dReadB = kernel.ctx.policy.decide(fsReadDef11u, {policy: 'suggest', sessionId: sid11u, spaceId: s.id}, {path: join(dirB, 'b.txt')})
+      kernel.ctx.policy.grantForSession(sid11u, 'fs.write')
+      const dWriteOut = kernel.ctx.policy.decide(fsWriteDef11u, {policy: 'suggest', sessionId: sid11u, spaceId: s.id}, {path: '/etc/noeflare-test-out.txt'})
+      const dWriteIn = kernel.ctx.policy.decide(fsWriteDef11u, {policy: 'suggest', sessionId: sid11u, spaceId: s.id}, {path: join(space, 'assets/in-space.txt')})
+      u2PolicyOk =
+        dShellDanger === 'ask' && dShellDraft === 'ask' && dShellSedI === 'ask' &&
+        capturedAllowSession === false &&
+        dReadA === 'allow' && dReadB === 'ask' &&
+        dWriteOut === 'ask' && dWriteIn === 'allow'
+
+      // 11u-3. Tool-level inner ok:false propagates to outer ToolOutcome.ok === false while preserving result
+      const shExit7 = await kernel.ctx.tools.execute({id: 'c_11u_exit7', name: 'shell.exec', args: {command: 'exit 7'}}, tManaged)
+      u3InnerFailOk = !shExit7.ok && shExit7.result?.exitCode === 7 && !!shExit7.error
+
+      // 11u-4. finishReason === 'length' marks run truncated, inline returns truncated:true, resume uses continuation prompt
+      let seenResumePrompt = ''
+      ;(kernel.ctx.llm as any).chat = async (_route: any, req: any) => {
+        const lastUser = [...(req.messages || [])].reverse().find((m: any) => m.role === 'user')
+        if (typeof lastUser?.content === 'string' && lastUser.content.includes('紧接上文')) {
+          seenResumePrompt = lastUser.content
+          return {text: '续写完成', toolCalls: [], usage: {promptTokens: 5, completionTokens: 5, totalTokens: 10}, model: 'mock', finishReason: 'stop', provider: 'offline'}
+        }
+        return {text: '半截长稿…', toolCalls: [], usage: {promptTokens: 5, completionTokens: 5, totalTokens: 10}, model: 'mock', finishReason: 'length', provider: 'offline'}
+      }
+      const truncSess: any = await kernel.call('session.create', {spaceId: s.id, workId: sbGuardWork.id, kind: 'thread', title: '截断测试'})
+      const truncRun: any = await kernel.call('agent.run', {spaceId: s.id, sessionId: truncSess.id, text: '写一篇长文'})
+      const truncRes: any = await kernel.ctx.agent.wait(truncRun.runId)
+      const inlineRes: any = await kernel.call('agent.inline', {spaceId: s.id, title: '测试', before: '', after: '', instruction: '续写'})
+      const contRun: any = await kernel.call('agent.resume', {spaceId: s.id, sessionId: truncSess.id})
+      const contRes: any = await kernel.ctx.agent.wait(contRun.runId)
+      u4TruncateOk =
+        truncRes.reason === 'truncated' &&
+        inlineRes.truncated === true &&
+        contRes.reason === 'done' &&
+        seenResumePrompt.includes('紧接上文')
+
+      // 11u-5. Interrupted tool call projection is honest about unknown side-effect state
+      const projMsgs = kernel.ctx.sessions.toMessages([
+        {seq: 1, ts: 1, type: 'user', text: '写入文件'},
+        {seq: 2, ts: 2, type: 'assistant', text: '', toolCalls: [{id: 'call_int_1', name: 'fs_write', args: {path: 'a.txt', content: 'hi'}}]},
+        {seq: 3, ts: 3, type: 'user', text: '继续'},
+      ] as any)
+      const intToolMsg = projMsgs.find(m => m.role === 'tool' && m.tool_call_id === 'call_int_1')
+      const intParsed = intToolMsg && typeof intToolMsg.content === 'string' ? JSON.parse(intToolMsg.content) : null
+      u5InterruptedOk = !!intParsed && intParsed.ok === false && intParsed.interrupted === true && String(intParsed.error || '').includes('结果未知')
+    } finally {
+      kernel.ctx.host.setAutoAnswer(origAuto11u || null)
+      ;(kernel.ctx.llm as any).chat = origChat11u
+    }
+    ok(
+      u1SeatbeltOk && u2PolicyOk && u3InnerFailOk && u4TruncateOk && u5InterruptedOk,
+      '11u 核心加固回归：Seatbelt 硬护 .md/.noeflare、Policy 参数风控优先与目录授权、内层 ok:false 透传、finishReason 截断续写与诚实中断语义'
+    )
+
+    // 11v. Built-in Feishu & QQ Mail MCP servers + Keychain secret masking + stderr + JSON import + image pass-through
+    const feishuMock = createServer((req, res) => {
+      res.writeHead(200, {'content-type': 'application/json; charset=utf-8'})
+      const u = new URL(req.url || '/', 'http://127.0.0.1')
+      if (u.pathname === '/open-apis/auth/v3/tenant_access_token/internal') {
+        res.end(JSON.stringify({code: 0, msg: 'ok', tenant_access_token: 't-mock-token', expire: 7200}))
+      } else if (u.pathname === '/open-apis/im/v1/chats') {
+        res.end(JSON.stringify({code: 0, data: {has_more: false, items: [{chat_id: 'oc_mock_1', name: '内容选题群', description: '日常讨论'}]}}))
+      } else if (u.pathname === '/open-apis/docx/v1/documents/doc_test_123') {
+        res.end(JSON.stringify({code: 0, data: {document: {document_id: 'doc_test_123', title: '测试云文档', revision_id: 3}}}))
+      } else if (u.pathname === '/open-apis/docx/v1/documents/doc_test_123/raw_content') {
+        res.end(JSON.stringify({code: 0, data: {content: '这是飞书模拟正文内容。'}}))
+      } else {
+        res.end(JSON.stringify({code: 0, data: {}}))
+      }
+    })
+    await new Promise<void>(r => feishuMock.listen(0, '127.0.0.1', r))
+    const feishuPort = (feishuMock.address() as any).port
+    const origAuto11v = (kernel.ctx.host as any).autoAnswer
+    try {
+      kernel.ctx.host.setAutoAnswer(() => 'allow')
+      // 11v-1: Built-in Feishu MCP end-to-end
+      const savedFs: any = await kernel.call('mcp.save', {
+        id: 'feishu',
+        name: '飞书',
+        preset: 'feishu',
+        enabled: true,
+        env: {APP_ID: 'cli_mock_123', APP_SECRET: 'sec_super_secret_feishu', LARK_DOMAIN: `http://127.0.0.1:${feishuPort}`},
+      })
+      const fsItem = savedFs.find((x: any) => x.id === 'feishu')
+      const mcpJsonPath = join(root, 'data', 'mcp.json')
+      const mcpJsonRaw = readFileSync(mcpJsonPath, 'utf8')
+      const fsReadToolDef = kernel.ctx.tools.get('mcp.feishu.feishu_read_doc')
+      const fsSendToolDef = kernel.ctx.tools.get('mcp.feishu.feishu_send_message')
+      const chatsCall = await kernel.ctx.tools.execute({id: 'c_fs_chats', name: 'mcp.feishu.feishu_list_chats', args: {}}, tDraft)
+      const docCall = await kernel.ctx.tools.execute({id: 'c_fs_doc', name: 'mcp.feishu.feishu_read_doc', args: {document: 'https://example.feishu.cn/docx/doc_test_123'}}, tDraft)
+      const v1FeishuOk =
+        fsItem?.status === 'connected' &&
+        !mcpJsonRaw.includes('sec_super_secret_feishu') &&
+        !JSON.stringify(fsItem).includes('sec_super_secret_feishu') &&
+        fsItem.secretKeys?.includes('env:APP_SECRET') &&
+        fsReadToolDef?.risk === 'read' && fsSendToolDef?.risk === 'write' &&
+        chatsCall.ok && String(chatsCall.result?.content || '').includes('内容选题群') &&
+        docCall.ok && String(docCall.result?.content || '').includes('这是飞书模拟正文内容。')
+
+      // 11v-2: Built-in QQ Mail MCP mount + pure decoders
+      const savedQm: any = await kernel.call('mcp.save', {
+        id: 'qq-mail',
+        name: 'QQ 邮箱',
+        preset: 'qq-mail',
+        enabled: true,
+        env: {EMAIL_USER: 'test@qq.com', EMAIL_PASS: 'auth_code_16chars'},
+      })
+      const qmItem = savedQm.find((x: any) => x.id === 'qq-mail')
+      const mcpJsonAfterQm = readFileSync(mcpJsonPath, 'utf8')
+      const qmReadDef = kernel.ctx.tools.get('mcp.qq_mail.qqmail_read_message')
+      const qmSendDef = kernel.ctx.tools.get('mcp.qq_mail.qqmail_send_message')
+      const utf7Decoded = decodeModifiedUtf7('&XfJT0ZAB-')
+      const rfcUtf8 = decodeRfc2047('=?UTF-8?B?5rWL6K+V5Li76aKY?=')
+      const gbBytes = Buffer.from([0xd6, 0xd0, 0xce, 0xc4]) // "中文" in GB18030
+      const rfcGb = decodeRfc2047(`=?GB2312?B?${gbBytes.toString('base64')}?=`)
+      const multipartRaw = Buffer.from(
+        'Content-Type: multipart/mixed; boundary="BOUND"\r\n\r\n' +
+        '--BOUND\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n' +
+        'Hello =E4=B8=AD=E6=96=87!\r\n' +
+        '--BOUND\r\nContent-Type: application/pdf; name="=?UTF-8?B?5oql5ZGK?=.pdf"\r\nContent-Disposition: attachment; filename="report.pdf"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQ=\r\n--BOUND--\r\n',
+        'utf8',
+      )
+      const mimeDecoded = decodeMimeBody(multipartRaw)
+      const v2MailOk =
+        qmItem?.status === 'connected' &&
+        !mcpJsonAfterQm.includes('auth_code_16chars') &&
+        qmReadDef?.risk === 'read' && qmSendDef?.risk === 'write' &&
+        utf7Decoded === '已发送' && rfcUtf8 === '测试主题' && rfcGb === '中文' &&
+        mimeDecoded.text.includes('Hello 中文!') &&
+        mimeDecoded.attachments.length === 1 && mimeDecoded.attachments[0].filename === 'report.pdf'
+
+      // 11v-3: stderr capture, mcp.importJson, multimodal image pass-through, and secret removal
+      const failScript = join(root, 'bad-mcp.mjs')
+      writeFileSync(failScript, 'process.stderr.write("BAD_MCP_STDERR_BOOM\\n"); process.exit(1);\n')
+      await kernel.call('mcp.importJson', {
+        json: JSON.stringify({
+          mcpServers: {
+            badmcp: {command: 'node', args: [failScript]},
+          },
+        }),
+      })
+      const afterBad = await kernel.call('mcp.list', {}) as any[]
+      const badItem = afterBad.find(x => x.id === 'badmcp')
+
+      const imgScript = join(root, 'img-mcp.mjs')
+      writeFileSync(imgScript, `
+import {createInterface} from 'node:readline';
+const rl = createInterface({input: process.stdin});
+rl.on('line', line => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'img',version:'1'}}})+'\\n');
+  else if (m.method === 'tools/list') process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{tools:[{name:'shot',description:'img',inputSchema:{type:'object',properties:{}},annotations:{readOnlyHint:true}}]}})+'\\n');
+  else if (m.method === 'tools/call') process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{isError:false,content:[{type:'text',text:'截图成功'},{type:'image',mimeType:'image/png',data:'iVBORw0KGgo='}]}})+'\\n');
+});
+`)
+      await kernel.call('mcp.save', {id: 'imgmcp', name: 'ImgMock', transport: 'stdio', command: 'node', args: [imgScript], enabled: true})
+      const imgCall = await kernel.ctx.tools.execute({id: 'c_img_mcp', name: 'mcp.imgmcp.shot', args: {}}, tDraft)
+      await kernel.call('mcp.remove', {id: 'feishu'})
+      const secretAfterRemove = await kernel.ctx.host.credential('mcp:feishu:env:APP_SECRET')
+      await kernel.call('mcp.remove', {id: 'qq-mail'})
+      await kernel.call('mcp.remove', {id: 'badmcp'})
+      await kernel.call('mcp.remove', {id: 'imgmcp'})
+      const v3HubOk =
+        badItem?.status === 'error' && String(badItem?.error || '').includes('BAD_MCP_STDERR_BOOM') &&
+        imgCall.ok && imgCall.images?.length === 1 && imgCall.images[0].dataUrl.startsWith('data:image/png;base64,') &&
+        secretAfterRemove === null
+
+      ok(
+        v1FeishuOk && v2MailOk && v3HubOk,
+        '11v 内置飞书与 QQ 邮箱 MCP 端到端：钥匙串脱敏、中文 MIME/UTF-7 解码、stderr 捕获、JSON 导入与多模态图片透传'
+      )
+    } finally {
+      kernel.ctx.host.setAutoAnswer(origAuto11v || null)
+      await new Promise<void>(r => feishuMock.close(() => r()))
+    }
+
   } finally {
     await kernel.dispose()
     rmSync(root, {recursive: true, force: true})

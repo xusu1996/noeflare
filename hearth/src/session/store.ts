@@ -1,5 +1,5 @@
 import {Context, Service} from 'cordis'
-import {appendFile, mkdir, readFile, readdir, rename, unlink} from 'node:fs/promises'
+import {appendFile, mkdir, readFile, readdir, rename, rm, unlink} from 'node:fs/promises'
 import {join, dirname} from 'node:path'
 import {fail} from '../core/errors.ts'
 import {shortId, now, KeyedMutex, exists, truncate} from '../core/util.ts'
@@ -31,18 +31,24 @@ export interface ToolCall { id: string, name: string, args: any }
 export type SessionEventBody =
   | {type: 'user', text: string, selection?: {workId: string, blockIds: string[], version: string}, attachments?: string[], imageCount?: number, imageNames?: string[], imageFiles?: string[]}
   | {type: 'assistant', text: string, reasoning?: string, reasoningMs?: number, toolCalls?: ToolCall[], model?: string}
-  | {type: 'tool', callId: string, name: string, ok: boolean, result?: any, error?: string, summary?: string}
+  | {type: 'tool', callId: string, name: string, ok: boolean, result?: any, error?: string, summary?: string, imageFiles?: string[]}
   | {type: 'proposal', proposalId: string, workId: string | null, summary: string}
   | {type: 'proposal.resolved', proposalId: string, decision: 'accepted' | 'rejected' | 'stale' | 'undone'}
   | {type: 'approval', approvalId: string, tool: string, decision: 'allow' | 'deny' | 'timeout'}
   | {type: 'run', runId: string, phase: 'start' | 'end', reason?: string, usage?: Usage, model?: string, provider?: string}
-  | {type: 'todo', items: {text: string, done: boolean}[]}
+  | {type: 'todo', items: {text: string, done: boolean, status?: 'pending' | 'in_progress' | 'done'}[]}
   | {type: 'title', title: string}
   | {type: 'compaction', summary: string, uptoSeq: number}
 
 export type SessionEvent = SessionEventBody & {seq: number, ts: number}
 
-export interface Usage { promptTokens: number, completionTokens: number, totalTokens: number }
+export interface Usage {
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  cachedTokens?: number
+  reasoningTokens?: number
+}
 
 export function estimateTokens(text: string | ChatContentPart[]): number {
   if (!text) return 0
@@ -241,15 +247,79 @@ export class Sessions extends Service {
     return true
   }
 
+  /**
+   * Permanently purge all sessions (active + archived + image attachments) bound to a specific work.
+   * Never touches `_space` or partner sessions.
+   */
+  async purgeWork(spaceId: string, workId: string): Promise<{removedSessions: number, sessionIds: string[]}> {
+    if (!workId || typeof workId !== 'string') return {removedSessions: 0, sessionIds: []}
+    const bucket = this.bucket(workId)
+    if (!bucket || bucket === '_space') return {removedSessions: 0, sessionIds: []}
+    const root = await this.dir(spaceId)
+    const bucketDir = join(root, bucket)
+    const removedIds: string[] = []
+
+    // 1. Active session files inside the work's bucket
+    for (const f of await readdir(bucketDir).catch(() => [] as string[])) {
+      if (!f.endsWith('.jsonl')) continue
+      removedIds.push(f.replace(/\.jsonl$/, ''))
+    }
+    if (await exists(bucketDir)) {
+      await rm(bucketDir, {recursive: true, force: true}).catch(() => {})
+    }
+
+    // 2. Archived session files in `.trash/` whose header.workId matches
+    const trashDir = join(root, '.trash')
+    for (const f of await readdir(trashDir).catch(() => [] as string[])) {
+      if (!f.endsWith('.jsonl')) continue
+      const full = join(trashDir, f)
+      try {
+        const raw = await readFile(full, 'utf8')
+        const firstLine = raw.split('\n', 1)[0]
+        const header = firstLine ? JSON.parse(firstLine) : null
+        if (header?.workId === workId) {
+          await unlink(full).catch(() => {})
+          removedIds.push(f.replace(/\.jsonl$/, ''))
+        }
+      } catch { /* skip unreadable */ }
+    }
+
+    const uniqIds = [...new Set(removedIds)]
+    for (const id of uniqIds) {
+      this.cache.delete(id)
+      this.paths.delete(id)
+    }
+
+    // 3. Remove cached multimodal image attachments belonging to those sessions
+    if (uniqIds.length) {
+      const imgDir = join(root, '_images')
+      const files = await readdir(imgDir).catch(() => [] as string[])
+      const prefixes = uniqIds.map(id => `${id}-`)
+      for (const f of files) {
+        if (prefixes.some(p => f.startsWith(p))) {
+          await unlink(join(imgDir, f)).catch(() => {})
+        }
+      }
+    }
+
+    return {removedSessions: uniqIds.length, sessionIds: uniqIds}
+  }
+
   summary(s: Loaded) {
     let title = s.header.title, turns = 0, todo: {text: string, done: boolean}[] = [], lastUser = ''
-    let usage: Usage = {promptTokens: 0, completionTokens: 0, totalTokens: 0}
+    let usage: Usage = {promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0, reasoningTokens: 0}
     for (const e of s.events) {
       if (e.type === 'title') title = e.title
       if (e.type === 'user') { turns++; lastUser = e.text }
       if (e.type === 'todo') todo = e.items
       if (e.type === 'run' && e.usage) {
-        usage = {promptTokens: usage.promptTokens + e.usage.promptTokens, completionTokens: usage.completionTokens + e.usage.completionTokens, totalTokens: usage.totalTokens + e.usage.totalTokens}
+        usage = {
+          promptTokens: usage.promptTokens + e.usage.promptTokens,
+          completionTokens: usage.completionTokens + e.usage.completionTokens,
+          totalTokens: usage.totalTokens + e.usage.totalTokens,
+          cachedTokens: (usage.cachedTokens || 0) + (e.usage.cachedTokens || 0),
+          reasoningTokens: (usage.reasoningTokens || 0) + (e.usage.reasoningTokens || 0),
+        }
       }
     }
     const updatedAt = s.events.length ? s.events[s.events.length - 1].ts : s.header.createdAt
@@ -284,13 +354,34 @@ export class Sessions extends Service {
    * - Reasoning Continuity: preserves `reasoning_content` on assistant tool-call steps inside
    *   the active user turn so DeepSeek / reasoning models maintain uninterrupted CoT.
    */
-  toMessages(events: SessionEvent[], opts: {maxChars?: number, pruneOlderTools?: boolean, recentKeepTurns?: number} = {}): ChatMessage[] {
+  toMessages(events: SessionEvent[], opts: {maxChars?: number, pruneOlderTools?: boolean, recentKeepTurns?: number, toolImagesBySeq?: Map<number, string[]>} = {}): ChatMessage[] {
     const out: ChatMessage[] = []
     let open: Map<string, string> | null = null
+    let pendingBatchImages: string[] = []
+    const flushBatchImages = () => {
+      if (!pendingBatchImages.length) return
+      out.push({
+        role: 'user',
+        content: [
+          {type: 'text', text: '（以上工具返回的画面如下，请结合视觉内容继续操作）'},
+          ...pendingBatchImages.map(url => ({type: 'image_url' as const, image_url: {url}})),
+        ],
+      })
+      pendingBatchImages = []
+    }
     const closeOpen = () => {
-      if (!open) return
-      for (const [id] of open) out.push({role: 'tool', tool_call_id: id, content: JSON.stringify({ok: false, error: '该步骤被中断，未执行'})})
+      if (!open) { flushBatchImages(); return }
+      for (const [id] of open) out.push({
+        role: 'tool',
+        tool_call_id: id,
+        content: JSON.stringify({
+          ok: false,
+          interrupted: true,
+          error: '该步骤在执行期间被中断，结果未知（副作用可能已部分或全部生效）。继续前请先检查目标文件或当前状态，确认未生效后再决定是否重试，切勿盲目重复写入。',
+        }),
+      })
       open = null
+      flushBatchImages()
     }
     const startAt = (() => {
       const c = [...events].reverse().find(e => e.type === 'compaction') as any
@@ -324,18 +415,25 @@ export class Sessions extends Service {
       } else if (e.type === 'tool') {
         if (open?.has(e.callId)) {
           open.delete(e.callId)
+          const hasImages = !!e.imageFiles?.length
+          const hydrated = hasImages ? opts.toolImagesBySeq?.get(e.seq) : undefined
+          if (hydrated?.length) pendingBatchImages.push(...hydrated)
+          const imageNote = hasImages && !hydrated?.length ? '历史截图已卸载以节省视觉上下文' : undefined
           const isOlderTurn = opts.pruneOlderTools && recentCutoffSeq > 0 && e.seq < recentCutoffSeq
           let content: string
           if (isOlderTurn && e.ok) {
-            const rawStr = JSON.stringify({ok: true, summary: e.summary, result: e.result})
+            const rawStr = JSON.stringify({ok: true, summary: e.summary, result: e.result, ...(imageNote ? {imageNote} : {})})
             content = rawStr.length > 1200
-              ? JSON.stringify({ok: true, pruned: true, summary: e.summary || e.name, preview: truncate(JSON.stringify(e.result), 900)})
+              ? JSON.stringify({ok: true, pruned: true, summary: e.summary || e.name, preview: truncate(JSON.stringify(e.result), 900), ...(imageNote ? {imageNote} : {})})
               : rawStr
           } else {
-            content = truncate(JSON.stringify(e.ok ? {ok: true, result: e.result} : {ok: false, error: e.error}), fullCap)
+            const payload = e.ok
+              ? {ok: true, result: e.result, ...(imageNote ? {imageNote} : {})}
+              : {ok: false, error: e.error, ...(e.result !== undefined ? {result: e.result} : {}), ...(imageNote ? {imageNote} : {})}
+            content = truncate(JSON.stringify(payload), fullCap)
           }
           out.push({role: 'tool', tool_call_id: e.callId, content})
-          if (!open.size) open = null
+          if (!open.size) { open = null; flushBatchImages() }
         }
       }
     }
@@ -370,6 +468,35 @@ export class Sessions extends Service {
     if (!clean) fail('E_INVALID', '摘要不能为空')
     await this.append(spaceId, sessionId, [{type: 'compaction', summary: clean, uptoSeq}])
     return this.stats(spaceId, sessionId)
+  }
+
+  async saveSubagentMessages(spaceId: string, subagentId: string, messages: ChatMessage[], role: string) {
+    if (!/^sub_[a-z0-9_-]{4,48}$/i.test(subagentId)) return
+    const subDir = join(await this.dir(spaceId), '_subagents')
+    await mkdir(subDir, {recursive: true})
+    const {atomicWrite} = await import('../core/util.ts')
+    const lines = [
+      JSON.stringify({type: 'subagent_header', subagentId, role, updatedAt: now()}),
+      ...messages.map(m => JSON.stringify({type: 'msg', msg: m})),
+    ]
+    await atomicWrite(join(subDir, subagentId + '.jsonl'), lines.join('\n') + '\n')
+  }
+
+  async readSubagentMessages(spaceId: string, subagentId: string): Promise<{role: string, messages: ChatMessage[]} | null> {
+    if (!/^sub_[a-z0-9_-]{4,48}$/i.test(subagentId)) return null
+    const p = join(await this.dir(spaceId), '_subagents', subagentId + '.jsonl')
+    if (!(await exists(p))) return null
+    const lines = (await readFile(p, 'utf8')).split('\n').filter(Boolean)
+    let role = 'researcher'
+    const messages: ChatMessage[] = []
+    for (const line of lines) {
+      try {
+        const obj = JSON.parse(line)
+        if (obj.type === 'subagent_header' && obj.role) role = String(obj.role)
+        else if (obj.type === 'msg' && obj.msg) messages.push(obj.msg)
+      } catch {}
+    }
+    return messages.length ? {role, messages} : null
   }
 
   async search(spaceId: string, query: string, limit = 12) {

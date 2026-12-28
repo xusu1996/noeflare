@@ -69,6 +69,69 @@ export class KeyedMutex {
   }
 }
 
+function isProcessDead(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (e: any) {
+    return e?.code === 'ESRCH'
+  }
+}
+
+/**
+ * OS-atomic cross-process exclusive file lock (`open(..., 'wx')`).
+ * Recovers stale locks whose owner PID exited or exceeded `staleMs`.
+ */
+export async function withFileLock<T>(
+  lockPath: string,
+  task: () => Promise<T>,
+  opts: {timeoutMs?: number, staleMs?: number} = {},
+): Promise<T> {
+  const timeoutMs = opts.timeoutMs ?? 8000
+  const staleMs = opts.staleMs ?? 15000
+  const deadline = Date.now() + timeoutMs
+  await mkdir(dirname(lockPath), {recursive: true})
+
+  let acquired = false
+  while (!acquired) {
+    try {
+      const fh = await open(lockPath, 'wx')
+      try {
+        await fh.writeFile(JSON.stringify({pid: process.pid, ts: Date.now()}))
+      } finally {
+        await fh.close()
+      }
+      acquired = true
+    } catch (e: any) {
+      if (e?.code !== 'EEXIST') throw e
+      // Reclaim stale lock if expired or owning process is dead
+      try {
+        const st = await stat(lockPath)
+        let shouldBreak = Date.now() - st.mtimeMs > staleMs
+        if (!shouldBreak) {
+          const meta = JSON.parse(await readFile(lockPath, 'utf8').catch(() => '{}'))
+          if (meta?.pid && isProcessDead(Number(meta.pid))) shouldBreak = true
+        }
+        if (shouldBreak) {
+          await rm(lockPath, {force: true}).catch(() => {})
+          continue
+        }
+      } catch {
+        continue
+      }
+      if (Date.now() >= deadline) fail('E_BUSY', '文件正被另一窗口写入，请稍后重试')
+      await sleep(5 + Math.floor(Math.random() * 20))
+    }
+  }
+
+  try {
+    return await task()
+  } finally {
+    await rm(lockPath, {force: true}).catch(() => {})
+  }
+}
+
 /**
  * Resolve a user-supplied relative path inside `root`, rejecting traversal,
  * absolute paths, hidden private dirs and symlinks that escape the root.

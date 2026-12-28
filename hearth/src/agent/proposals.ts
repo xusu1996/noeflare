@@ -227,6 +227,22 @@ export class Proposals extends Service {
     })
   }
 
+  async purgeWork(spaceId: string, workId: string): Promise<{removedProposals: number}> {
+    if (!workId || typeof workId !== 'string') return {removedProposals: 0}
+    const dir = await this.dir(spaceId)
+    let removedProposals = 0
+    for (const f of await readdir(dir).catch(() => [] as string[])) {
+      if (!f.endsWith('.json')) continue
+      const full = join(dir, f)
+      const p = await readJSON<Proposal | null>(full, null)
+      if (p?.target?.kind === 'work' && p.target.workId === workId) {
+        await unlink(full).catch(() => {})
+        removedProposals++
+      }
+    }
+    return {removedProposals}
+  }
+
   private async audit(p: Proposal, decision: 'accepted' | 'rejected' | 'stale' | 'undone') {
     if (!p.sessionId) return
     await this.ctx.sessions.append(p.spaceId, p.sessionId, [{type: 'proposal.resolved', proposalId: p.id, decision}]).catch(() => {})

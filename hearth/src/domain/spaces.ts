@@ -23,10 +23,33 @@ export interface SpaceRecord {
   openedAt: number
 }
 
+export type TaskStage = 'todo' | 'active' | 'later'
+
+export interface CheckoutRef {
+  spaceId: string
+  workId: string
+  rel?: string
+  baseVersion?: string
+}
+
+export interface CompletedReceipt {
+  id: string
+  title: string
+  excerpt: string
+  completedAt: number
+  targetSpaceId: string
+  targetSpaceName: string
+  targetWorkId: string
+  targetRel: string
+}
+
 export interface DeskState {
   schema: 1
   pinned: string[]
   items: {workId: string, addedAt: number}[]
+  stages?: Record<string, TaskStage>
+  checkouts?: Record<string, CheckoutRef>
+  completed?: CompletedReceipt[]
 }
 
 export interface ScannedFile {
@@ -51,9 +74,17 @@ const DEFAULT_CONVENTION = (name: string) => `# AGENTS.md · ${name}
 - 口播语速：240 字/分钟
 `
 
+export const isPartnerSpaceId = (id?: string): boolean =>
+  typeof id === 'string' && /^partner:[a-z0-9_-]{1,32}$/.test(id)
+
+export const WORKBENCH_SPACE_ID = 'workbench:default'
+export const isWorkbenchSpaceId = (id?: string): boolean => id === WORKBENCH_SPACE_ID
+
 /**
  * A Space is a real folder on disk. The registry lives in the kernel data dir;
  * each space keeps its private, rebuildable state in `<root>/.noeflare/`.
+ * Partner virtual spaces (`partner:<id>`) live under `<dataDir>/partners/<id>/`
+ * and are excluded from `list()` so they never pollute user creation spaces.
  */
 export class Spaces extends Service {
   private dataDir: string
@@ -73,6 +104,8 @@ export class Spaces extends Service {
   }
 
   private get registryPath() { return join(this.dataDir, 'spaces.json') }
+  private partnerRoot(id: string) { return join(this.dataDir, 'partners', id.slice(8)) }
+  private workbenchRoot() { return join(this.dataDir, 'workbench') }
 
   private async load() {
     if (!this.records) {
@@ -92,16 +125,58 @@ export class Spaces extends Service {
 
   /** Synchronously return currently known mounted workspace root paths for sandbox policy checks. */
   mountedRoots(): string[] {
-    return (this.records || []).map(r => r.path).filter(Boolean)
+    return [...(this.records || []).map(r => r.path).filter(Boolean), join(this.dataDir, 'partners'), this.workbenchRoot()]
+  }
+
+  /** Synchronously look up a mounted workspace root by spaceId if already loaded. */
+  rootSync(id?: string): string | undefined {
+    if (!id) return undefined
+    if (isPartnerSpaceId(id)) return this.partnerRoot(id)
+    if (isWorkbenchSpaceId(id)) return this.workbenchRoot()
+    if (!this.records) return undefined
+    return this.records.find(r => r.id === id)?.path
   }
 
   async get(id: string) {
+    if (isPartnerSpaceId(id)) {
+      const p = this.partnerRoot(id)
+      await mkdir(p, {recursive: true})
+      const slug = id.slice(8)
+      return {
+        id,
+        name: slug === 'noe' ? 'Noe · 创作伙伴' : slug,
+        path: p,
+        mountedAt: 0,
+        openedAt: now(),
+      }
+    }
+    if (isWorkbenchSpaceId(id)) {
+      const p = this.workbenchRoot()
+      await mkdir(p, {recursive: true})
+      return {
+        id: WORKBENCH_SPACE_ID,
+        name: '创作区',
+        path: p,
+        mountedAt: 0,
+        openedAt: now(),
+      }
+    }
     const r = (await this.load()).find(s => s.id === id)
     if (!r) fail('E_NOT_FOUND', '找不到这个空间：' + id)
     return r!
   }
 
   async root(id: string) {
+    if (isPartnerSpaceId(id)) {
+      const dir = this.partnerRoot(id)
+      await mkdir(dir, {recursive: true})
+      return dir
+    }
+    if (isWorkbenchSpaceId(id)) {
+      const dir = this.workbenchRoot()
+      await mkdir(dir, {recursive: true})
+      return dir
+    }
     const r = await this.get(id)
     if (!(await exists(r.path))) fail('E_UNAVAILABLE', '空间文件夹不可用，可能已移动或断开：' + r.path)
     return r.path
@@ -129,7 +204,7 @@ export class Spaces extends Service {
       const real = await realpath(target)
       const records = await this.load()
       const already = records.find(r => r.path === real)
-      if (already) return already
+      if (already) return { ...already, alreadyMounted: true }
       for (const r of records) {
         const a = relative(r.path, real), b = relative(real, r.path)
         if (!a.startsWith('..') && !isAbsolute(a)) fail('E_CONFLICT', `该文件夹位于已挂载空间「${r.name}」之内`)
@@ -234,15 +309,23 @@ export class Spaces extends Service {
   private async deskPath(id: string) { return join(await this.privateDir(id), 'desk.json') }
 
   async desk(id: string): Promise<DeskState> {
-    return readJSON<DeskState>(await this.deskPath(id), {schema: 1, pinned: [], items: []})
+    const d = await readJSON<DeskState>(await this.deskPath(id), {schema: 1, pinned: [], items: [], stages: {}, checkouts: {}, completed: []})
+    d.stages = d.stages && typeof d.stages === 'object' ? d.stages : {}
+    d.checkouts = d.checkouts && typeof d.checkouts === 'object' ? d.checkouts : {}
+    d.completed = Array.isArray(d.completed) ? d.completed : []
+    return d
   }
 
   async deskUpdate(id: string, fn: (d: DeskState) => void) {
     return this.lock.run('desk:' + id, async () => {
       const d = await this.desk(id)
+      d.stages = d.stages && typeof d.stages === 'object' ? d.stages : {}
+      d.checkouts = d.checkouts && typeof d.checkouts === 'object' ? d.checkouts : {}
+      d.completed = Array.isArray(d.completed) ? d.completed : []
       fn(d)
       d.items = d.items.filter((x, i, a) => a.findIndex(y => y.workId === x.workId) === i).slice(0, 40)
       d.pinned = [...new Set(d.pinned)]
+      if (d.completed.length > 30) d.completed = d.completed.slice(0, 30)
       await writeJSON(await this.deskPath(id), d)
       return d
     })
@@ -255,10 +338,11 @@ export class Spaces extends Service {
     try {
       const w = watch(r.path, {recursive: true}, (_event, file) => {
         const rel = String(file || '')
-        if (!rel || rel.split(sep).some(p => p.startsWith('.'))) return
-        if (!TEXT_EXT.test(rel) && rel.includes('.')) return
+        if (!rel) return
+        const segs = rel.split(sep)
+        if (segs.some(p => p.startsWith('.') || p === 'node_modules')) return
         const p = this.pendingChanges.get(r.id) || {timer: undefined as any, paths: new Set<string>()}
-        p.paths.add(rel.split(sep).join('/'))
+        p.paths.add(segs.join('/'))
         clearTimeout(p.timer)
         p.timer = setTimeout(() => {
           this.pendingChanges.delete(r.id)

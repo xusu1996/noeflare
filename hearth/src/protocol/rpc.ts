@@ -100,6 +100,7 @@ export class Rpc extends Service {
   private pending = new Map<number, Pending>()
   private seq = 0
   private transport: Transport | null = null
+  private methodsNotifyQueued = false
   initialized = false
   clientInfo: any = null
 
@@ -112,11 +113,28 @@ export class Rpc extends Service {
     transport.onMessage(m => { void this.receive(m) })
   }
 
+  /** Broadcast updated UI-callable RPC list so the Electron host allowlist updates live. */
+  notifyMethodsChanged() {
+    if (!this.initialized || !this.transport || this.methodsNotifyQueued) return
+    this.methodsNotifyQueued = true
+    queueMicrotask(() => {
+      this.methodsNotifyQueued = false
+      const methods = this.list().filter(x => x.audience !== 'host').map(x => x.name)
+      this.notify('rpc/methodsChanged', {methods})
+    })
+  }
+
   method(name: string, handler: MethodHandler, options: MethodOptions = {}) {
     return this.ctx.effect(() => {
-      if (this.methods.has(name)) throw new Error('duplicate rpc method ' + name)
+      if (this.methods.has(name)) {
+        throw new Error('duplicate rpc method ' + name)
+      }
       this.methods.set(name, {handler, options})
-      return () => { this.methods.delete(name) }
+      this.notifyMethodsChanged()
+      return () => {
+        this.methods.delete(name)
+        this.notifyMethodsChanged()
+      }
     }, 'rpc:' + name)
   }
 
@@ -156,7 +174,7 @@ export class Rpc extends Service {
     if (entry!.options.schema) {
       try { clean = entry!.options.schema(clean) } catch (e: any) { fail('E_INVALID', `参数错误 (${method})：${e?.message || e}`) }
     }
-    return entry!.handler(clean, {method})
+    return await entry!.handler(clean, {method})
   }
 
   private async receive(msg: JsonRpcMessage) {

@@ -18,9 +18,14 @@ import {Policy} from '../agent/policy.ts'
 import {Proposals} from '../agent/proposals.ts'
 import {Memory, Skills} from '../agent/memory.ts'
 import {Prompt} from '../agent/prompt.ts'
-import {magpieURL, flash, models, geminiModels, magpieModels, magpieFlash} from '../agent/deepseek.ts'
+import {magpieURL, flash, models, geminiModels, magpieModels, magpieFlash, setProviderContextWindow, clearProviderContextWindows} from '../agent/deepseek.ts'
 import {Agent} from '../agent/loop.ts'
+import {Sandbox} from './sandbox.ts'
+import {FsEngine} from './fs-engine.ts'
+import {ExtensionHost} from './extensions.ts'
 import {McpHub, subagentMcpPlugin} from '../plugins/subagent-mcp.ts'
+import {Automation, automationPlugin} from '../plugins/automation.ts'
+import {partnersPlugin} from '../plugins/partners.ts'
 import {coreRuntimePlugin} from '../plugins/core-runtime.ts'
 import {workspaceWorksPlugin} from '../plugins/workspace-works.ts'
 import {corpusCitePlugin} from '../plugins/corpus-cite.ts'
@@ -145,6 +150,8 @@ export async function createKernel(opts: KernelOptions) {
   await ctx.plugin(Host, {credentials: opts.credentials || 'host', interactionTimeoutMs: opts.interactionTimeoutMs ?? 10 * 60 * 1000})
   await ctx.plugin(Settings, {dataDir: opts.dataDir, defaults: opts.defaults})
   await ctx.plugin(Spaces, {dataDir: opts.dataDir})
+  await ctx.plugin(Sandbox)
+  await ctx.plugin(FsEngine)
   await ctx.plugin(Catalog)
   await ctx.plugin(Works)
   await ctx.plugin(CorpusStore, {dataDir: opts.dataDir, hostDir: sharedHostDir})
@@ -153,7 +160,7 @@ export async function createKernel(opts: KernelOptions) {
 
   const allowOfflineTest = opts.defaults?.provider === 'offline'
   let settings = await ctx.settings.get()
-  const validProviders = new Set(['magpie', 'deepseek', 'gemini', ...(allowOfflineTest ? ['offline'] : [])])
+  const validProviders = new Set(['magpie', 'deepseek', 'gemini', ...(settings.customProvider?.enabled ? ['custom'] : []), ...(allowOfflineTest ? ['offline'] : [])])
   if (!validProviders.has(settings.provider)) {
     settings = await ctx.settings.update({provider: 'magpie', model: magpieFlash})
   } else if (settings.provider === 'deepseek' && ['deepseek-chat', 'deepseek-reasoner'].includes(settings.model)) {
@@ -170,12 +177,14 @@ export async function createKernel(opts: KernelOptions) {
   await ctx.plugin(Proposals)
   await ctx.plugin(Prompt)
   await ctx.plugin(Agent)
-  await ctx.plugin(McpHub, {dataDir: opts.dataDir})
+  await ctx.plugin(ExtensionHost, {dataDir: opts.dataDir})
+  await ctx.plugin(McpHub, {dataDir: opts.dataDir, version})
+  await ctx.plugin(Automation, {dataDir: opts.dataDir})
 
-  // 2. Model Provider Plugin (Magpie 128K/1M Gateway + DeepSeek Official + Gemini 1M Official)
-  await ctx.plugin({
+  // 2. Model Provider Plugin (Magpie 1M + DeepSeek Direct + Gemini Direct + Dynamic Custom OpenAI-compatible)
+  const modelProvidersPlugin = {
     name: 'plugin-model-providers',
-    inject: ['llm', 'host'],
+    inject: ['llm', 'host', 'settings'],
     apply(c: Context) {
       c.llm.register(openaiCompatible(c, {
         id: 'magpie', label: '本机网关（DeepSeek · Gemini）', baseURL: magpieURL,
@@ -189,17 +198,43 @@ export async function createKernel(opts: KernelOptions) {
         id: 'gemini', label: 'Google Gemini 官方直连', baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
         models: geminiModels, defaultModel: geminiModels[0], credential: 'gemini',
       }))
+
+      let customDispose: (() => void) | null = null
+      const syncCustomProvider = (s: KernelSettings) => {
+        if (customDispose) { customDispose(); customDispose = null }
+        clearProviderContextWindows('custom')
+        const cp = s?.customProvider
+        if (cp?.enabled && cp.baseURL && cp.models?.length) {
+          setProviderContextWindow('custom', cp.models, cp.contextWindow)
+          customDispose = c.llm.register(openaiCompatible(c, {
+            id: 'custom',
+            label: cp.label || '自定义兼容通道',
+            baseURL: cp.baseURL,
+            models: cp.models,
+            defaultModel: cp.models[0],
+            credential: cp.requiresKey ? 'custom' : undefined,
+            remote: !/^https?:\/\/(127\.0\.0\.1|localhost)/i.test(cp.baseURL),
+          }))
+        }
+      }
+      syncCustomProvider(settings)
+      c.on('settings/updated' as any, syncCustomProvider)
+      c.effect(() => () => { if (customDispose) { customDispose(); customDispose = null }; clearProviderContextWindows('custom') }, 'llm:custom-cleanup')
+
       if (allowOfflineTest) c.llm.register(scriptedProvider())
       for (const make of opts.providers || []) c.llm.register(make(c))
     },
-  })
+  }
 
-  // 3. Vertical Feature Plugins (each owns its RPC methods + Agent Tools + Prompt Sections)
+  // 3. Domain Modules mounted directly on Cordis Context
+  await ctx.plugin(modelProvidersPlugin)
   await ctx.plugin(workspaceWorksPlugin)
   await ctx.plugin(corpusCitePlugin)
   await ctx.plugin(memorySkillsPlugin)
   await ctx.plugin(researchEnvPlugin)
   await ctx.plugin(subagentMcpPlugin)
+  await ctx.plugin(automationPlugin)
+  await ctx.plugin(partnersPlugin, {dataDir: opts.dataDir})
   await ctx.plugin(coreRuntimePlugin, {version})
 
   if (opts.transport) ctx.rpc.attach(opts.transport)

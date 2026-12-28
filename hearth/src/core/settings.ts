@@ -26,6 +26,15 @@ export interface KernelPermissions {
   allowLocalFiles: boolean
 }
 
+export interface CustomProviderConfig {
+  enabled: boolean
+  label: string
+  baseURL: string
+  models: string[]
+  contextWindow: number
+  requiresKey: boolean
+}
+
 export interface KernelSettings {
   schema: 2
   policy: PolicyPreset
@@ -43,6 +52,16 @@ export interface KernelSettings {
   disabledSkills: string[]
   includeSharedSkills: boolean
   permissions: KernelPermissions
+  customProvider: CustomProviderConfig
+}
+
+const DEFAULT_CUSTOM_PROVIDER: CustomProviderConfig = {
+  enabled: false,
+  label: '自定义兼容通道 (Ollama / vLLM / OpenRouter)',
+  baseURL: 'http://127.0.0.1:11434/v1',
+  models: ['qwen3:32b'],
+  contextWindow: 131_072,
+  requiresKey: false,
 }
 
 const DEFAULT_PERMISSIONS: KernelPermissions = {
@@ -69,6 +88,7 @@ const DEFAULTS: KernelSettings = {
   disabledSkills: [],
   includeSharedSkills: true,
   permissions: DEFAULT_PERMISSIONS,
+  customProvider: DEFAULT_CUSTOM_PROVIDER,
 }
 
 /** User-tunable kernel preferences, validated on write. Secrets never live here. */
@@ -101,6 +121,11 @@ export class Settings extends Service {
         ...saved,
         schema: 2,
         autoCompactTokens,
+        customProvider: {
+          ...DEFAULT_CUSTOM_PROVIDER,
+          ...(this.defaults.customProvider || {}),
+          ...(saved.customProvider || {}),
+        },
         permissions: {
           ...DEFAULT_PERMISSIONS,
           ...(this.defaults.permissions || {}),
@@ -171,8 +196,24 @@ export class Settings extends Service {
         }
         next.permissions = merged
       }
+      if (patch.customProvider !== undefined && typeof patch.customProvider === 'object') {
+        const cp = patch.customProvider as any
+        const models = Array.isArray(cp.models)
+          ? cp.models.map((x: any) => String(x || '').trim()).filter(Boolean)
+          : (typeof cp.models === 'string' ? cp.models.split(/[,\n]/).map((x: string) => x.trim()).filter(Boolean) : next.customProvider.models)
+        const ctxWin = Number(cp.contextWindow)
+        next.customProvider = {
+          enabled: cp.enabled === undefined ? next.customProvider.enabled : Boolean(cp.enabled),
+          label: String(cp.label ?? next.customProvider.label).trim().slice(0, 64) || DEFAULT_CUSTOM_PROVIDER.label,
+          baseURL: String(cp.baseURL ?? next.customProvider.baseURL).trim().replace(/\/+$/, ''),
+          models: models.length ? models.slice(0, 20) : ['custom-model'],
+          contextWindow: Number.isFinite(ctxWin) && ctxWin >= 8192 ? Math.min(Math.round(ctxWin), 2_000_000) : next.customProvider.contextWindow,
+          requiresKey: cp.requiresKey === undefined ? next.customProvider.requiresKey : Boolean(cp.requiresKey),
+        }
+      }
       await writeJSON(this.file, next)
       this.cache = next
+      this.ctx.emit('settings/updated' as any, next)
       return next
     })
   }

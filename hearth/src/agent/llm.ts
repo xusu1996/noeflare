@@ -21,6 +21,7 @@ export interface LlmRequest {
   model?: string
   messages: ChatMessage[]
   tools?: ToolSpec[]
+  toolChoice?: 'auto' | 'none'
   temperature?: number
   maxTokens?: number
   reasoningEffort?: 'off' | 'low' | 'medium' | 'high'
@@ -52,7 +53,7 @@ export interface Provider {
 
 export interface Route { provider?: string, model?: string }
 
-const zeroUsage = (): Usage => ({promptTokens: 0, completionTokens: 0, totalTokens: 0})
+const zeroUsage = (): Usage => ({promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0, reasoningTokens: 0})
 
 /**
  * Provider registry and router. Providers are Cordis-scoped registrations, so a
@@ -111,7 +112,12 @@ export class Llm extends Service {
       const month = new Date().toISOString().slice(0, 7)
       const data = await readJSON<{schema: number, months: Record<string, Usage & {calls: number}>}>(this.usageFile, {schema: 1, months: {}})
       const m = data.months[month] || {...zeroUsage(), calls: 0}
-      m.promptTokens += u.promptTokens; m.completionTokens += u.completionTokens; m.totalTokens += u.totalTokens; m.calls++
+      m.promptTokens += u.promptTokens
+      m.completionTokens += u.completionTokens
+      m.totalTokens += u.totalTokens
+      m.cachedTokens = (m.cachedTokens || 0) + (u.cachedTokens || 0)
+      m.reasoningTokens = (m.reasoningTokens || 0) + (u.reasoningTokens || 0)
+      m.calls++
       data.months[month] = m
       await writeJSON(this.usageFile, data)
     })
@@ -152,9 +158,10 @@ export function openaiCompatible(ctx: Context, opts: {
       const isGemini = opts.id === 'gemini' || (isMagpie && modelName.startsWith('google/'))
       const effort = req.reasoningEffort || 'medium'
       const stream = !!req.onDelta
-      const buildBody = (includeReasoning: boolean) => {
-        const cleanMessages = req.messages.map(m => {
-          if (includeReasoning && (isDeepSeek || (isMagpie && modelName.startsWith('deepseek/'))) && m.reasoning_content) {
+      const buildBody = (includeReasoning: boolean, includeToolChoice: boolean) => {
+        const lastUserIdx = req.messages.map(m => m.role).lastIndexOf('user')
+        const cleanMessages = req.messages.map((m, idx) => {
+          if (includeReasoning && idx > lastUserIdx && (isDeepSeek || (isMagpie && modelName.startsWith('deepseek/'))) && m.reasoning_content) {
             return m
           }
           const {reasoning_content: _rc, ...rest} = m
@@ -181,19 +188,20 @@ export function openaiCompatible(ctx: Context, opts: {
         }
         if (req.tools?.length) {
           b.tools = req.tools.map(t => ({type: 'function', function: {name: t.name, description: t.description, parameters: t.parameters}}))
-          b.tool_choice = 'auto'
+          if (includeToolChoice) b.tool_choice = req.toolChoice || 'auto'
         }
         return b
       }
       const signal = AbortSignal.any([req.signal || new AbortController().signal, AbortSignal.timeout(opts.timeoutMs || 180000)])
       let res: Response | null = null
       let includeReasoning = true
+      let includeToolChoice = true
       for (let attempt = 0; ; attempt++) {
         try {
           res = await fetch(resolvedBase + '/chat/completions', {
             method: 'POST', signal, redirect: 'error',
             headers: {'content-type': 'application/json', ...(key ? {authorization: 'Bearer ' + key} : {})},
-            body: JSON.stringify(buildBody(includeReasoning)),
+            body: JSON.stringify(buildBody(includeReasoning, includeToolChoice)),
           })
         } catch (e: any) {
           if (req.signal?.aborted) throw new HearthError('E_CANCELLED', '已取消')
@@ -209,6 +217,11 @@ export function openaiCompatible(ctx: Context, opts: {
         // Gracefully fall back if a specific model/gateway rejects reasoning_effort or thinking fields.
         if (res.status === 400 && includeReasoning && /reasoning|thinking|unsupported|unknown/i.test(detail)) {
           includeReasoning = false
+          continue
+        }
+        // Gracefully fall back if a legacy OpenAI-compatible gateway rejects tool_choice.
+        if (res.status === 400 && includeToolChoice && /tool_choice/i.test(detail)) {
+          includeToolChoice = false
           continue
         }
         if (res.status === 402 && (isDeepSeek || isMagpie)) throw new HearthError('E_PROVIDER', opts.label + ' 的可用余额不足。')
@@ -228,9 +241,14 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
   signal?.addEventListener('abort', () => { clearTimeout(t); reject(new HearthError('E_CANCELLED', '已取消')) }, {once: true})
 })
 
-const usageOf = (u: any): Usage => ({
-  promptTokens: u?.prompt_tokens || 0, completionTokens: u?.completion_tokens || 0, totalTokens: u?.total_tokens || ((u?.prompt_tokens || 0) + (u?.completion_tokens || 0)),
-})
+export const usageOf = (u: any): Usage => {
+  const promptTokens = u?.prompt_tokens || 0
+  const completionTokens = u?.completion_tokens || 0
+  const totalTokens = u?.total_tokens || (promptTokens + completionTokens)
+  const cachedTokens = Number(u?.prompt_tokens_details?.cached_tokens ?? u?.prompt_cache_hit_tokens ?? u?.cached_tokens ?? 0) || 0
+  const reasoningTokens = Number(u?.completion_tokens_details?.reasoning_tokens ?? 0) || 0
+  return {promptTokens, completionTokens, totalTokens, cachedTokens, reasoningTokens}
+}
 
 function parseArgs(raw: string) {
   if (!raw?.trim()) return {}

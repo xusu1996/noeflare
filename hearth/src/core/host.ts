@@ -38,6 +38,7 @@ const envKeys: Record<string, string[]> = {
 export class Host extends Service {
   static inject = ['rpc']
   private waiting = new Map<string, Waiting>()
+  private memSecrets = new Map<string, string>()
   private autoAnswer: ((kind: InteractionKind, payload: any) => any) | null = null
   config: HostConfig
 
@@ -48,6 +49,7 @@ export class Host extends Service {
 
   async credential(provider: string): Promise<string | null> {
     if (this.config.credentials === 'env') {
+      if (this.memSecrets.has(provider)) return this.memSecrets.get(provider)!
       for (const k of envKeys[provider] || [`HEARTH_${provider.toUpperCase()}_API_KEY`]) {
         if (process.env[k]) return process.env[k]!
       }
@@ -60,6 +62,18 @@ export class Host extends Service {
       if (e instanceof HearthError && e.code === 'E_UNAVAILABLE') return null
       throw e
     }
+  }
+
+  async setCredential(provider: string, value: string | null): Promise<boolean> {
+    if (!provider) return false
+    const clean = value ? String(value) : ''
+    if (this.config.credentials === 'env') {
+      if (!clean) this.memSecrets.delete(provider)
+      else this.memSecrets.set(provider, clean)
+      return true
+    }
+    await this.ctx.rpc.request('host/setCredential', {provider, value: clean}, 10000)
+    return true
   }
 
   /** Send a generic request to the host (e.g. built-in browser read/open, fuel update). */

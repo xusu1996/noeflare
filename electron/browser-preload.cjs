@@ -152,20 +152,35 @@ window.addEventListener('mousedown', e => {
   if (hostEl && e.target !== hostEl) hidePill()
 }, true)
 
-// Allow host (Noe AI) to extract clean text from the currently open web page
+// Allow host (Noe AI) to extract clean text from the live mounted DOM (preserving SVG text nodes!)
 ipcRenderer.on('nf-extract-page', (_event, reqId) => {
-  const clone = document.body ? document.body.cloneNode(true) : null
-  if (clone) {
-    clone.querySelectorAll('script,style,noscript,svg,nav,footer,iframe').forEach(n => n.remove())
+  const selHost = document.getElementById('__noeflare_selection_host')
+  const prevDisplay = selHost ? selHost.style.display : ''
+  if (selHost) selHost.style.display = 'none'
+  let bodyText = ''
+  try {
+    bodyText = String(document.body?.innerText || '')
+  } finally {
+    if (selHost) selHost.style.display = prevDisplay
   }
-  const text = (clone?.innerText || document.body?.innerText || '')
+  const seenLines = new Set(bodyText.split('\n').map(l => l.trim()).filter(Boolean))
+  const svgLines = []
+  for (const el of document.querySelectorAll('svg text, svg tspan')) {
+    const t = String(el.textContent || '').replace(/\s+/g, ' ').trim()
+    if (!t || seenLines.has(t)) continue
+    seenLines.add(t)
+    svgLines.push(t)
+  }
+  const merged = [bodyText.trim(), svgLines.length ? '\n[SVG / 图表文字]\n' + svgLines.join('\n') : '']
+    .filter(Boolean)
+    .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
-    .slice(0, 16000)
+    .slice(0, 200000)
   ipcRenderer.sendToHost('nf-page-extracted', {
     reqId,
     title: document.title || location.hostname,
     url: location.href,
-    text
+    text: merged
   })
 })

@@ -27,7 +27,7 @@ const fmtWindow = (tokens?: number) => {
  */
 export const coreRuntimePlugin = {
   name: 'plugin-core-runtime',
-  inject: ['rpc', 'settings', 'agent', 'host', 'llm', 'tools', 'prompt', 'sessions'],
+  inject: ['rpc', 'settings', 'agent', 'host', 'llm', 'tools', 'prompt', 'sessions', 'sandbox'],
   apply(ctx: Context, info: {version: string}) {
     const m = (name: string, handler: (p: any) => any, description?: string) =>
       ctx.rpc.method(name, handler, {description, plugin: 'plugin-core-runtime'})
@@ -47,7 +47,13 @@ export const coreRuntimePlugin = {
           fork: true,
           micro: true,
           subagent: true,
+          continuableSubagent: true,
           mcp: true,
+          mcpHttp: true,
+          extensions: true,
+          sandbox: true,
+          automation: true,
+          resume: true,
           parallelTools: true,
           maxContextWindow: 1_048_576,
           policies: Object.keys(PRESETS),
@@ -70,6 +76,7 @@ export const coreRuntimePlugin = {
           activeEffects: fiberInfo.activeEffects,
         },
         activeRuns: ctx.agent.active(),
+        sandbox: ctx.sandbox.status(),
         settings: s,
         activeModelProfile: profile,
       }
@@ -102,6 +109,12 @@ export const coreRuntimePlugin = {
     }), '启动一次 Noe 任务，进度通过 run/* 通知推送')
 
     m('agent.cancel', p => ctx.agent.cancel(str(p.runId, 'runId')), '取消进行中的任务')
+    m('agent.resume', p => ctx.agent.resume({
+      spaceId: str(p.spaceId, 'spaceId'),
+      sessionId: str(p.sessionId, 'sessionId'),
+      route: p.route,
+      policy: p.policy,
+    }), '恢复并续跑中断的任务')
     m('agent.active', () => ctx.agent.active(), '列出进行中的任务')
     m('agent.micro', p => ctx.agent.micro({
       spaceId: str(p.spaceId, 'spaceId'),
@@ -167,11 +180,13 @@ export const coreRuntimePlugin = {
       summarize: a => `询问作者：${a.question}`,
     })
 
+    m('session.images', async p => ctx.sessions.readImageAttachments(str(p.spaceId, 'spaceId'), Array.isArray(p.files) ? p.files : []), '读取历史会话附带的图片预览')
+
     ctx.tools.register({
       name: 'todo.update',
       plugin: 'plugin-core-runtime',
       risk: 'read',
-      description: '为多步任务维护一个简短的进度清单，作者可以在界面上看到。',
+      description: '仅在明确需要 3 步以上多阶段协作的复杂任务中维护进度清单（3–12 步）；纯问答、1–2 步轻量操作或尚未定下步骤的探索阶段禁止调用，绝不硬凑清单。每完成一步及时更新状态（pending / in_progress / done）。',
       parameters: {
         type: 'object',
         required: ['items'],
@@ -181,21 +196,32 @@ export const coreRuntimePlugin = {
             maxItems: 12,
             items: {
               type: 'object',
-              required: ['text', 'done'],
+              required: ['text'],
               properties: {
                 text: {type: 'string', maxLength: 120},
                 done: {type: 'boolean'},
+                status: {type: 'string', enum: ['pending', 'in_progress', 'done']},
               },
             },
           },
         },
       },
       async run(args, t) {
-        if (t.sessionId) await ctx.sessions.append(t.spaceId, t.sessionId, [{type: 'todo', items: args.items}])
-        t.notify('run/todo', {items: args.items})
-        return {ok: true}
+        const items = (Array.isArray(args.items) ? args.items : []).map((it: any) => {
+          const status = (it.status === 'pending' || it.status === 'in_progress' || it.status === 'done')
+            ? it.status
+            : (it.done ? 'done' : 'pending')
+          return {text: String(it.text || ''), done: status === 'done', status}
+        })
+        if (t.sessionId) await ctx.sessions.append(t.spaceId, t.sessionId, [{type: 'todo', items}])
+        t.notify('run/todo', {items})
+        return {ok: true, items}
       },
-      summarize: a => `更新进度 ${a.items.filter((i: any) => i.done).length}/${a.items.length}`,
+      summarize: a => {
+        const arr = Array.isArray(a?.items) ? a.items : []
+        const doneCount = arr.filter((i: any) => i?.status === 'done' || i?.done).length
+        return `更新进度 ${doneCount}/${arr.length}`
+      },
     })
 
     // ---- base prompt sections ----
@@ -211,10 +237,14 @@ export const coreRuntimePlugin = {
       order: 40,
       plugin: 'plugin-core-runtime',
       render: (rc: RunContext) => [
-        `当前空间：${rc.spaceName}`,
-        rc.workId
-          ? `当前打开稿件：《${rc.workTitle || ''}》（workId=${rc.workId}，类型=${rc.workKind === 'script' ? '口播脚本' : rc.workKind === 'note' ? '笔记' : '文章'}${rc.workUpdatedAt ? `，最后修改 ${fmtTime(rc.workUpdatedAt)}` : ''}）`
-          : '当前处于对话态，未绑定具体稿件。需要查稿件或语料可随时调用 work_tree / corpus_list。',
+        rc.spaceId.startsWith('partner:')
+          ? '当前处于「伙伴独立交流界面」（不绑定单篇稿件）。可陪作者自由交谈、检索语料库、安排定时自动化巡检（automation_create），或调用 work_tree / work_create 在指定创作空间立项建稿。'
+          : `当前空间：${rc.spaceName}`,
+        !rc.spaceId.startsWith('partner:')
+          ? (rc.workId
+            ? `当前打开稿件：《${rc.workTitle || ''}》（workId=${rc.workId}，类型=${rc.workKind === 'script' ? '口播脚本' : rc.workKind === 'note' ? '笔记' : '文章'}${rc.workUpdatedAt ? `，最后修改 ${fmtTime(rc.workUpdatedAt)}` : ''}）`
+            : '当前处于对话态，未绑定具体稿件。需要查稿件或语料可随时调用 work_tree / corpus_list。')
+          : '',
         rc.selection?.blockIds.length ? `作者选中段落：${rc.selection.blockIds.join(', ')}（优先围绕这些段落工作）` : '',
         rc.browserUrl ? `右侧内置浏览器当前打开：${rc.browserTitle || ''} (${rc.browserUrl})，可用 browser_read 读取。` : '',
         rc.contextWindow ? `当前模型上下文容量：${fmtWindow(rc.contextWindow)} tokens。` : '',

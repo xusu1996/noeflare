@@ -53,6 +53,26 @@ export const MAGPIE_CATALOG: ModelMeta[] = MODEL_CATALOG.filter(m => m.provider 
 
 // Dynamic context overrides learned from Magpie /v1/models when gateway advertises explicit limits.
 const dynamicContextOverrides = new Map<string, number>()
+// Explicit user-configured per-provider context window overrides (e.g. custom Ollama 32K).
+const providerContextOverrides = new Map<string, number>()
+
+export function clearProviderContextWindows(providerId: string) {
+  const prefix = providerId + ':'
+  for (const key of [...providerContextOverrides.keys()]) {
+    if (key.startsWith(prefix)) providerContextOverrides.delete(key)
+  }
+}
+
+export function setProviderContextWindow(providerId: string, modelsList: string[], contextWindow: number) {
+  const win = Number(contextWindow)
+  if (!providerId || !Number.isFinite(win) || win < 8192) return
+  const rounded = Math.round(win)
+  providerContextOverrides.set(`${providerId}:*`, rounded)
+  for (const m of modelsList || []) {
+    const id = String(m || '').trim()
+    if (id) providerContextOverrides.set(`${providerId}:${id}`, rounded)
+  }
+}
 
 function extractGatewayContextWindow(entry: any): number | null {
   const candidates = [
@@ -90,10 +110,14 @@ export function resolveModelProfile(modelId?: string, providerId?: string): Cont
   const isGemini = hit ? hit.family === 'gemini' : (providerId === 'gemini' || /gemini/i.test(id))
   const legacy128k = isLegacy128kModel(id)
   const fallbackWindow = legacy128k ? 131_072 : 1_048_576
+  const providerWin = providerId
+    ? (providerContextOverrides.get(`${providerId}:${id}`) ?? providerContextOverrides.get(`${providerId}:*`))
+    : undefined
   const dynamicWin = dynamicContextOverrides.get(id)
+  const effectiveWin = providerWin ?? dynamicWin
   const shortFallback = id ? id.split('/').pop() || id : (isGemini ? 'Gemini' : 'DeepSeek')
   const base: ModelMeta = hit
-    ? (dynamicWin ? {...hit, contextWindow: dynamicWin} : hit)
+    ? (effectiveWin ? {...hit, contextWindow: effectiveWin} : hit)
     : {
         id: id || 'unknown',
         provider: (providerId === 'gemini' || providerId === 'deepseek' ? providerId : 'magpie'),
@@ -102,9 +126,9 @@ export function resolveModelProfile(modelId?: string, providerId?: string): Cont
         family: isGemini ? 'gemini' : 'deepseek',
         reasoning: true,
         vision: true,
-        contextWindow: dynamicWin || fallbackWindow,
+        contextWindow: effectiveWin || fallbackWindow,
         maxOutputTokens: legacy128k ? 16_384 : (isGemini ? 65_536 : 32_768),
-        note: (dynamicWin || fallbackWindow) >= 500_000 ? '1M 超长上下文' : '128K 上下文',
+        note: (effectiveWin || fallbackWindow) >= 500_000 ? '1M 超长上下文' : `${Math.round((effectiveWin || fallbackWindow) / 1024)}K 上下文`,
       }
   const win = base.contextWindow
   const isMillion = win >= 500_000

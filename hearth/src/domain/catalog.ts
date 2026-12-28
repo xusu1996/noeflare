@@ -44,7 +44,11 @@ export class Catalog extends Service {
 
   constructor(ctx: Context) {
     super(ctx, 'catalog')
-    ctx.on('space/changed', (id: string) => { this.dirty.add(id) })
+    ctx.on('space/changed', (id: string, paths?: string[]) => {
+      if (!Array.isArray(paths) || paths.length === 0 || paths.some(p => /\.(md|markdown|txt)$/i.test(p) || !p.includes('.'))) {
+        this.dirty.add(id)
+      }
+    })
     ctx.effect(() => () => { for (const db of this.dbs.values()) db.close(); this.dbs.clear() }, 'catalog:close')
   }
 
@@ -138,6 +142,13 @@ export class Catalog extends Service {
   async byId(spaceId: string, id: string): Promise<CatalogRow | null> {
     await this.sync(spaceId)
     const r = (await this.db(spaceId)).prepare('SELECT * FROM works WHERE id = ?').get(id)
+    return r ? this.toRow(r) : null
+  }
+
+  async byRel(spaceId: string, rel: string): Promise<CatalogRow | null> {
+    await this.sync(spaceId, true)
+    const norm = rel.replace(/\\/g, '/').replace(/^\/+/, '')
+    const r = (await this.db(spaceId)).prepare('SELECT * FROM works WHERE rel = ?').get(norm)
     return r ? this.toRow(r) : null
   }
 

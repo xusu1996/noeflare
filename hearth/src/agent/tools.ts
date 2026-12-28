@@ -1,5 +1,8 @@
 import {Context, Service} from 'cordis'
 import Schema from 'schemastery'
+import {mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 import {HearthError, toHearthError} from '../core/errors.ts'
 import {truncate} from '../core/util.ts'
 import type {ToolCall} from '../session/store.ts'
@@ -24,6 +27,10 @@ export interface ToolContext {
   selection?: {workId: string, blockIds: string[], version: string}
   /** Active model context window size in tokens (e.g. 131072 or 1048576). */
   contextWindow?: number
+  /** True inside isolated subagents: confines all fs mutations and shell cwd/writes strictly to OS temp dirs. */
+  subagentTmpOnly?: boolean
+  /** Dedicated /tmp scratch directory for the active run or subagent. */
+  scratchDir?: string
   signal: AbortSignal
   notify(method: string, params: any): void
 }
@@ -39,6 +46,8 @@ export interface ToolDef<A = any> {
   risk: Risk
   /** Optional dynamic approval check (e.g. shell.exec auto-allows safe read-only diagnostics; fs.read asks outside spaces). */
   requiresApproval?(args: A, t: ToolContext): boolean
+  /** Optional session-scoped grant key. Return null to forbid session-wide persistent approval for this call. */
+  sessionGrantKey?(args: A, t: ToolContext): string | null
   timeoutMs?: number
   available?(t: ToolContext): boolean
   run(args: A, t: ToolContext): Promise<any>
@@ -62,9 +71,62 @@ export type JsonSchema = {
 export interface ToolOutcome {
   ok: boolean
   result?: any
+  images?: {dataUrl: string, name?: string}[]
   error?: string
   denied?: boolean
   summary: string
+}
+
+const SPILL_DIR = join(tmpdir(), 'noeflare-tool-spill')
+const SPILL_MAX_AGE_MS = 24 * 60 * 60 * 1000
+let lastSpillCleanupAt = 0
+
+function cleanupOldSpillFiles() {
+  const now = Date.now()
+  if (now - lastSpillCleanupAt < 10 * 60 * 1000) return
+  lastSpillCleanupAt = now
+  try {
+    for (const name of readdirSync(SPILL_DIR)) {
+      const full = join(SPILL_DIR, name)
+      const st = statSync(full)
+      if (now - st.mtimeMs > SPILL_MAX_AGE_MS) unlinkSync(full)
+    }
+  } catch {}
+}
+
+/**
+ * Unified Spill-to-File boundary (DeepSeek Harness pattern):
+ * Whenever a tool output exceeds `cap`, persist the complete original text
+ * to a temp file and return head + omitted marker + tail + absolute path
+ * so the model can inspect any section via `fs_read(path, offset, limit)`
+ * without losing content or bloating the context window.
+ */
+export function spillTextIfNeeded(
+  kind: string,
+  text: string,
+  cap: number,
+): {text: string, truncated: boolean, spillPath?: string} {
+  const raw = String(text ?? '')
+  if (!cap || raw.length <= cap) return {text: raw, truncated: false}
+  let spillPath: string | undefined
+  try {
+    mkdirSync(SPILL_DIR, {recursive: true})
+    cleanupOldSpillFiles()
+    const safeKind = String(kind || 'tool').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)
+    spillPath = join(SPILL_DIR, `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 7)}-${safeKind}.txt`)
+    writeFileSync(spillPath, raw, 'utf8')
+  } catch {}
+  const headLen = Math.max(200, Math.floor(cap * 0.65))
+  const tailLen = Math.max(100, Math.floor(cap * 0.30))
+  const omitted = Math.max(0, raw.length - headLen - tailLen)
+  const hint = spillPath
+    ? `\n\n...[中间省略 ${omitted} 字符；完整原文已保存至: ${spillPath}，可用 fs_read(path, offset, limit) 分段精读]...\n\n`
+    : `\n\n...[中间省略 ${omitted} 字符]...\n\n`
+  return {
+    text: raw.slice(0, headLen) + hint + raw.slice(raw.length - tailLen),
+    truncated: true,
+    spillPath,
+  }
 }
 
 const LEGACY_TOOL_ALIASES: Record<string, string> = {
@@ -114,7 +176,12 @@ export function validate(schema: JsonSchema, value: any, path = '参数'): {valu
   }
   if (t === 'string') {
     if (typeof value !== 'string') return {value, error: `${path} 应为字符串`}
-    if (schema.maxLength && value.length > schema.maxLength) return {value, error: `${path} 过长（上限 ${schema.maxLength}）`}
+    if (schema.maxLength && value.length > schema.maxLength) {
+      if (path === '参数.command') {
+        return {value, error: `${path} 过长（上限 ${schema.maxLength}）；如需创建或修改代码/SVG/HTML/文本文件，请改用 fs_write、fs_edit 或 fs_patch 工具，不要通过 shell_exec 写入长内容。`}
+      }
+      return {value, error: `${path} 过长（上限 ${schema.maxLength}）`}
+    }
   } else if (t === 'number' || t === 'integer') {
     const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value
     if (typeof n !== 'number' || Number.isNaN(n) || (t === 'integer' && !Number.isInteger(n))) return {value, error: `${path} 应为${t === 'integer' ? '整数' : '数字'}`}
@@ -141,7 +208,9 @@ export class Tools extends Service {
 
   register(def: ToolDef) {
     return this.ctx.effect(() => {
-      if (this.defs.has(def.name)) throw new Error('duplicate tool ' + def.name)
+      if (this.defs.has(def.name)) {
+        throw new Error('duplicate tool ' + def.name)
+      }
       this.defs.set(def.name, def)
       return () => { this.defs.delete(def.name) }
     }, 'tool:' + def.name)
@@ -197,15 +266,46 @@ export class Tools extends Service {
       }
     }
     const authorized = await this.ctx.policy.authorize(def, cleanArgs, t, call.id)
-    if (!authorized) return {ok: false, denied: true, error: '用户或策略拒绝了这次操作。不要重试同样的操作，换一种方式或询问用户。', summary: `${name} 被拒绝`}
+    if (!authorized) {
+      const msg = t.subagentTmpOnly
+        ? '子智能体不支持交互审批：仅允许只读访问已挂载工作区及在 /tmp 临时目录读写和运行常规脚本（正式文稿请交回主智能体创建）。'
+        : '用户或策略拒绝了这次操作。不要重试同样的操作，换一种方式或询问用户。'
+      return {ok: false, denied: true, error: msg, summary: `${name} 被拒绝`}
+    }
     const timeout = AbortSignal.timeout(def.timeoutMs || 60000)
     const signal = AbortSignal.any([t.signal, timeout])
     try {
-      const result = await Promise.race([
+      const rawResult = await Promise.race([
         def.run(cleanArgs, {...t, signal}),
         new Promise((_, reject) => signal.addEventListener('abort', () => reject(new HearthError(t.signal.aborted ? 'E_CANCELLED' : 'E_LIMIT', t.signal.aborted ? '已取消' : '工具执行超时')), {once: true})),
       ])
-      return {ok: true, result, summary: def.summarize?.(cleanArgs, result) || name}
+      // Strip multimodal image payloads onto ToolOutcome.images so base64 never pollutes JSONL logs
+      let result = rawResult
+      let images: {dataUrl: string, name?: string}[] | undefined
+      if (rawResult && typeof rawResult === 'object' && Array.isArray((rawResult as any).__toolImages)) {
+        const {__toolImages, ...rest} = rawResult as any
+        const valid = __toolImages.filter((im: any) => typeof im?.dataUrl === 'string' && /^data:image\//i.test(im.dataUrl))
+        if (valid.length) images = valid
+        result = rest
+      }
+      // Detect explicit tool-level failure payloads (e.g. shell.exec non-zero exitCode, MCP isError)
+      const innerFailed = !!(result && typeof result === 'object' && !Array.isArray(result) && (result as any).ok === false)
+      if (innerFailed) {
+        const rAny = result as any
+        const rawErr =
+          (typeof rAny.error === 'string' && rAny.error.trim()) ||
+          (typeof rAny.output === 'string' && rAny.output.trim()) ||
+          (typeof rAny.content === 'string' && rAny.content.trim()) ||
+          `${name} 执行失败`
+        return {
+          ok: false,
+          result,
+          error: truncate(rawErr, 2000),
+          ...(images ? {images} : {}),
+          summary: def.summarize?.(cleanArgs, result) || `${name} 失败`,
+        }
+      }
+      return {ok: true, result, ...(images ? {images} : {}), summary: def.summarize?.(cleanArgs, result) || name}
     } catch (e) {
       const err = toHearthError(e)
       if (err.code === 'E_CANCELLED') throw err
