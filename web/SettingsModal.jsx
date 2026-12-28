@@ -1,15 +1,22 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Search, Cpu, Palette, Puzzle, Wrench, HardDrive, RefreshCw } from 'lucide-react'
+import * as Dialog from '@radix-ui/react-dialog'
+import {
+  ArrowLeft, Search, Cpu, Palette, Puzzle, Wrench, HardDrive, RefreshCw,
+  Globe, Bot, ExternalLink, QrCode, MessageCircle, MessageSquare, Users,
+  X, ChevronDown, ChevronRight, CheckCircle2, AlertCircle, Send, Unplug,
+  SlidersHorizontal, RotateCw,
+} from 'lucide-react'
 import { IconSettings, IconNoeSpark } from './AppIcon.jsx'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { dialog, toast } from './ui.js'
 import { getSplashPrefs } from './splash-themes.js'
 import { notifyWorkbench } from './workbench/store.js'
+import { SegmentedControl } from './Primitives.jsx'
 import { SettingsGeneralTab, SettingsAppearanceTab } from './SettingsGeneralTab.jsx'
 import { SettingsAiTab } from './SettingsAiTab.jsx'
 import { SettingsMemoryTab, SettingsSkillsTab } from './SettingsSkillsMemoryTab.jsx'
-import { SettingsToolsTab } from './SettingsExtensions.jsx'
+import { SettingsToolsTab, Toggle } from './SettingsExtensions.jsx'
 
 const TABS = [
   ['general', '通用', IconSettings, '账号 名称 简介 步骤 折叠 收起 快捷键 录屏 OCR 权限'],
@@ -19,12 +26,29 @@ const TABS = [
   ['plugins', '插件', Puzzle, '插件 技能 skill SKILL.md 飞书 QQ 邮箱 开关 导入 自定义 共享'],
   ['tools', '工具', Wrench, '工具 MCP 外部 内置 浏览器 联网 搜索 命令 终端 文件 语料 备注 权限 自主 协作'],
   ['storage', '存储空间', HardDrive, '存储 数据 目录 Obsidian 导出 副本 通道 版本'],
+  ['auto', '自动操作', Globe, '自动操作 浏览器 ego lite 分发 多平台 登录 公众号 知乎 小红书 微博 X publish'],
+  ['im', 'IM 机器人', Bot, 'IM 机器人 微信 扫码 iLink 飞书 Lark 企业微信 Webhook 路由 双模 imbots'],
+]
+
+const PUBLISH_PLATFORMS = [
+  { id: 'wechat_mp', name: '微信公众号', short: '公众号', desc: '创作者后台图文草稿与封面编辑页', color: '#07c160' },
+  { id: 'zhihu', name: '知乎专栏', short: '知乎', desc: '专栏文章撰写与排版编辑页', color: '#0066ff' },
+  { id: 'xiaohongshu', name: '小红书图文', short: '小红书', desc: '创作者服务平台图文笔记编辑页', color: '#ff2442' },
+  { id: 'weibo', name: '微博', short: '微博', desc: '微博网页端长文与短图文发布页', color: '#e6162d' },
+  { id: 'x', name: 'X', short: 'X', desc: 'X / Twitter 网页端帖子撰写页', color: '#2b2b2e' },
+]
+
+const FEISHU_DOMAINS = [
+  { value: 'https://open.feishu.cn', label: '飞书（国内）' },
+  { value: 'https://open.larksuite.com', label: 'Lark（国际）' },
 ]
 
 function resolveTabAlias(raw) {
   if (raw === 'skills') return { tab: 'plugins', pluginsMode: 'skills' }
   if (raw === 'privacy') return { tab: 'tools' }
   if (raw === 'capture') return { tab: 'storage' }
+  if (raw === 'publish') return { tab: 'auto' }
+  if (raw === 'imbots') return { tab: 'im' }
   if (TABS.some(t => t[0] === raw)) return { tab: raw }
   return { tab: 'general' }
 }
@@ -555,8 +579,1100 @@ export function SettingsView({ initialTab = 'general', onClose }) {
               </>
             )
           })()}
+          {tab === 'auto' && <SettingsAutoTab />}
+
+          {tab === 'im' && <SettingsImTab />}
         </div>
       </main>
     </div>
+  )
+}
+
+function normalizePublishStatus(raw) {
+  const s = raw && typeof raw === 'object' ? raw : {}
+  const target = ['auto', 'ego', 'builtin'].includes(s.target) ? s.target : 'auto'
+  return {
+    enabled: s.enabled !== false,
+    target,
+    taskSpaceName: s.taskSpaceName || 'noeflare-publish',
+    egoAvailable: Boolean(s.egoAvailable),
+    egoPath: typeof s.egoPath === 'string' ? s.egoPath : '',
+    platforms: s.platforms || null,
+  }
+}
+
+function SettingsAutoTab() {
+  const [status, setStatus] = useState(() => normalizePublishStatus(null))
+  const [loading, setLoading] = useState(false)
+  const [degraded, setDegraded] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [openingId, setOpeningId] = useState('')
+
+  const refresh = useCallback(async () => {
+    if (!noe.connected) {
+      setDegraded('当前尚未连接到 Hearth 内核，浏览器分发状态将在连接后自动同步。')
+      return
+    }
+    setLoading(true)
+    try {
+      const res = await noe.request('publish.status')
+      setStatus(normalizePublishStatus(res))
+      setDegraded('')
+    } catch (e) {
+      setDegraded(e?.message || '浏览器分发服务暂不可用，请确认后端已启用。')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    refresh()
+  }, [refresh])
+
+  const updateConfig = async patch => {
+    const prev = status
+    setStatus(s => ({ ...s, ...patch }))
+    if (!noe.connected) {
+      toast('Hearth 未连接，暂时无法保存设置')
+      setStatus(prev)
+      return
+    }
+    setSaving(true)
+    try {
+      const res = await noe.request('publish.configure', patch)
+      if (res && typeof res === 'object') setStatus(normalizePublishStatus(res))
+      setDegraded('')
+    } catch (e) {
+      setStatus(prev)
+      toast(e?.message || '保存浏览器分发配置失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const openPlatform = async (platformId, label, buttonKey = platformId) => {
+    if (!noe.connected) {
+      toast('Hearth 未连接，无法打开浏览器页面')
+      return
+    }
+    setOpeningId(buttonKey)
+    try {
+      await noe.request('publish.openPlatform', { platformId })
+      toast(`已打开${label}`)
+    } catch (e) {
+      toast(e?.message || `打开${label}失败`)
+    } finally {
+      setOpeningId('')
+    }
+  }
+
+  const remoteList = Array.isArray(status.platforms) ? status.platforms : null
+  const remoteMap = !remoteList && status.platforms && typeof status.platforms === 'object' ? status.platforms : null
+
+  const platforms = PUBLISH_PLATFORMS.map(base => {
+    const remote = remoteList
+      ? remoteList.find(p => (p?.id || p?.platformId) === base.id)
+      : remoteMap?.[base.id]
+    return {
+      ...base,
+      name: remote?.name || base.name,
+      url: remote?.loginUrl || remote?.url || '',
+      ready: remote?.ready === true || remote?.loggedIn === true,
+      disabled: remote?.enabled === false,
+    }
+  })
+
+  return (
+    <>
+      <h2 className="nf-sec-title">自动操作</h2>
+      <p className="nf-sec-intro">通过浏览器自动化协助多平台半自动分发与草稿填充，不接管你的系统鼠标或键盘。</p>
+
+      {degraded && (
+        <div className="nf-auto-notice" role="status">
+          <AlertCircle size={14} />
+          <span>{degraded}</span>
+          <button type="button" className="nf-btn-soft" disabled={loading} onClick={refresh}>重试</button>
+        </div>
+      )}
+
+      <div className="nf-card">
+        <div className="nf-card-row">
+          <div className="nf-card-meta">
+            <span className="nf-label">启用半自动多平台分发</span>
+            <span className="nf-desc">在写作工作台开启「分发」入口，清理引用标记后一键填充到各平台草稿页</span>
+          </div>
+          <Toggle
+            checked={status.enabled}
+            label="启用半自动多平台分发"
+            onChange={v => updateConfig({ enabled: v })}
+          />
+        </div>
+        <div className="nf-card-row">
+          <div className="nf-card-meta">
+            <span className="nf-label">浏览器引擎</span>
+            <span className="nf-desc">优先复用 ego lite 登录态，不可用时自动回退到内置浏览器</span>
+          </div>
+          <SegmentedControl
+            ariaLabel="浏览器引擎"
+            value={status.target}
+            onChange={v => { if (!saving) updateConfig({ target: v }) }}
+            options={[
+              ['auto', '自动优先'],
+              ['ego', '仅 ego lite'],
+              ['builtin', '仅内置浏览器'],
+            ]}
+          />
+        </div>
+      </div>
+
+      <h3 className="nf-group-label">浏览器环境</h3>
+      <div className="nf-card">
+        <div className="nf-card-row">
+          <div className="nf-auto-ego-wrap">
+            <span className={'nf-auto-ego-ico' + (status.egoAvailable ? ' ok' : '')}>
+              <Globe size={16} />
+            </span>
+            <div className="nf-card-meta">
+              <div className="nf-auto-title-line">
+                <span className="nf-label">ego lite 浏览器</span>
+                <span className={'nf-status-dot' + (status.egoAvailable ? ' ok' : '')}>
+                  {loading && !degraded ? '探测中…' : (status.egoAvailable ? '已检测到' : '未安装')}
+                </span>
+              </div>
+              <span className="nf-desc">
+                {status.egoAvailable
+                  ? (status.egoPath ? <code>{status.egoPath}</code> : `已就绪 · 任务空间 ${status.taskSpaceName}`)
+                  : '未在本机检测到 ego-browser；仍可使用内置浏览器完成草稿填充与剪贴板兜底'}
+              </span>
+            </div>
+          </div>
+          <div className="nf-auto-acts">
+            <button
+              type="button"
+              className={'nf-storage-refresh' + (loading ? ' is-spinning' : '')}
+              title="重新探测浏览器环境"
+              aria-label="重新探测浏览器环境"
+              disabled={loading}
+              onClick={refresh}
+            >
+              <RefreshCw size={14} />
+            </button>
+            <button
+              type="button"
+              className="nf-btn-soft"
+              disabled={!!openingId}
+              onClick={() => openPlatform('wechat_mp', '创作者登录空间', 'space')}
+            >
+              <ExternalLink size={13} />
+              <span>{openingId === 'space' ? '打开中…' : '打开创作者登录空间'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <h3 className="nf-group-label">平台登录就绪</h3>
+      <div className="nf-card">
+        {platforms.map(p => (
+          <div key={p.id} className="nf-card-row nf-auto-plat-row">
+            <div className="nf-auto-plat-main">
+              <span className="nf-auto-plat-badge" style={{ background: `color-mix(in srgb, ${p.color} 12%, transparent)`, color: p.color }}>
+                {p.short.slice(0, 2)}
+              </span>
+              <div className="nf-card-meta">
+                <div className="nf-auto-title-line">
+                  <span className="nf-label">{p.name}</span>
+                  {p.ready && <span className="nf-status-dot ok">已就绪</span>}
+                </div>
+                <span className="nf-desc">{p.desc}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="nf-btn-soft"
+              disabled={!!openingId}
+              onClick={() => openPlatform(p.id, `${p.name}登录页`)}
+            >
+              <ExternalLink size={13} />
+              <span>{openingId === p.id ? '打开中…' : '打开登录 / 校验页'}</span>
+            </button>
+          </div>
+        ))}
+      </div>
+
+      <p className="nf-auto-footnote">仅自动填充草稿，不会替你点击最终发布按钮</p>
+    </>
+  )
+}
+
+function normalizeImStatus(raw) {
+  const s = raw && typeof raw === 'object' ? raw : {}
+  const routing = s.routing && typeof s.routing === 'object' ? s.routing : {}
+  const channels = s.channels && typeof s.channels === 'object' ? s.channels : {}
+  const wx = s.wechat || channels.wechat || {}
+  const fs = s.feishu || channels.feishu || {}
+  const wc = s.wecom || channels.wecom || {}
+  const mode = ['dual', 'corpus_only', 'chat_only'].includes(routing.mode || s.mode)
+    ? (routing.mode || s.mode)
+    : 'dual'
+  return {
+    routing: {
+      mode,
+      defaultTag: String(routing.defaultTag ?? s.defaultTag ?? ''),
+    },
+    wechat: {
+      connected: Boolean(wx.connected || wx.loggedIn || wx.bound || wx.hasToken || wx.accountId),
+      enabled: Boolean(wx.enabled),
+      running: Boolean(wx.running || wx.polling),
+      ownerUserId: String(wx.ownerUserId || wx.accountId || ''),
+      expired: Boolean(wx.expired || wx.sessionExpired),
+      error: String(wx.error || wx.lastError || ''),
+    },
+    feishu: {
+      connected: Boolean(fs.connected || fs.running),
+      configured: Boolean(fs.configured || fs.appId || fs.hasSecret),
+      enabled: Boolean(fs.enabled),
+      appId: String(fs.appId || ''),
+      domain: String(fs.domain || 'https://open.feishu.cn'),
+      allowedOpenIds: Array.isArray(fs.allowedOpenIds)
+        ? fs.allowedOpenIds
+        : (typeof fs.allowedOpenIds === 'string' && fs.allowedOpenIds.trim()
+            ? fs.allowedOpenIds.split(/[\s,;，；]+/).filter(Boolean)
+            : []),
+      hasSecret: Boolean(fs.hasSecret || fs.configured),
+      reusedPluginSecret: Boolean(fs.reusedPluginSecret || fs.usingPluginSecret),
+      error: String(fs.error || fs.lastError || ''),
+    },
+    wecom: {
+      configured: Boolean(wc.configured || wc.hasWebhook || wc.enabled),
+      enabled: Boolean(wc.enabled),
+      webhookHint: String(wc.webhookHint || wc.maskedUrl || ''),
+      error: String(wc.error || wc.lastError || ''),
+    },
+    recentLogs: Array.isArray(s.recentLogs) ? s.recentLogs : [],
+  }
+}
+
+function qrImageSrc(qr) {
+  if (!qr) return ''
+  if (typeof qr.qrDataUrl === 'string' && qr.qrDataUrl.trim()) return qr.qrDataUrl
+  if (typeof qr.qrSvg === 'string' && qr.qrSvg.trim()) {
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(qr.qrSvg)}`
+  }
+  return ''
+}
+
+function formatLogTime(val) {
+  if (!val) return ''
+  const dObj = typeof val === 'number' ? new Date(val) : new Date(String(val))
+  if (Number.isNaN(dObj.getTime())) return String(val)
+  return dObj.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+function channelLabel(ch) {
+  if (ch === 'wechat') return '个人微信'
+  if (ch === 'feishu') return '飞书'
+  if (ch === 'wecom') return '企业微信'
+  return String(ch || '消息')
+}
+
+function SettingsImTab() {
+  const [status, setStatus] = useState(() => normalizeImStatus(null))
+  const [defaultTag, setDefaultTag] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [degraded, setDegraded] = useState('')
+  const [busyAction, setBusyAction] = useState('')
+  const [logsOpen, setLogsOpen] = useState(false)
+
+  // WeChat QR modal state
+  const [wxModalOpen, setWxModalOpen] = useState(false)
+  const [wxQr, setWxQr] = useState(null)
+  const [wxQrState, setWxQrState] = useState('idle') // idle | loading | wait | scaned | confirmed | expired | error
+  const [wxQrMsg, setWxQrMsg] = useState('')
+  const qrTimerRef = useRef(null)
+  const qrEpochRef = useRef(0)
+
+  // Feishu modal state
+  const [feishuOpen, setFeishuOpen] = useState(false)
+  const [feishuForm, setFeishuForm] = useState({
+    appId: '',
+    appSecret: '',
+    domain: 'https://open.feishu.cn',
+    allowedOpenIdsText: '',
+  })
+
+  // WeCom modal state
+  const [wecomOpen, setWecomOpen] = useState(false)
+  const [wecomUrl, setWecomUrl] = useState('')
+
+  const applyStatus = useCallback(raw => {
+    const next = normalizeImStatus(raw)
+    setStatus(next)
+    setDefaultTag(next.routing.defaultTag)
+    setDegraded('')
+  }, [])
+
+  const refresh = useCallback(async () => {
+    if (!noe.connected) {
+      setDegraded('当前尚未连接到 Hearth 内核，IM 机器人状态将在连接后自动同步。')
+      return
+    }
+    setLoading(true)
+    try {
+      const res = await noe.request('im.status')
+      applyStatus(res)
+    } catch (e) {
+      setDegraded(e?.message || 'IM 机器人服务暂不可用，请确认后端已启用。')
+    } finally {
+      setLoading(false)
+    }
+  }, [applyStatus])
+
+  const stopQrPolling = useCallback(() => {
+    qrEpochRef.current += 1
+    if (qrTimerRef.current) {
+      clearTimeout(qrTimerRef.current)
+      qrTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    refresh()
+    const onImUpdated = e => {
+      const detail = e?.detail
+      if (detail && typeof detail === 'object' && (detail.wechat || detail.feishu || detail.wecom || detail.routing)) {
+        applyStatus(detail)
+      } else {
+        refresh()
+      }
+    }
+    window.addEventListener('nf-im-updated', onImUpdated)
+    return () => {
+      window.removeEventListener('nf-im-updated', onImUpdated)
+      stopQrPolling()
+    }
+  }, [refresh, applyStatus, stopQrPolling])
+
+  const pollWechatQr = useCallback((qrcode, epoch) => {
+    qrTimerRef.current = setTimeout(async () => {
+      if (epoch !== qrEpochRef.current) return
+      try {
+        const res = await noe.request('im.wechatPollQr', { qrcode })
+        if (epoch !== qrEpochRef.current) return
+        const st = String(res?.status || 'wait').toLowerCase()
+        if (st === 'confirmed' || st === 'bound' || st === 'ok') {
+          stopQrPolling()
+          setWxQrState('confirmed')
+          setWxQrMsg('已绑定，后台长轮询已启动')
+          toast('个人微信已成功绑定')
+          refresh()
+          return
+        }
+        if (st === 'expired') {
+          stopQrPolling()
+          setWxQrState('expired')
+          setWxQrMsg('二维码已过期，请点击重试重新获取')
+          return
+        }
+        if (st === 'scaned' || st === 'scanned' || st === 'confirming') {
+          setWxQrState('scaned')
+          setWxQrMsg('已在手机扫码，请在手机上点击确认登录')
+        } else {
+          setWxQrState('wait')
+          setWxQrMsg('请使用微信扫描上方二维码')
+        }
+        pollWechatQr(qrcode, epoch)
+      } catch (e) {
+        if (epoch !== qrEpochRef.current) return
+        setWxQrState('wait')
+        setWxQrMsg(e?.message ? `等待响应：${e.message}` : '等待扫码中…')
+        pollWechatQr(qrcode, epoch)
+      }
+    }, 2000)
+  }, [stopQrPolling, refresh])
+
+  const startWechatQr = useCallback(async () => {
+    stopQrPolling()
+    const epoch = qrEpochRef.current
+    if (!noe.connected) {
+      setWxQrState('error')
+      setWxQrMsg('Hearth 未连接，暂时无法获取二维码')
+      return
+    }
+    setWxQr(null)
+    setWxQrState('loading')
+    setWxQrMsg('正在获取登录二维码…')
+    try {
+      const res = await noe.request('im.wechatStartQr')
+      if (epoch !== qrEpochRef.current) return
+      const qrcode = res?.qrcode || ''
+      const src = qrImageSrc(res)
+      if (!qrcode || !src) {
+        setWxQrState('error')
+        setWxQrMsg('未返回有效二维码，请稍后重试')
+        return
+      }
+      setWxQr(res)
+      setWxQrState('wait')
+      setWxQrMsg('请使用微信扫描上方二维码')
+      pollWechatQr(qrcode, epoch)
+    } catch (e) {
+      if (epoch !== qrEpochRef.current) return
+      setWxQrState('error')
+      setWxQrMsg(e?.message || '获取二维码失败，请重试')
+    }
+  }, [stopQrPolling, pollWechatQr])
+
+  const openWechatModal = () => {
+    setWxModalOpen(true)
+    startWechatQr()
+  }
+
+  const closeWechatModal = () => {
+    stopQrPolling()
+    setWxModalOpen(false)
+  }
+
+  const updateRouting = async patch => {
+    if (!noe.connected) {
+      toast('Hearth 未连接，无法保存路由策略')
+      return
+    }
+    const next = {
+      mode: patch.mode ?? status.routing.mode,
+      defaultTag: (patch.defaultTag ?? defaultTag).trim(),
+    }
+    setBusyAction('routing')
+    try {
+      const res = await noe.request('im.updateRouting', next)
+      if (res && typeof res === 'object' && (res.routing || res.wechat || res.feishu || res.wecom)) {
+        applyStatus(res)
+      } else {
+        setStatus(s => ({ ...s, routing: next }))
+        setDefaultTag(next.defaultTag)
+      }
+      toast('已保存消息路由策略')
+    } catch (e) {
+      toast(e?.message || '保存路由策略失败')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const toggleWechat = async enabled => {
+    if (!noe.connected) return toast('Hearth 未连接')
+    setBusyAction('wx-toggle')
+    try {
+      const res = await noe.request('im.wechatToggle', { enabled })
+      if (res && typeof res === 'object' && res.wechat) applyStatus(res)
+      else await refresh()
+      toast(enabled ? '已启用个人微信机器人' : '已暂停个人微信机器人')
+    } catch (e) {
+      toast(e?.message || '切换微信状态失败')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const disconnectWechat = async () => {
+    const ok = await dialog('断开个人微信？', '将清除本机钥匙串中的微信登录凭证并停止后台长轮询，之后需要重新扫码绑定。', '确认断开')
+    if (!ok) return
+    setBusyAction('wx-disconnect')
+    try {
+      await noe.request('im.wechatDisconnect')
+      await refresh()
+      toast('已断开个人微信')
+    } catch (e) {
+      toast(e?.message || '断开失败')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const openFeishuModal = () => {
+    setFeishuForm({
+      appId: status.feishu.appId || '',
+      appSecret: '',
+      domain: FEISHU_DOMAINS.some(x => x.value === status.feishu.domain)
+        ? status.feishu.domain
+        : 'https://open.feishu.cn',
+      allowedOpenIdsText: (status.feishu.allowedOpenIds || []).join(', '),
+    })
+    setFeishuOpen(true)
+  }
+
+  const saveFeishu = async () => {
+    const appId = feishuForm.appId.trim()
+    if (!appId) return toast('请填写飞书 App ID')
+    const allowedOpenIds = feishuForm.allowedOpenIdsText
+      .split(/[\s,;，；]+/)
+      .map(s => s.trim())
+      .filter(Boolean)
+    const payload = {
+      appId,
+      domain: feishuForm.domain,
+      allowedOpenIds,
+      enabled: true,
+    }
+    if (feishuForm.appSecret.trim()) payload.appSecret = feishuForm.appSecret.trim()
+    setBusyAction('feishu-save')
+    try {
+      await noe.request('im.feishuSave', payload)
+      setFeishuOpen(false)
+      await refresh()
+      toast('已保存飞书 / Lark 机器人配置')
+    } catch (e) {
+      toast(e?.message || '保存飞书配置失败')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const disconnectFeishu = async () => {
+    const ok = await dialog('断开飞书 / Lark？', '将断开长连接并移除 IM 专用密钥（不影响已安装的飞书插件）。', '确认断开')
+    if (!ok) return
+    setBusyAction('feishu-disconnect')
+    try {
+      await noe.request('im.feishuDisconnect')
+      setFeishuOpen(false)
+      await refresh()
+      toast('已断开飞书 / Lark 机器人')
+    } catch (e) {
+      toast(e?.message || '断开失败')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const openWecomModal = () => {
+    setWecomUrl('')
+    setWecomOpen(true)
+  }
+
+  const saveWecom = async () => {
+    const webhookUrl = wecomUrl.trim()
+    if (!webhookUrl && !status.wecom.configured) return toast('请填写企业微信群机器人 Webhook URL')
+    if (!webhookUrl) {
+      setWecomOpen(false)
+      return
+    }
+    setBusyAction('wecom-save')
+    try {
+      await noe.request('im.wecomSave', { webhookUrl, enabled: true })
+      setWecomOpen(false)
+      setWecomUrl('')
+      await refresh()
+      toast('已安全保存企业微信 Webhook')
+    } catch (e) {
+      toast(e?.message || '保存企业微信配置失败')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const testWecom = async () => {
+    const webhookUrl = wecomUrl.trim()
+    if (!webhookUrl && !status.wecom.configured) return toast('请先填写 Webhook URL')
+    setBusyAction('wecom-test')
+    try {
+      await noe.request('im.wecomTest', webhookUrl ? { webhookUrl } : {})
+      toast('已发送测试消息到企业微信群')
+    } catch (e) {
+      toast(e?.message || '测试消息发送失败')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const disconnectWecom = async () => {
+    const ok = await dialog('断开企业微信？', '将清除钥匙串中的群机器人 Webhook 地址。', '确认断开')
+    if (!ok) return
+    setBusyAction('wecom-disconnect')
+    try {
+      await noe.request('im.wecomDisconnect')
+      setWecomOpen(false)
+      await refresh()
+      toast('已断开企业微信群机器人')
+    } catch (e) {
+      toast(e?.message || '断开失败')
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const wxImg = qrImageSrc(wxQr)
+  const wxConnected = status.wechat.connected && !status.wechat.expired
+  const fsConnected = status.feishu.connected
+  const fsConfigured = status.feishu.configured
+  const wcConfigured = status.wecom.configured
+  const logs = status.recentLogs
+
+  return (
+    <>
+      <div className="nf-sec-head-row">
+        <h2 className="nf-sec-title" style={{ margin: 0 }}>IM 机器人</h2>
+        <button
+          type="button"
+          className={'nf-storage-refresh' + (loading ? ' is-spinning' : '')}
+          title="刷新连接状态"
+          aria-label="刷新连接状态"
+          disabled={loading}
+          onClick={refresh}
+        >
+          <RefreshCw size={14} />
+        </button>
+      </div>
+      <p className="nf-sec-intro">零服务器直连手机微信、飞书与企业微信群，随时摘录语料或与 Noe 对话。所有凭证仅存于本机系统钥匙串。</p>
+
+      {degraded && (
+        <div className="nf-auto-notice" role="status">
+          <AlertCircle size={14} />
+          <span>{degraded}</span>
+          <button type="button" className="nf-btn-soft" disabled={loading} onClick={refresh}>重试</button>
+        </div>
+      )}
+
+      <h3 className="nf-group-label">消息路由策略</h3>
+      <div className="nf-card">
+        <div className="nf-card-row">
+          <div className="nf-card-meta">
+            <span className="nf-label">收到消息时</span>
+            <span className="nf-desc">
+              {status.routing.mode === 'dual' && '以 #、摘：、语料：开头或纯链接自动入库，其余消息对话 Noe'}
+              {status.routing.mode === 'corpus_only' && '所有入站消息均直接收入语料库'}
+              {status.routing.mode === 'chat_only' && '所有入站消息均转发给 Noe 当前会话'}
+            </span>
+          </div>
+          <SegmentedControl
+            ariaLabel="消息路由策略"
+            value={status.routing.mode}
+            onChange={mode => updateRouting({ mode })}
+            options={[
+              ['dual', '双模自动分流'],
+              ['corpus_only', '仅收语料'],
+              ['chat_only', '仅对话 Noe'],
+            ]}
+          />
+        </div>
+        <div className="nf-card-row">
+          <div className="nf-card-meta">
+            <span className="nf-label">默认语料标签</span>
+            <span className="nf-desc">通过 IM 收入语料时自动附带，留空则不加默认标签</span>
+          </div>
+          <div className="nf-im-tag-wrap">
+            <input
+              type="text"
+              className="nf-input-sm"
+              placeholder="例如：灵感"
+              value={defaultTag}
+              onChange={e => setDefaultTag(e.target.value)}
+              onBlur={() => {
+                if (defaultTag.trim() !== status.routing.defaultTag.trim()) {
+                  updateRouting({ defaultTag })
+                }
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter') e.currentTarget.blur()
+              }}
+            />
+            <button
+              type="button"
+              className="nf-btn-soft"
+              disabled={busyAction === 'routing' || defaultTag.trim() === status.routing.defaultTag.trim()}
+              onClick={() => updateRouting({ defaultTag })}
+            >
+              保存
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <h3 className="nf-group-label">消息应用</h3>
+      <div className="nf-card">
+        {/* 个人微信 */}
+        <div className="nf-card-row nf-im-app-row">
+          <div className="nf-im-app-main">
+            <span className="nf-im-app-ico wechat"><MessageCircle size={17} /></span>
+            <div className="nf-card-meta">
+              <div className="nf-auto-title-line">
+                <span className="nf-label">个人微信</span>
+                <span className="nf-plugin-badge">iLink 扫码</span>
+                <span className={'nf-status-dot' + (wxConnected && status.wechat.enabled ? ' ok' : (status.wechat.expired ? ' warn' : ''))}>
+                  {status.wechat.expired
+                    ? '会话过期'
+                    : (wxConnected ? (status.wechat.enabled ? '已连接' : '已暂停') : '未绑定')}
+                </span>
+              </div>
+              <span className="nf-desc">
+                {status.wechat.expired
+                  ? '登录态已失效，请重新扫码绑定'
+                  : (wxConnected
+                      ? (status.wechat.ownerUserId ? `已绑定账号 ${status.wechat.ownerUserId}` : '仅接收绑定本人的私聊消息')
+                      : '扫码即可绑定个人微信，无需公网服务器')}
+              </span>
+            </div>
+          </div>
+          <div className="nf-im-app-acts">
+            {wxConnected && (
+              <Toggle
+                checked={status.wechat.enabled}
+                label="启用个人微信"
+                onChange={toggleWechat}
+              />
+            )}
+            <button type="button" className="nf-btn-soft" onClick={openWechatModal}>
+              <QrCode size={13} />
+              <span>{wxConnected ? '重新扫码' : '扫码绑定'}</span>
+            </button>
+            {(wxConnected || status.wechat.expired) && (
+              <button
+                type="button"
+                className="nf-btn-soft danger"
+                disabled={busyAction === 'wx-disconnect'}
+                onClick={disconnectWechat}
+              >
+                <Unplug size={13} />
+                <span>断开</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 飞书 / Lark */}
+        <div className="nf-card-row nf-im-app-row">
+          <div className="nf-im-app-main">
+            <span className="nf-im-app-ico feishu"><MessageSquare size={17} /></span>
+            <div className="nf-card-meta">
+              <div className="nf-auto-title-line">
+                <span className="nf-label">飞书 / Lark</span>
+                <span className="nf-plugin-badge">长连接</span>
+                <span className={'nf-status-dot' + (fsConnected ? ' ok' : (status.feishu.error ? ' err' : ''))}>
+                  {fsConnected ? '已连接' : (status.feishu.error ? '连接异常' : (fsConfigured ? '已配置' : '未配置'))}
+                </span>
+              </div>
+              <span className="nf-desc">
+                {status.feishu.error
+                  ? status.feishu.error
+                  : (fsConfigured
+                      ? `App ID: ${status.feishu.appId}${status.feishu.domain.includes('larksuite') ? ' · Lark 国际版' : ' · 飞书国内版'}`
+                      : 'WebSocket 长连接收发消息，支持复用已安装飞书插件密钥')}
+              </span>
+            </div>
+          </div>
+          <div className="nf-im-app-acts">
+            <button type="button" className="nf-btn-soft" onClick={openFeishuModal}>
+              <SlidersHorizontal size={13} />
+              <span>{fsConfigured ? '管理' : '配置'}</span>
+            </button>
+            {fsConfigured && (
+              <button
+                type="button"
+                className="nf-btn-soft danger"
+                disabled={busyAction === 'feishu-disconnect'}
+                onClick={disconnectFeishu}
+              >
+                <Unplug size={13} />
+                <span>断开</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 企业微信 */}
+        <div className="nf-card-row nf-im-app-row">
+          <div className="nf-im-app-main">
+            <span className="nf-im-app-ico wecom"><Users size={17} /></span>
+            <div className="nf-card-meta">
+              <div className="nf-auto-title-line">
+                <span className="nf-label">企业微信</span>
+                <span className="nf-plugin-badge">Webhook</span>
+                <span className={'nf-status-dot' + (wcConfigured ? ' ok' : '')}>
+                  {wcConfigured ? '已配置' : '未配置'}
+                </span>
+              </div>
+              <span className="nf-desc">
+                {wcConfigured
+                  ? (status.wecom.webhookHint ? `已绑定 ${status.wecom.webhookHint}` : '已安全保存群机器人 Webhook，Noe 可主动推送消息')
+                  : '配置群机器人 Webhook，支持测试发送与 Noe 主动推送'}
+              </span>
+            </div>
+          </div>
+          <div className="nf-im-app-acts">
+            <button type="button" className="nf-btn-soft" onClick={openWecomModal}>
+              <SlidersHorizontal size={13} />
+              <span>{wcConfigured ? '管理' : '配置'}</span>
+            </button>
+            {wcConfigured && (
+              <button
+                type="button"
+                className="nf-btn-soft danger"
+                disabled={busyAction === 'wecom-disconnect'}
+                onClick={disconnectWecom}
+              >
+                <Unplug size={13} />
+                <span>断开</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {logs.length > 0 && (
+        <div className="nf-card nf-collapse-card">
+          <button
+            type="button"
+            className="nf-card-row clickable nf-collapse-trigger"
+            onClick={() => setLogsOpen(v => !v)}
+          >
+            <div className="nf-card-meta">
+              <span className="nf-label">最近消息记录</span>
+              <span className="nf-desc">保留最近 {logs.length} 条入站与推送摘要（不含任何密钥）</span>
+            </div>
+            <span className="nf-collapse-meta">
+              <span>{logsOpen ? '收起' : '展开'}</span>
+              {logsOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+            </span>
+          </button>
+          {logsOpen && (
+            <div className="nf-collapse-body nf-im-logs">
+              {logs.map((item, idx) => (
+                <div key={item?.id || idx} className="nf-im-log-row">
+                  <span className="nf-im-log-time">{formatLogTime(item?.at || item?.time || item?.ts)}</span>
+                  <span className="nf-im-log-ch">{channelLabel(item?.channel)}</span>
+                  <span className="nf-im-log-text">{item?.summary || item?.text || item?.message || '—'}</span>
+                  {item?.action && <span className="nf-plugin-badge">{item.action}</span>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 个人微信扫码绑定 Radix Dialog */}
+      <Dialog.Root open={wxModalOpen} onOpenChange={open => { if (!open) closeWechatModal() }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="nf-radix-backdrop" />
+          <Dialog.Content className="nf-radix-dialog nf-settings-dialog nf-im-dialog-sm">
+            <div className="nf-sd-head">
+              <div className="nf-sd-title-wrap">
+                <span className="nf-im-app-ico wechat sm"><MessageCircle size={15} /></span>
+                <div>
+                  <Dialog.Title className="nf-sd-title">扫码绑定个人微信</Dialog.Title>
+                  <div className="nf-sd-sub">Tencent iLink · 凭证加密存本机钥匙串</div>
+                </div>
+              </div>
+              <Dialog.Close asChild>
+                <button type="button" className="nf-sd-close" aria-label="关闭"><X size={16} /></button>
+              </Dialog.Close>
+            </div>
+            <div className="nf-sd-body nf-im-qr-body">
+              <div className={'nf-im-qr-box' + (wxQrState === 'confirmed' ? ' is-done' : '')}>
+                {wxQrState === 'loading' && <div className="nf-im-qr-placeholder">正在生成二维码…</div>}
+                {wxQrState === 'confirmed' && (
+                  <div className="nf-im-qr-done">
+                    <CheckCircle2 size={38} />
+                    <strong>已绑定</strong>
+                  </div>
+                )}
+                {wxQrState !== 'loading' && wxQrState !== 'confirmed' && wxImg && (
+                  <img
+                    src={wxImg}
+                    alt="微信绑定二维码"
+                    className={wxQrState === 'expired' ? 'is-expired' : ''}
+                  />
+                )}
+                {(wxQrState === 'error' || (wxQrState === 'expired' && !wxImg)) && (
+                  <div className="nf-im-qr-placeholder">二维码不可用</div>
+                )}
+              </div>
+
+              <div className={'nf-im-qr-status is-' + wxQrState}>
+                {wxQrState === 'wait' && '等待扫码'}
+                {wxQrState === 'scaned' && '请在手机确认'}
+                {wxQrState === 'confirmed' && '已绑定'}
+                {wxQrState === 'expired' && '二维码已过期（点重试）'}
+                {wxQrState === 'loading' && '准备中…'}
+                {wxQrState === 'error' && '获取失败'}
+              </div>
+              {wxQrMsg && <p className="nf-im-qr-msg">{wxQrMsg}</p>}
+            </div>
+            <div className="nf-sd-foot">
+              <div className="nf-sd-foot-left">
+                {(wxQrState === 'expired' || wxQrState === 'error') && (
+                  <button type="button" className="nf-btn-soft accent" onClick={startWechatQr}>
+                    <RotateCw size={13} />
+                    <span>重试</span>
+                  </button>
+                )}
+              </div>
+              <div className="nf-sd-foot-right">
+                <button type="button" className="nf-btn-soft" onClick={closeWechatModal}>
+                  {wxQrState === 'confirmed' ? '完成' : '关闭'}
+                </button>
+              </div>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* 飞书 / Lark 配置 Radix Dialog */}
+      <Dialog.Root open={feishuOpen} onOpenChange={setFeishuOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="nf-radix-backdrop" />
+          <Dialog.Content className="nf-radix-dialog nf-settings-dialog">
+            <div className="nf-sd-head">
+              <div className="nf-sd-title-wrap">
+                <span className="nf-im-app-ico feishu sm"><MessageSquare size={15} /></span>
+                <div>
+                  <Dialog.Title className="nf-sd-title">配置飞书 / Lark 机器人</Dialog.Title>
+                  <div className="nf-sd-sub">WebSocket 长连接模式 · 无需公网回调地址</div>
+                </div>
+              </div>
+              <Dialog.Close asChild>
+                <button type="button" className="nf-sd-close" aria-label="关闭"><X size={16} /></button>
+              </Dialog.Close>
+            </div>
+            <div className="nf-sd-body">
+              <div className="nf-skill-form-grid">
+                <label>
+                  <span>App ID</span>
+                  <input
+                    type="text"
+                    value={feishuForm.appId}
+                    placeholder="cli_xxxxxxxxxx"
+                    onChange={e => setFeishuForm(f => ({ ...f, appId: e.target.value }))}
+                  />
+                </label>
+                <label>
+                  <span>App Secret</span>
+                  <input
+                    type="password"
+                    value={feishuForm.appSecret}
+                    placeholder={status.feishu.hasSecret ? '已保存，留空保持不变' : '留空将复用飞书插件密钥'}
+                    onChange={e => setFeishuForm(f => ({ ...f, appSecret: e.target.value }))}
+                  />
+                </label>
+              </div>
+              <label className="nf-skill-field">
+                <span>服务区域</span>
+                <select
+                  value={feishuForm.domain}
+                  onChange={e => setFeishuForm(f => ({ ...f, domain: e.target.value }))}
+                >
+                  {FEISHU_DOMAINS.map(opt => (
+                    <option key={opt.value} value={opt.value}>{opt.label} · {opt.value}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="nf-skill-field">
+                <span>允许的 Open ID 白名单（可选）</span>
+                <input
+                  type="text"
+                  value={feishuForm.allowedOpenIdsText}
+                  placeholder="多个 ID 用逗号分隔，留空则允许应用可见成员"
+                  onChange={e => setFeishuForm(f => ({ ...f, allowedOpenIdsText: e.target.value }))}
+                />
+              </label>
+              <p className="nf-im-dialog-hint">
+                留空 App Secret 时自动尝试复用已安装飞书插件密钥（<code>mcp:feishu:env:APP_SECRET</code>）。请在飞书开放平台开启「使用长连接接收事件」并订阅 <code>im.message.receive_v1</code>。
+              </p>
+            </div>
+            <div className="nf-sd-foot">
+              <div className="nf-sd-foot-left">
+                {fsConfigured && (
+                  <button
+                    type="button"
+                    className="nf-btn-soft danger"
+                    disabled={busyAction === 'feishu-disconnect'}
+                    onClick={disconnectFeishu}
+                  >
+                    断开
+                  </button>
+                )}
+              </div>
+              <div className="nf-sd-foot-right">
+                <button type="button" className="nf-btn-soft" onClick={() => setFeishuOpen(false)}>取消</button>
+                <button
+                  type="button"
+                  className="nf-btn-pill-primary"
+                  disabled={busyAction === 'feishu-save'}
+                  onClick={saveFeishu}
+                >
+                  {busyAction === 'feishu-save' ? '保存中…' : '保存并连接'}
+                </button>
+              </div>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* 企业微信 Webhook Radix Dialog */}
+      <Dialog.Root open={wecomOpen} onOpenChange={setWecomOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="nf-radix-backdrop" />
+          <Dialog.Content className="nf-radix-dialog nf-settings-dialog">
+            <div className="nf-sd-head">
+              <div className="nf-sd-title-wrap">
+                <span className="nf-im-app-ico wecom sm"><Users size={15} /></span>
+                <div>
+                  <Dialog.Title className="nf-sd-title">配置企业微信群机器人</Dialog.Title>
+                  <div className="nf-sd-sub">Webhook 仅存本机钥匙串，不落明文配置</div>
+                </div>
+              </div>
+              <Dialog.Close asChild>
+                <button type="button" className="nf-sd-close" aria-label="关闭"><X size={16} /></button>
+              </Dialog.Close>
+            </div>
+            <div className="nf-sd-body">
+              <label className="nf-skill-field">
+                <span>群机器人 Webhook URL</span>
+                <input
+                  type="password"
+                  value={wecomUrl}
+                  placeholder={wcConfigured ? '已安全保存，输入新地址可覆盖' : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'}
+                  onChange={e => setWecomUrl(e.target.value)}
+                />
+              </label>
+              <p className="nf-im-dialog-hint">
+                在企业微信群聊中「添加群机器人」即可获得 Webhook 地址。保存后可让 Noe 通过工具主动向群内推送草稿或提醒。
+              </p>
+            </div>
+            <div className="nf-sd-foot">
+              <div className="nf-sd-foot-left">
+                {wcConfigured && (
+                  <button
+                    type="button"
+                    className="nf-btn-soft danger"
+                    disabled={busyAction === 'wecom-disconnect'}
+                    onClick={disconnectWecom}
+                  >
+                    断开
+                  </button>
+                )}
+              </div>
+              <div className="nf-sd-foot-right">
+                <button
+                  type="button"
+                  className="nf-btn-soft"
+                  disabled={busyAction === 'wecom-test'}
+                  onClick={testWecom}
+                >
+                  <Send size={13} />
+                  <span>{busyAction === 'wecom-test' ? '发送中…' : '发送测试'}</span>
+                </button>
+                <button type="button" className="nf-btn-soft" onClick={() => setWecomOpen(false)}>取消</button>
+                <button
+                  type="button"
+                  className="nf-btn-pill-primary"
+                  disabled={busyAction === 'wecom-save'}
+                  onClick={saveWecom}
+                >
+                  {busyAction === 'wecom-save' ? '保存中…' : '保存'}
+                </button>
+              </div>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>
   )
 }
