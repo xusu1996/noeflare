@@ -1,6 +1,7 @@
 import { app, BrowserWindow, webContents, ipcMain, globalShortcut, dialog, shell, clipboard, Menu, Tray, nativeImage, nativeTheme, safeStorage, protocol, session } from 'electron'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, copyFileSync, unlinkSync, statSync, realpathSync, watch } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, copyFileSync, unlinkSync, statSync, realpathSync, watch, createReadStream } from 'node:fs'
 import { readdir as readdirAsync, lstat as lstatAsync, rm as rmAsync } from 'node:fs/promises'
+import { Readable } from 'node:stream'
 import { join, dirname, basename, extname, resolve, relative, isAbsolute } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -133,6 +134,73 @@ function readJson(filePath, fallback) {
   }
 }
 
+function normalizeCorpusTag(raw) {
+  return String(raw ?? '').trim().replace(/^#+/, '').trim()
+}
+
+function normalizeCorpusTags(raw) {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set()
+  const out = []
+  for (const item of raw) {
+    const t = normalizeCorpusTag(item)
+    if (!t || seen.has(t)) continue
+    seen.add(t)
+    out.push(t)
+  }
+  return out
+}
+
+function normalizeCorpusMediaRel(raw) {
+  if (typeof raw !== 'string') return ''
+  const posix = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!posix || posix.includes('\0') || isAbsolute(posix) || /^[a-zA-Z]:/.test(posix)) return ''
+  const parts = posix.split('/')
+  if (parts.some(p => !p || p === '.' || p === '..')) return ''
+  return parts.join('/')
+}
+
+function normalizeCorpusMedia(raw) {
+  if (!raw || typeof raw !== 'object') return undefined
+  const media = {}
+  const relPath = normalizeCorpusMediaRel(raw.relPath)
+  if (relPath) {
+    const candidateAbs = resolve(DATA_DIR, relPath)
+    const relCheck = relative(resolve(DATA_DIR), candidateAbs)
+    if (relCheck && !relCheck.startsWith('..') && !isAbsolute(relCheck)) {
+      media.relPath = relPath
+      media.absPath = join(DATA_DIR, relPath)
+    }
+  }
+  if (typeof raw.externalUrl === 'string' && raw.externalUrl.trim()) media.externalUrl = raw.externalUrl.trim()
+  if (typeof raw.mime === 'string' && raw.mime.trim()) media.mime = raw.mime.trim()
+  if (typeof raw.fileName === 'string' && raw.fileName.trim()) media.fileName = raw.fileName.trim()
+  if (Number.isFinite(Number(raw.size)) && Number(raw.size) >= 0 && raw.size !== undefined && raw.size !== '') media.size = Number(raw.size)
+  if (Number.isFinite(Number(raw.width)) && Number(raw.width) > 0) media.width = Number(raw.width)
+  if (Number.isFinite(Number(raw.height)) && Number(raw.height) > 0) media.height = Number(raw.height)
+  if (Number.isFinite(Number(raw.durationSec)) && Number(raw.durationSec) >= 0 && raw.durationSec !== undefined && raw.durationSec !== '') media.durationSec = Number(raw.durationSec)
+  if (!media.relPath && !media.externalUrl && !media.mime && !media.fileName) return undefined
+  return media
+}
+
+function inferCorpusMediaType(rawType, media) {
+  if (rawType === 'image' || rawType === 'video' || rawType === 'text') return rawType
+  const mime = String(media?.mime || '').toLowerCase()
+  if (mime.startsWith('video/')) return 'video'
+  if (mime.startsWith('image/')) return 'image'
+  const candidate = String(media?.relPath || media?.fileName || media?.externalUrl || '').split(/[?#]/)[0]
+  if (candidate) {
+    const ext = extname(candidate).toLowerCase()
+    if (['.mp4', '.mov', '.webm', '.m4v'].includes(ext)) return 'video'
+    if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)) return 'image'
+  }
+  return 'text'
+}
+
+function hasCorpusContent(item) {
+  return !!String(item?.text || '').trim() || !!item?.media?.relPath || !!item?.media?.externalUrl
+}
+
 function normalizeCorpusItem(c) {
   let createdAt = Number(c.createdAt)
   if (!createdAt && typeof c.date === 'number') {
@@ -140,6 +208,17 @@ function normalizeCorpusItem(c) {
     createdAt = (c.date + 978307200) * 1000
   }
   if (!createdAt || Number.isNaN(createdAt)) createdAt = Date.now()
+  let tags
+  if (Array.isArray(c.tags)) {
+    tags = normalizeCorpusTags(c.tags)
+  } else if (c.tags === undefined && c.topic) {
+    const single = normalizeCorpusTag(c.topic)
+    tags = single ? [single] : []
+  } else {
+    tags = []
+  }
+  const media = normalizeCorpusMedia(c.media)
+  const mediaType = inferCorpusMediaType(c.mediaType, media)
   return {
     id: String(c.id || crypto.randomUUID()),
     text: String(c.text || ''),
@@ -147,12 +226,15 @@ function normalizeCorpusItem(c) {
     context: String(c.context || ''),
     note: String(c.note || ''),
     form: c.form || '',
-    topic: c.topic || '',
+    tags,
+    topic: tags[0] || '',
     originTitle: String(c.originTitle || ''),
     originUrl: String(c.originUrl || ''),
     originApp: String(c.originApp || ''),
     originBundleID: String(c.originBundleID || ''),
     sourceType: String(c.sourceType || 'screen'),
+    mediaType,
+    ...(media ? { media } : {}),
     createdAt
   }
 }
@@ -168,8 +250,9 @@ function ensureCorpusMigrated() {
   const byId = new Map()
   const collect = arr => {
     for (const raw of (Array.isArray(arr) ? arr : [])) {
-      if (!raw || !String(raw.text || '').trim()) continue
+      if (!raw) continue
       const item = normalizeCorpusItem(raw)
+      if (!hasCorpusContent(item)) continue
       if (!byId.has(item.id)) byId.set(item.id, item)
     }
   }
@@ -543,6 +626,7 @@ async function computeStorageStats() {
   for (const fp of configCandidates) {
     corpusAndConfig += await getFileSizeSafe(fp)
   }
+  corpusAndConfig += await getDirSizeSafe(join(DATA_DIR, 'corpus-media'))
 
   // 2. sessionsAndMedia
   let sessionsAndMedia = 0
@@ -600,6 +684,7 @@ function mimeTypeForPreview(filePath) {
     '.webp': 'image/webp',
     '.gif': 'image/gif',
     '.mp4': 'video/mp4',
+    '.m4v': 'video/mp4',
     '.webm': 'video/webm',
     '.mov': 'video/quicktime',
     '.wav': 'audio/wav',
@@ -624,6 +709,30 @@ function decodeNfLocalPath(reqUrl) {
   return resolve(p)
 }
 
+function parseByteRange(rangeHeader, totalSize) {
+  if (!rangeHeader || typeof rangeHeader !== 'string') return null
+  const match = rangeHeader.trim().match(/^bytes=(\d*)-(\d*)$/i)
+  if (!match) return { invalid: true }
+  const [, rawStart, rawEnd] = match
+  if (rawStart === '' && rawEnd === '') return { invalid: true }
+  let start
+  let end
+  if (rawStart === '') {
+    const suffix = Number(rawEnd)
+    if (!Number.isInteger(suffix) || suffix <= 0) return { invalid: true }
+    start = Math.max(0, totalSize - suffix)
+    end = Math.max(0, totalSize - 1)
+  } else {
+    start = Number(rawStart)
+    if (!Number.isInteger(start) || start < 0) return { invalid: true }
+    end = rawEnd === '' ? totalSize - 1 : Number(rawEnd)
+    if (!Number.isInteger(end) || end < 0) return { invalid: true }
+    if (end >= totalSize) end = totalSize - 1
+  }
+  if (totalSize === 0 || start >= totalSize || start > end) return { unsatisfiable: true }
+  return { start, end }
+}
+
 function registerLocalPreviewProtocol() {
   const handler = (req) => {
     try {
@@ -638,14 +747,45 @@ function registerLocalPreviewProtocol() {
       if (!st.isFile()) {
         return new Response('Not a regular file', { status: 400, headers: { 'content-type': 'text/plain; charset=utf-8' } })
       }
-      const data = readFileSync(localPath)
-      return new Response(data, {
-        status: 200,
-        headers: {
-          'content-type': mimeTypeForPreview(localPath),
-          'cache-control': 'no-store',
-        },
-      })
+      const total = st.size
+      const contentType = mimeTypeForPreview(localPath)
+      const rangeHeader = req.headers.get('range') || req.headers.get('Range')
+      const baseHeaders = {
+        'content-type': contentType,
+        'accept-ranges': 'bytes',
+        'cache-control': 'no-store',
+      }
+      if (rangeHeader) {
+        const parsed = parseByteRange(rangeHeader, total)
+        if (parsed?.unsatisfiable) {
+          return new Response(null, {
+            status: 416,
+            headers: { ...baseHeaders, 'content-range': `bytes */${total}` },
+          })
+        }
+        if (parsed && !parsed.invalid) {
+          const { start, end } = parsed
+          const chunkSize = end - start + 1
+          const headers = {
+            ...baseHeaders,
+            'content-range': `bytes ${start}-${end}/${total}`,
+            'content-length': String(chunkSize),
+          }
+          if (req.method === 'HEAD') return new Response(null, { status: 206, headers })
+          const stream = createReadStream(localPath, { start, end })
+          if (req.signal) {
+            req.signal.addEventListener('abort', () => { try { stream.destroy() } catch {} }, { once: true })
+          }
+          return new Response(Readable.toWeb(stream), { status: 206, headers })
+        }
+      }
+      const headers = { ...baseHeaders, 'content-length': String(total) }
+      if (req.method === 'HEAD' || total === 0) return new Response(null, { status: 200, headers })
+      const stream = createReadStream(localPath)
+      if (req.signal) {
+        req.signal.addEventListener('abort', () => { try { stream.destroy() } catch {} }, { once: true })
+      }
+      return new Response(Readable.toWeb(stream), { status: 200, headers })
     } catch (e) {
       return new Response(String(e?.message || e), { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } })
     }
@@ -667,12 +807,23 @@ async function addClipObject(input) {
     originUrl: String(input.originUrl || ''),
     originBundleID: String(input.originBundleID || ''),
     form: input.form || '',
+    tags: input.tags,
     topic: input.topic || '',
+    mediaType: input.mediaType,
+    media: input.media,
     createdAt: input.createdAt || Date.now()
   })
-  if (!clip.text) return { ok: false, duplicate: false, clip: null }
+  if (!hasCorpusContent(clip)) return { ok: false, duplicate: false, clip: null }
+  const hasMedia = !!clip.media?.relPath || !!clip.media?.externalUrl
   const existing = loadClipsStrict()
-  const dup = existing.find(x => x.text === clip.text && (!clip.originUrl || x.originUrl === clip.originUrl))
+  const dup = existing.find(x => {
+    if (hasMedia) {
+      if (clip.media?.relPath && x.media?.relPath === clip.media.relPath) return true
+      if (clip.media?.externalUrl && x.media?.externalUrl === clip.media.externalUrl && x.text === clip.text) return true
+      return false
+    }
+    return x.text === clip.text && (!clip.originUrl || x.originUrl === clip.originUrl)
+  })
   if (dup) return { ok: false, duplicate: true, clip: dup }
   if (hearth?.isReady()) {
     try {
@@ -1702,6 +1853,41 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
         fileUrl: pathToFileURL(dest).href,
         relPath: body.spaceRoot && existsSync(body.spaceRoot) ? `.noeflare/assets/${fileName}` : fileName,
         name: basename(src).replace(/\.[^.]+$/, '')
+      }
+    }
+
+    case 'pickCorpusMedia': {
+      const isVideo = body.mediaType === 'video'
+      const res = await dialog.showOpenDialog(mainWindow, {
+        title: isVideo ? '选择短视频语料' : '选择图片语料',
+        properties: ['openFile'],
+        filters: isVideo
+          ? [{ name: '视频文件', extensions: ['mp4', 'mov', 'webm', 'm4v'] }]
+          : [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+      })
+      if (res.canceled || !res.filePaths[0]) {
+        return { cancelled: true, sourcePath: '', fileName: '', mime: '', size: 0 }
+      }
+      const sourcePath = res.filePaths[0]
+      const st = statSync(sourcePath)
+      const ext = extname(sourcePath).toLowerCase()
+      const mimeMap = {
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif',
+        '.mp4': 'video/mp4',
+        '.mov': 'video/quicktime',
+        '.webm': 'video/webm',
+        '.m4v': 'video/mp4',
+      }
+      return {
+        cancelled: false,
+        sourcePath,
+        fileName: basename(sourcePath),
+        mime: mimeMap[ext] || (isVideo ? 'video/mp4' : 'image/png'),
+        size: st.size,
       }
     }
 

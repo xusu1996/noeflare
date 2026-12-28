@@ -100,6 +100,7 @@ export interface ImStatusSnapshot {
   wecom: {
     enabled: boolean
     configured: boolean
+    webhookHint: string
     state: ImConnState
     lastError: string
     lastActiveAt: number
@@ -827,6 +828,25 @@ function redactText(input: string): string {
     .replace(/(key|token|secret)=[^&\s]+/gi, '$1=[REDACTED]')
 }
 
+function formatWebhookHint(rawUrl: string | null): string {
+  if (!rawUrl) return ''
+  try {
+    const u = new URL(rawUrl)
+    const key = (u.searchParams.get('key') || '').trim()
+    if (key) {
+      if (key.length < 4) return '…key=****'
+      return `…key=****${key.slice(-4)}`
+    }
+    const clean = `${u.hostname}${u.pathname}`.replace(/\/+$/, '')
+    if (clean.length < 4) return ''
+    return `…****${clean.slice(-4)}`
+  } catch {
+    const trimmed = rawUrl.trim()
+    if (trimmed.length < 4) return ''
+    return `…****${trimmed.slice(-4)}`
+  }
+}
+
 function parseInboundCorpusCandidate(rawText: string, defaultTag: string): {
   isCorpus: boolean
   text: string
@@ -1164,6 +1184,7 @@ export class ImBotsService extends Service {
       wecom: {
         enabled: cfg.wecom.enabled,
         configured: wecomConfigured,
+        webhookHint: wecomConfigured ? formatWebhookHint(wecomHook) : '',
         state: wecomConfigured && cfg.wecom.enabled ? (this.wecomState === 'error' ? 'error' : 'connected') : 'disconnected',
         lastError: this.wecomLastError,
         lastActiveAt: this.wecomLastActiveAt,

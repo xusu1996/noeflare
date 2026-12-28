@@ -46,6 +46,7 @@ export const corpusCitePlugin = {
     const handleGet = (p: any) => ctx.corpus.get(str(p.ref || p.qid || p.id, 'ref'))
     const handleSearch = async (p: any) => (await ctx.corpus.search(str(p.query, 'query'), p.limit || 20)).map(h => ({...h.item, score: h.score}))
     const handleAdd = (p: any) => ctx.corpus.add(p || {})
+    const handleSaveMedia = (p: any) => ctx.corpus.saveMedia(p || {})
     const handleUpdate = (p: any) => ctx.corpus.update(str(p.ref || p.qid || p.id, 'ref'), p || {})
     const handleRemove = (p: any) => ctx.corpus.remove(str(p.ref || p.qid || p.id, 'ref'))
     const handleBatchRemove = (p: any) => {
@@ -62,6 +63,7 @@ export const corpusCitePlugin = {
     m('corpus.get', handleGet, '按 ID 或 [@q-…] 读取单条语料')
     m('corpus.search', handleSearch, '在语料库中按关键词与二元分词检索')
     m('corpus.add', handleAdd, '向统一语料库新增一条语料')
+    m('corpus.saveMedia', handleSaveMedia, '保存图片或短视频语料媒体到 corpus-media 目录')
     m('corpus.update', handleUpdate, '更新语料原文、主题标签或备注')
     m('corpus.remove', handleRemove, '从语料库删除一条语料')
     m('corpus.batchRemove', handleBatchRemove, '批量删除多条语料')
@@ -79,14 +81,15 @@ export const corpusCitePlugin = {
       name: 'corpus.list',
       plugin: 'plugin-corpus-cite',
       risk: 'read',
-      description: '分页列出作者全局语料库里的语料（带 qid、原文摘要、备注、来源、标签 tags/topic、捕捉时间与当前空间被引用次数 usedCount）。可按 topic、tag、tags、sourceType 或仅看有备注/未引用筛选。',
+      description: '分页列出作者全局语料库里的语料（带 qid、原文摘要、备注、来源、标签 tags/topic、媒体类型 mediaType、捕捉时间与当前空间被引用次数 usedCount）。可按 topic、tag、tags、sourceType、mediaType（text / image / video）或仅看有备注/未引用筛选。',
       parameters: {
         type: 'object',
         properties: {
           topic: {type: 'string', description: '按主题标签筛选（模糊匹配任意标签）'},
           tag: {type: 'string', description: '按单个标签精确筛选'},
           tags: {type: 'array', items: {type: 'string'}, description: '按多个标签任一匹配筛选'},
-          sourceType: {type: 'string', description: 'screen / image / web / ai / manual / file'},
+          sourceType: {type: 'string', description: 'screen / image / video / web / ai / manual / file'},
+          mediaType: {type: 'string', enum: ['text', 'image', 'video'], description: '按语料类型筛选：text（文字）/ image（图片）/ video（短视频）'},
           hasNote: {type: 'boolean', description: '仅看有备注的语料'},
           onlyUnused: {type: 'boolean', description: '仅看尚未被当前空间稿件引用的语料'},
           limit: {type: 'integer', minimum: 1, maximum: 100},
@@ -130,6 +133,10 @@ export const corpusCitePlugin = {
           if (wants.size) filtered = filtered.filter(f => (f.tags || []).some(tag => wants.has(tag.toLowerCase())))
         }
         if (args.sourceType) filtered = filtered.filter(f => f.sourceType === args.sourceType)
+        if (args.mediaType) {
+          if (args.mediaType === 'text') filtered = filtered.filter(f => !f.mediaType || f.mediaType === 'text')
+          else filtered = filtered.filter(f => f.mediaType === args.mediaType)
+        }
         if (args.hasNote) filtered = filtered.filter(f => !!f.note.trim())
         if (args.onlyUnused) filtered = filtered.filter(f => !usageCount.get(f.qid.toLowerCase()))
         const topics = [...new Set(allItems.flatMap(f => (f.tags && f.tags.length ? f.tags : (f.topic ? [f.topic] : []))))]
@@ -150,6 +157,8 @@ export const corpusCitePlugin = {
             tags: f.tags || [],
             topic: f.topic || '',
             form: f.form || '',
+            mediaType: f.mediaType || 'text',
+            ...(f.media ? {media: f.media} : {}),
             usedCount: usageCount.get(f.qid.toLowerCase()) || 0,
             createdAt: f.createdAt,
             createdAtText: fmtTime(f.createdAt),

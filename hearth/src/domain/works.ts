@@ -14,8 +14,10 @@ declare module 'cordis' {
   }
 }
 
-export type WorkKind = 'article' | 'script' | 'note'
+export type WorkKind = 'article' | 'image_text' | 'video' | 'short_post' | 'script' | 'note'
 export type WorkStatus = 'draft' | 'final' | 'archived'
+
+const WORK_KINDS = new Set<WorkKind>(['article', 'image_text', 'video', 'short_post', 'script', 'note'])
 
 export interface WorkMeta {
   id: string
@@ -49,7 +51,7 @@ export function parseWorkFile(rel: string, text: string): WorkMeta & {body: stri
   const ownId = front?.get('id')
   const id = ownId && /^[\w-]{4,64}$/.test(ownId) ? ownId : derivedId(rel)
   const k = front?.get('kind')
-  const kind: WorkKind = k === 'script' || k === 'note' || k === 'article' ? k : /口播|脚本|script/i.test(fileName) ? 'script' : 'article'
+  const kind: WorkKind = WORK_KINDS.has(k as WorkKind) ? (k as WorkKind) : /口播|脚本|script/i.test(fileName) ? 'script' : 'article'
   const s = front?.get('status')
   const status: WorkStatus = s === 'final' || s === 'archived' ? s : 'draft'
   return {

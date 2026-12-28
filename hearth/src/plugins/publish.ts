@@ -31,11 +31,14 @@ export interface PublishSettings {
   platforms: Record<string, PublishPlatformConfig>
 }
 
+export type PublishCategory = 'article' | 'image_text' | 'video' | 'short_post'
+
 export interface PublishPlatform {
-  id: 'wechat_mp' | 'zhihu' | 'xiaohongshu' | 'weibo' | 'x'
+  id: 'wechat_mp' | 'zhihu' | 'bilibili_article' | 'douyin' | 'xiaohongshu' | 'weibo' | 'x' | 'jike'
   name: string
   shortName: string
   kind: 'longform' | 'short'
+  categories: PublishCategory[]
   loginUrl: string
   editorUrl: string
   maxLength: number
@@ -93,6 +96,12 @@ export interface PublishDispatchResult {
   message?: string
 }
 
+export interface PublishDispatchBatchResult {
+  ok: boolean
+  engine: 'ego' | 'builtin'
+  results: PublishDispatchResult[]
+}
+
 const CITE_MARKER_RE = /[ \t]*\[@q-[0-9a-z]{4,32}\]/gi
 
 export const PUBLISH_PLATFORMS: readonly Omit<PublishPlatform, 'enabled'>[] = [
@@ -101,6 +110,7 @@ export const PUBLISH_PLATFORMS: readonly Omit<PublishPlatform, 'enabled'>[] = [
     name: '微信公众号',
     shortName: '公众号',
     kind: 'longform',
+    categories: ['article'],
     loginUrl: 'https://mp.weixin.qq.com/',
     editorUrl: 'https://mp.weixin.qq.com/',
     maxLength: 20000,
@@ -113,6 +123,7 @@ export const PUBLISH_PLATFORMS: readonly Omit<PublishPlatform, 'enabled'>[] = [
     name: '知乎专栏',
     shortName: '知乎',
     kind: 'longform',
+    categories: ['article'],
     loginUrl: 'https://www.zhihu.com/signin',
     editorUrl: 'https://zhuanlan.zhihu.com/write',
     maxLength: 50000,
@@ -121,10 +132,37 @@ export const PUBLISH_PLATFORMS: readonly Omit<PublishPlatform, 'enabled'>[] = [
     description: '在知乎写文章编辑器填充标题与富文本正文',
   },
   {
+    id: 'bilibili_article',
+    name: 'B站专栏',
+    shortName: 'B站',
+    kind: 'longform',
+    categories: ['article', 'video'],
+    loginUrl: 'https://passport.bilibili.com/login',
+    editorUrl: 'https://member.bilibili.com/platform/upload/text/edit',
+    maxLength: 40000,
+    supportsHtml: true,
+    supportsImages: true,
+    description: '在 B 站创作中心专栏编辑器填充标题与富文本正文',
+  },
+  {
+    id: 'douyin',
+    name: '抖音创作者',
+    shortName: '抖音',
+    kind: 'short',
+    categories: ['image_text', 'article', 'video'],
+    loginUrl: 'https://creator.douyin.com/',
+    editorUrl: 'https://creator.douyin.com/creator-micro/content/upload?default-tab=3',
+    maxLength: 1000,
+    supportsHtml: false,
+    supportsImages: true,
+    description: '在抖音创作者平台上传图文或视频作品并填充标题与描述',
+  },
+  {
     id: 'xiaohongshu',
     name: '小红书图文',
     shortName: '小红书',
     kind: 'short',
+    categories: ['image_text', 'video'],
     loginUrl: 'https://creator.xiaohongshu.com/login',
     editorUrl: 'https://creator.xiaohongshu.com/publish/publish?from=tab_switch&target=image',
     maxLength: 1000,
@@ -137,6 +175,7 @@ export const PUBLISH_PLATFORMS: readonly Omit<PublishPlatform, 'enabled'>[] = [
     name: '微博',
     shortName: '微博',
     kind: 'short',
+    categories: ['short_post', 'image_text'],
     loginUrl: 'https://weibo.com/',
     editorUrl: 'https://weibo.com/',
     maxLength: 2000,
@@ -149,12 +188,26 @@ export const PUBLISH_PLATFORMS: readonly Omit<PublishPlatform, 'enabled'>[] = [
     name: 'X / Twitter',
     shortName: 'X',
     kind: 'short',
+    categories: ['short_post'],
     loginUrl: 'https://x.com/i/flow/login',
     editorUrl: 'https://x.com/compose/post',
     maxLength: 280,
     supportsHtml: false,
     supportsImages: true,
     description: '单条建议控制在 280 字符内，长文可先由 Noe 改写',
+  },
+  {
+    id: 'jike',
+    name: '即刻',
+    shortName: '即刻',
+    kind: 'short',
+    categories: ['short_post', 'image_text'],
+    loginUrl: 'https://web.okjike.com/',
+    editorUrl: 'https://web.okjike.com/',
+    maxLength: 2000,
+    supportsHtml: false,
+    supportsImages: true,
+    description: '适合分享真实思考、短评与配图动态',
   },
 ] as const
 
@@ -391,7 +444,7 @@ function parseAdaptedJson(raw: string, fallbackPlatformId: string): {title: stri
   const lines = sanitizeForPublish(trimmed).split('\n').filter(Boolean)
   const first = lines[0]?.replace(/^(?:标题|Title)[：:]\s*/i, '').trim() || ''
   const rest = lines.slice(1).join('\n').trim()
-  if (fallbackPlatformId === 'x' || fallbackPlatformId === 'weibo') {
+  if (fallbackPlatformId === 'x' || fallbackPlatformId === 'weibo' || fallbackPlatformId === 'jike') {
     return {title: '', text: sanitizeForPublish(trimmed), tags: []}
   }
   return {title: first.slice(0, 40), text: rest || first, tags: []}
@@ -446,13 +499,160 @@ console.log("__NF_PUBLISH_JSON__" + JSON.stringify({ ok: true, url: finalUrl, ti
 `.trim()
 }
 
+const EGO_FILL_HELPER_JS = `
+async function fillSingleItem(task, item, usedLabels) {
+  const targetUrl = item.url;
+  const tabs = await task.tabs().catch(() => []);
+  const normUrlKey = (raw) => {
+    try {
+      const u = new URL(raw || "");
+      return u.hostname.replace(/^www\\./, "") + u.pathname.replace(/\\/+$/, "");
+    } catch { return ""; }
+  };
+  const targetKey = normUrlKey(targetUrl);
+  const targetHost = (() => { try { return new URL(targetUrl).hostname.replace(/^www\\./, ""); } catch { return ""; } })();
+  let matchTab = targetKey
+    ? tabs.find(t => t && t.label && !usedLabels.has(t.label) && normUrlKey(t.url) === targetKey)
+    : null;
+  if (!matchTab && targetHost) {
+    matchTab = tabs.find(t => {
+      if (!t || !t.label || usedLabels.has(t.label)) return false;
+      try { return new URL(t.url || "").hostname.replace(/^www\\./, "").endsWith(targetHost); } catch { return false; }
+    });
+  }
+  const blankTab = !matchTab
+    ? tabs.find(t => t && t.label && !usedLabels.has(t.label) && t.openedBy !== "unknown" && (!t.url || t.url === "about:blank"))
+    : null;
+  const page = matchTab ? task.page(matchTab.label) : (blankTab ? task.page(blankTab.label) : await task.newPage());
+  if (matchTab?.label) usedLabels.add(matchTab.label);
+  else if (blankTab?.label) usedLabels.add(blankTab.label);
+  else if (page?.label) usedLabels.add(page.label);
+  else {
+    const beforeSet = new Set(tabs.map(t => t?.label).filter(Boolean));
+    const afterTabs = await task.tabs().catch(() => []);
+    for (const t of afterTabs) {
+      if (t?.label && !beforeSet.has(t.label)) usedLabels.add(t.label);
+    }
+  }
+
+  const currentUrl = await page.url().catch(() => "");
+  const sameEditor = !!targetKey && normUrlKey(currentUrl) === targetKey;
+  if (!sameEditor) {
+    await page.goto(targetUrl);
+  }
+  await page.waitForFunction(() => document.readyState === "interactive" || document.readyState === "complete", undefined, { timeout: 10000 }).catch(() => {});
+
+  const fillResult = await page.evaluate((p) => {
+    const isVisible = (el) => {
+      if (!el || !(el instanceof HTMLElement)) return false;
+      const r = el.getBoundingClientRect();
+      const st = window.getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && st.visibility !== "hidden" && st.display !== "none";
+    };
+    const setNativeValue = (el, val) => {
+      if (!el) return false;
+      el.focus();
+      const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      if (setter) setter.call(el, val);
+      else el.value = val;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    };
+    const pickFirst = (selectors) => {
+      for (const sel of selectors) {
+        const list = [...document.querySelectorAll(sel)];
+        const hit = list.find(isVisible);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const href = String(location.href || "");
+    const hasPassword = !!pickFirst(['input[type="password"]']);
+    const loginHint = /login|signin|passport|accounts\\.google/i.test(href);
+    const titleSelectorsByPlatform = {
+      wechat_mp: ['#title', 'textarea[placeholder*="标题"]', 'input[placeholder*="标题"]', '#js_title'],
+      zhihu: ['textarea[placeholder*="请输入标题"]', 'input[placeholder*="标题"]', 'textarea.Input'],
+      bilibili_article: ['textarea[placeholder*="标题"]', 'input[placeholder*="标题"]', '.bre-title-input textarea', '.bre-title-input input'],
+      douyin: ['input[placeholder*="作品标题"]', 'input[placeholder*="填写作品标题"]', 'input[placeholder*="标题"]', 'textarea[placeholder*="标题"]'],
+      xiaohongshu: ['input[placeholder*="填写标题"]', 'input[placeholder*="标题"]'],
+      weibo: [],
+      x: [],
+      jike: [],
+    };
+    const bodySelectorsByPlatform = {
+      wechat_mp: ['.ProseMirror[contenteditable="true"]', '#ueditor_0', '[contenteditable="true"].rich_media_content', 'div[contenteditable="true"]'],
+      zhihu: ['.public-DraftEditor-content[contenteditable="true"]', '.ProseMirror[contenteditable="true"]', '[contenteditable="true"]'],
+      bilibili_article: ['.ProseMirror[contenteditable="true"]', '.ql-editor[contenteditable="true"]', '.bre-editor [contenteditable="true"]', '[contenteditable="true"]'],
+      douyin: ['.zone-container[contenteditable="true"]', '.editor-kit-container [contenteditable="true"]', '[contenteditable="true"]', 'textarea[placeholder*="正文"]', 'textarea[placeholder*="描述"]'],
+      xiaohongshu: ['.tiptap[contenteditable="true"]', '.ProseMirror[contenteditable="true"]', '.ql-editor[contenteditable="true"]', '[contenteditable="true"]', 'textarea[placeholder*="正文"]'],
+      weibo: ['textarea[placeholder*="有什么新鲜事"]', 'textarea.Form_input_2gtXx', 'textarea'],
+      x: ['[data-testid="tweetTextarea_0"][contenteditable="true"]', '[role="textbox"][contenteditable="true"]', '[contenteditable="true"]'],
+      jike: ['textarea[placeholder*="分享"]', 'textarea[placeholder*="想法"]', '[contenteditable="true"][role="textbox"]', '[contenteditable="true"]', 'textarea'],
+    };
+    const titleEl = p.title ? pickFirst(titleSelectorsByPlatform[p.platformId] || ['input[placeholder*="标题"]', 'textarea[placeholder*="标题"]']) : null;
+    let filledTitle = false;
+    if (titleEl && p.title) {
+      if (titleEl.tagName === "INPUT" || titleEl.tagName === "TEXTAREA") {
+        filledTitle = setNativeValue(titleEl, p.title);
+      } else if (titleEl.isContentEditable) {
+        titleEl.focus();
+        document.execCommand("selectAll", false);
+        filledTitle = document.execCommand("insertText", false, p.title);
+        titleEl.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+    const bodyEl = (p.html || p.text) ? pickFirst(bodySelectorsByPlatform[p.platformId] || ['[contenteditable="true"]', 'textarea']) : null;
+    let filledBody = false;
+    if (bodyEl && (p.html || p.text)) {
+      if (bodyEl.tagName === "TEXTAREA" || bodyEl.tagName === "INPUT") {
+        filledBody = setNativeValue(bodyEl, p.text || "");
+      } else if (bodyEl.isContentEditable) {
+        bodyEl.focus();
+        try {
+          const dt = new DataTransfer();
+          if (p.supportsHtml && p.html) dt.setData("text/html", p.html);
+          dt.setData("text/plain", p.text || "");
+          const evt = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
+          bodyEl.dispatchEvent(evt);
+          filledBody = true;
+        } catch {}
+        const afterLen = (bodyEl.textContent || "").trim().length;
+        if (afterLen < Math.min(4, (p.text || "").trim().length)) {
+          try {
+            if (p.supportsHtml && p.html) {
+              filledBody = document.execCommand("insertHTML", false, p.html) || filledBody;
+            } else {
+              filledBody = document.execCommand("insertText", false, p.text || "") || filledBody;
+            }
+            bodyEl.dispatchEvent(new Event("input", { bubbles: true }));
+          } catch {}
+        }
+      }
+    }
+    const needsLogin = (hasPassword || loginHint) && !filledTitle && !filledBody;
+    return { filledTitle, filledBody, needsLogin, url: href, hasFileInput: !!document.querySelector('input[type="file"]') };
+  }, item);
+
+  let uploadedImages = 0;
+  if (Array.isArray(item.images) && item.images.length > 0 && fillResult.hasFileInput && !fillResult.needsLogin) {
+    try {
+      await page.setInputFiles('input[type="file"]', item.images);
+      uploadedImages = item.images.length;
+    } catch {}
+  }
+
+  return { ok: true, platformId: item.platformId, ...fillResult, uploadedImages };
+}
+`.trim()
+
 function buildEgoDispatchScript(payloadPath: string): string {
   const pathLit = JSON.stringify(payloadPath)
   return `
 const fs = await import("node:fs/promises");
 const payload = JSON.parse(await fs.readFile(${pathLit}, "utf8"));
 const spaceName = payload.taskSpaceName || "noeflare-publish";
-const targetUrl = payload.url;
 async function acquireTask() {
   try {
     return await useTaskSpace(spaceName);
@@ -464,125 +664,45 @@ async function acquireTask() {
     }
   }
 }
+${EGO_FILL_HELPER_JS}
 const task = await acquireTask();
-const tabs = await task.tabs().catch(() => []);
-const targetHost = (() => { try { return new URL(targetUrl).hostname.replace(/^www\\./, ""); } catch { return ""; } })();
-const matchTab = tabs.find(t => {
-  if (!t || !t.label) return false;
-  try { return targetHost && new URL(t.url || "").hostname.endsWith(targetHost); } catch { return false; }
-});
-const blankTab = !matchTab ? tabs.find(t => t && t.label && t.openedBy !== "unknown" && (!t.url || t.url === "about:blank")) : null;
-const page = matchTab ? task.page(matchTab.label) : (blankTab ? task.page(blankTab.label) : await task.newPage());
-const currentUrl = await page.url().catch(() => "");
-const sameEditor = (() => {
-  try {
-    const a = new URL(currentUrl);
-    const b = new URL(targetUrl);
-    return a.hostname === b.hostname && a.pathname === b.pathname;
-  } catch { return false; }
-})();
-if (!sameEditor) {
-  await page.goto(targetUrl);
-}
-await page.waitForFunction(() => document.readyState === "interactive" || document.readyState === "complete", undefined, { timeout: 10000 }).catch(() => {});
-
-const fillResult = await page.evaluate((p) => {
-  const isVisible = (el) => {
-    if (!el || !(el instanceof HTMLElement)) return false;
-    const r = el.getBoundingClientRect();
-    const st = window.getComputedStyle(el);
-    return r.width > 0 && r.height > 0 && st.visibility !== "hidden" && st.display !== "none";
-  };
-  const setNativeValue = (el, val) => {
-    if (!el) return false;
-    el.focus();
-    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-    if (setter) setter.call(el, val);
-    else el.value = val;
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
-  };
-  const pickFirst = (selectors) => {
-    for (const sel of selectors) {
-      const list = [...document.querySelectorAll(sel)];
-      const hit = list.find(isVisible);
-      if (hit) return hit;
-    }
-    return null;
-  };
-  const href = String(location.href || "");
-  const hasPassword = !!pickFirst(['input[type="password"]']);
-  const loginHint = /login|signin|passport|accounts\\.google/i.test(href);
-  const titleSelectorsByPlatform = {
-    wechat_mp: ['#title', 'textarea[placeholder*="标题"]', 'input[placeholder*="标题"]', '#js_title'],
-    zhihu: ['textarea[placeholder*="请输入标题"]', 'input[placeholder*="标题"]', 'textarea.Input'],
-    xiaohongshu: ['input[placeholder*="填写标题"]', 'input[placeholder*="标题"]'],
-    weibo: [],
-    x: [],
-  };
-  const bodySelectorsByPlatform = {
-    wechat_mp: ['.ProseMirror[contenteditable="true"]', '#ueditor_0', '[contenteditable="true"].rich_media_content', 'div[contenteditable="true"]'],
-    zhihu: ['.public-DraftEditor-content[contenteditable="true"]', '.ProseMirror[contenteditable="true"]', '[contenteditable="true"]'],
-    xiaohongshu: ['.tiptap[contenteditable="true"]', '.ProseMirror[contenteditable="true"]', '.ql-editor[contenteditable="true"]', '[contenteditable="true"]', 'textarea[placeholder*="正文"]'],
-    weibo: ['textarea[placeholder*="有什么新鲜事"]', 'textarea.Form_input_2gtXx', 'textarea'],
-    x: ['[data-testid="tweetTextarea_0"][contenteditable="true"]', '[role="textbox"][contenteditable="true"]', '[contenteditable="true"]'],
-  };
-  const titleEl = p.title ? pickFirst(titleSelectorsByPlatform[p.platformId] || ['input[placeholder*="标题"]', 'textarea[placeholder*="标题"]']) : null;
-  let filledTitle = false;
-  if (titleEl && p.title) {
-    if (titleEl.tagName === "INPUT" || titleEl.tagName === "TEXTAREA") {
-      filledTitle = setNativeValue(titleEl, p.title);
-    } else if (titleEl.isContentEditable) {
-      titleEl.focus();
-      document.execCommand("selectAll", false);
-      filledTitle = document.execCommand("insertText", false, p.title);
-      titleEl.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-  }
-  const bodyEl = (p.html || p.text) ? pickFirst(bodySelectorsByPlatform[p.platformId] || ['[contenteditable="true"]', 'textarea']) : null;
-  let filledBody = false;
-  if (bodyEl && (p.html || p.text)) {
-    if (bodyEl.tagName === "TEXTAREA" || bodyEl.tagName === "INPUT") {
-      filledBody = setNativeValue(bodyEl, p.text || "");
-    } else if (bodyEl.isContentEditable) {
-      bodyEl.focus();
-      try {
-        const dt = new DataTransfer();
-        if (p.supportsHtml && p.html) dt.setData("text/html", p.html);
-        dt.setData("text/plain", p.text || "");
-        const evt = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
-        bodyEl.dispatchEvent(evt);
-        filledBody = true;
-      } catch {}
-      const afterLen = (bodyEl.textContent || "").trim().length;
-      if (afterLen < Math.min(4, (p.text || "").trim().length)) {
-        try {
-          if (p.supportsHtml && p.html) {
-            filledBody = document.execCommand("insertHTML", false, p.html) || filledBody;
-          } else {
-            filledBody = document.execCommand("insertText", false, p.text || "") || filledBody;
-          }
-          bodyEl.dispatchEvent(new Event("input", { bubbles: true }));
-        } catch {}
-      }
-    }
-  }
-  const needsLogin = (hasPassword || loginHint) && !filledTitle && !filledBody;
-  return { filledTitle, filledBody, needsLogin, url: href, hasFileInput: !!document.querySelector('input[type="file"]') };
-}, payload);
-
-let uploadedImages = 0;
-if (Array.isArray(payload.images) && payload.images.length > 0 && fillResult.hasFileInput && !fillResult.needsLogin) {
-  try {
-    await page.setInputFiles('input[type="file"]', payload.images);
-    uploadedImages = payload.images.length;
-  } catch {}
-}
-
+const usedLabels = new Set();
+const res = await fillSingleItem(task, payload, usedLabels);
 // Intentionally DO NOT click any publish/post/submit button and DO NOT call task.finish().
-console.log("__NF_PUBLISH_JSON__" + JSON.stringify({ ok: true, ...fillResult, uploadedImages }));
+console.log("__NF_PUBLISH_JSON__" + JSON.stringify(res));
+`.trim()
+}
+
+function buildEgoDispatchBatchScript(payloadPath: string): string {
+  const pathLit = JSON.stringify(payloadPath)
+  return `
+const fs = await import("node:fs/promises");
+const payload = JSON.parse(await fs.readFile(${pathLit}, "utf8"));
+const spaceName = payload.taskSpaceName || "noeflare-publish";
+async function acquireTask() {
+  try {
+    return await useTaskSpace(spaceName);
+  } catch {
+    try {
+      return await createTaskSpace(spaceName);
+    } catch {
+      return await claimTaskSpace(spaceName);
+    }
+  }
+}
+${EGO_FILL_HELPER_JS}
+const task = await acquireTask();
+const usedLabels = new Set();
+const results = [];
+for (const item of (Array.isArray(payload.items) ? payload.items : [])) {
+  try {
+    results.push(await fillSingleItem(task, item, usedLabels));
+  } catch (err) {
+    results.push({ ok: false, platformId: item?.platformId || "", url: item?.url || "", error: String(err?.message || err) });
+  }
+}
+// Intentionally DO NOT click any publish/post/submit button and DO NOT call task.finish().
+console.log("__NF_PUBLISH_JSON__" + JSON.stringify({ ok: results.every(r => r.ok), results }));
 `.trim()
 }
 
@@ -734,11 +854,17 @@ export class PublishService extends Service {
     const profile = await this.ctx.memory.profile().catch(() => '')
     const targetGuide = platform.id === 'xiaohongshu'
       ? '目标平台：小红书图文。标题不超过 20 字（有网感但不夸张），正文 200-600 字，分段清爽、适量使用少量自然表情，附 3-6 个话题标签。'
-      : platform.id === 'weibo'
-        ? '目标平台：微博。无需标题，正文 120-350 字，直奔核心观点与金句，结尾可附 1-3 个话题标签。'
-        : platform.id === 'x'
-          ? '目标平台：X / Twitter。无需标题，精炼为 280 字符以内（中文约 100-140 字），观点锐利克制，附 1-3 个简短标签。'
-          : `目标平台：${platform.name}。保留作者核心观点与逻辑，优化为可直接发布的标题、正文与标签。`
+      : platform.id === 'bilibili_article'
+        ? '目标平台：B站专栏。标题清晰有信息增量（≤40 字），正文结构分明、语言真诚有讨论感，保留核心论证与干货细节，附 3-5 个分区/主题标签。'
+        : platform.id === 'douyin'
+          ? '目标平台：抖音创作者（图文/短视频文案）。标题简洁抓眼球（≤20 字），正文 100-400 字、口语化短句分段利落，附 3-5 个话题标签。'
+          : platform.id === 'jike'
+            ? '目标平台：即刻动态。无需标题，正文 100-500 字，语气像跟聪明朋友聊天，真诚克制有洞察，附 1-3 个简短标签。'
+            : platform.id === 'weibo'
+              ? '目标平台：微博。无需标题，正文 120-350 字，直奔核心观点与金句，结尾可附 1-3 个话题标签。'
+              : platform.id === 'x'
+                ? '目标平台：X / Twitter。无需标题，精炼为 280 字符以内（中文约 100-140 字），观点锐利克制，附 1-3 个简短标签。'
+                : `目标平台：${platform.name}。保留作者核心观点与逻辑，优化为可直接发布的标题、正文与标签。`
 
     const system = [
       '你是 Noe，作者的长期创作伙伴。请把长文改写为适合指定社交平台发布的短图文版本。',
@@ -783,11 +909,7 @@ export class PublishService extends Service {
     }
   }
 
-  async dispatch(input: PublishDispatchInput): Promise<PublishDispatchResult> {
-    const cfg = await this.loadConfig()
-    if (!cfg.enabled) {
-      fail('E_INVALID', '半自动多平台分发已在设置中关闭，请先在「设置 → 自动操作」中开启。')
-    }
+  private prepareDispatchPayload(cfg: PublishSettings, input: PublishDispatchInput) {
     const platform = this.getPlatform(cfg, String(input?.platformId || ''))
     const cleanTitle = sanitizeForPublish(String(input?.title || ''))
     const rawMarkdown = typeof input?.markdown === 'string' ? input.markdown : ''
@@ -812,15 +934,9 @@ export class PublishService extends Service {
           .slice(0, 9)
       : []
 
-    const egoPath = await detectEgoBrowser()
-    const useEgo = cfg.target === 'ego' || (cfg.target === 'auto' && !!egoPath)
-
-    if (useEgo) {
-      if (!egoPath) {
-        fail('E_UNAVAILABLE', '未检测到 ego lite / ego-browser，请在「设置 → 自动操作」中切换为「自动优先」或「仅内置浏览器」。')
-      }
-      const payloadFile = join(tmpdir(), `noeflare-publish-${shortId('pub')}-${now()}.json`)
-      const payload = {
+    return {
+      platform,
+      payload: {
         taskSpaceName: cfg.taskSpaceName,
         platformId: platform.id,
         url: platform.editorUrl,
@@ -829,7 +945,49 @@ export class PublishService extends Service {
         text: cleanText,
         supportsHtml: platform.supportsHtml,
         images: validImages,
+      },
+    }
+  }
+
+  private async dispatchSingleBuiltin(platform: PublishPlatform, payload: {title: string, html: string, text: string, supportsHtml: boolean, images: string[]}): Promise<PublishDispatchResult> {
+    const hostRes = await this.ctx.host.hostRequest<any>('host/browserPublishFill', {
+      platformId: platform.id,
+      url: platform.editorUrl,
+      title: payload.title,
+      html: payload.html,
+      text: payload.text,
+      supportsHtml: payload.supportsHtml,
+      images: payload.images,
+    }, 25_000)
+
+    return {
+      ok: true,
+      engine: 'builtin',
+      platformId: platform.id,
+      url: hostRes?.url || platform.editorUrl,
+      filledTitle: !!hostRes?.filledTitle,
+      filledBody: !!hostRes?.filledBody,
+      needsLogin: !!hostRes?.needsLogin,
+      clipboardCopied: hostRes?.clipboardCopied !== false,
+      message: hostRes?.message || `已在内置浏览器打开 ${platform.name}，正文已复制到剪贴板兜底（不会自动点击发布按钮）。`,
+    }
+  }
+
+  async dispatch(input: PublishDispatchInput): Promise<PublishDispatchResult> {
+    const cfg = await this.loadConfig()
+    if (!cfg.enabled) {
+      fail('E_INVALID', '半自动多平台分发已在设置中关闭，请先在「设置 → 自动操作」中开启。')
+    }
+    const {platform, payload} = this.prepareDispatchPayload(cfg, input)
+
+    const egoPath = await detectEgoBrowser()
+    const useEgo = cfg.target === 'ego' || (cfg.target === 'auto' && !!egoPath)
+
+    if (useEgo) {
+      if (!egoPath) {
+        fail('E_UNAVAILABLE', '未检测到 ego lite / ego-browser，请在「设置 → 自动操作」中切换为「自动优先」或「仅内置浏览器」。')
       }
+      const payloadFile = join(tmpdir(), `noeflare-publish-${shortId('pub')}-${now()}.json`)
       try {
         await writeFile(payloadFile, JSON.stringify(payload), {encoding: 'utf8', mode: 0o600})
         const script = buildEgoDispatchScript(payloadFile)
@@ -857,26 +1015,128 @@ export class PublishService extends Service {
       }
     }
 
-    const hostRes = await this.ctx.host.hostRequest<any>('host/browserPublishFill', {
-      platformId: platform.id,
-      url: platform.editorUrl,
-      title: cleanTitle,
-      html: cleanHtml,
-      text: cleanText,
-      supportsHtml: platform.supportsHtml,
-      images: validImages,
-    }, 25_000)
+    return this.dispatchSingleBuiltin(platform, payload)
+  }
 
+  async dispatchBatch(input: {items: PublishDispatchInput[]}): Promise<PublishDispatchBatchResult> {
+    const cfg = await this.loadConfig()
+    if (!cfg.enabled) {
+      fail('E_INVALID', '半自动多平台分发已在设置中关闭，请先在「设置 → 自动操作」中开启。')
+    }
+    if (!Array.isArray(input?.items) || input.items.length === 0) {
+      fail('E_INVALID', '请至少选择一个目标发布平台')
+    }
+
+    const egoPath = await detectEgoBrowser()
+    const useEgo = cfg.target === 'ego' || (cfg.target === 'auto' && !!egoPath)
+    if (useEgo && !egoPath) {
+      fail('E_UNAVAILABLE', '未检测到 ego lite / ego-browser，请在「设置 → 自动操作」中切换为「自动优先」或「仅内置浏览器」。')
+    }
+
+    const prepared: Array<{platform: PublishPlatform, payload: any}> = []
+    const results: PublishDispatchResult[] = []
+    const orderSlots: Array<{kind: 'ok', idx: number} | {kind: 'err', result: PublishDispatchResult}> = []
+
+    for (const item of input.items) {
+      try {
+        const p = this.prepareDispatchPayload(cfg, item)
+        orderSlots.push({kind: 'ok', idx: prepared.length})
+        prepared.push(p)
+      } catch (e: any) {
+        orderSlots.push({
+          kind: 'err',
+          result: {
+            ok: false,
+            engine: useEgo ? 'ego' : 'builtin',
+            platformId: String(item?.platformId || ''),
+            url: '',
+            message: e?.message || String(e),
+          },
+        })
+      }
+    }
+
+    if (useEgo) {
+      const egoResultsByIdx: PublishDispatchResult[] = []
+      if (prepared.length > 0) {
+        const payloadFile = join(tmpdir(), `noeflare-publish-batch-${shortId('pubb')}-${now()}.json`)
+        const batchPayload = {
+          taskSpaceName: cfg.taskSpaceName,
+          items: prepared.map(x => x.payload),
+        }
+        try {
+          await writeFile(payloadFile, JSON.stringify(batchPayload), {encoding: 'utf8', mode: 0o600})
+          const script = buildEgoDispatchBatchScript(payloadFile)
+          const timeoutMs = Math.min(180_000, Math.max(60_000, prepared.length * 30_000))
+          const {stdout} = await execFileAsync(egoPath!, ['nodejs', '-e', script], {
+            timeout: timeoutMs,
+            maxBuffer: 8 * 1024 * 1024,
+          })
+          const parsed = extractMarkerJson<{ok?: boolean, results?: any[]}>(stdout) || {}
+          const rawList = Array.isArray(parsed.results) ? parsed.results : []
+          for (let i = 0; i < prepared.length; i++) {
+            const {platform} = prepared[i]
+            const r = rawList[i] || {}
+            if (r.ok === false) {
+              egoResultsByIdx.push({
+                ok: false,
+                engine: 'ego',
+                platformId: platform.id,
+                url: r.url || platform.editorUrl,
+                message: r.error || `${platform.name} 填充失败`,
+              })
+            } else {
+              const needsLogin = !!r.needsLogin
+              egoResultsByIdx.push({
+                ok: true,
+                engine: 'ego',
+                platformId: platform.id,
+                url: r.url || platform.editorUrl,
+                filledTitle: !!r.filledTitle,
+                filledBody: !!r.filledBody,
+                uploadedImages: Number(r.uploadedImages || 0),
+                needsLogin,
+                message: needsLogin
+                  ? `已在 ego lite 打开 ${platform.name}，检测到未登录状态，请先完成登录后再填充。`
+                  : `已在 ego lite 的「${cfg.taskSpaceName}」空间打开 ${platform.name} 草稿（不会自动点击发布按钮）。`,
+              })
+            }
+          }
+        } finally {
+          await rm(payloadFile, {force: true}).catch(() => {})
+        }
+      }
+      for (const slot of orderSlots) {
+        results.push(slot.kind === 'ok' ? egoResultsByIdx[slot.idx] : slot.result)
+      }
+      return {
+        ok: results.length > 0 && results.every(r => r.ok),
+        engine: 'ego',
+        results,
+      }
+    }
+
+    const builtinResultsByIdx: PublishDispatchResult[] = []
+    for (const {platform, payload} of prepared) {
+      try {
+        builtinResultsByIdx.push(await this.dispatchSingleBuiltin(platform, payload))
+      } catch (e: any) {
+        builtinResultsByIdx.push({
+          ok: false,
+          engine: 'builtin',
+          platformId: platform.id,
+          url: platform.editorUrl,
+          message: e?.message || String(e),
+        })
+      }
+    }
+    for (const slot of orderSlots) {
+      results.push(slot.kind === 'ok' ? builtinResultsByIdx[slot.idx] : slot.result)
+    }
     return {
-      ok: true,
+      ok: results.length > 0 && results.every(r => r.ok),
       engine: 'builtin',
-      platformId: platform.id,
-      url: hostRes?.url || platform.editorUrl,
-      filledTitle: !!hostRes?.filledTitle,
-      filledBody: !!hostRes?.filledBody,
-      needsLogin: !!hostRes?.needsLogin,
-      clipboardCopied: hostRes?.clipboardCopied !== false,
-      message: hostRes?.message || `已在内置浏览器打开 ${platform.name}，正文已复制到剪贴板兜底（不会自动点击发布按钮）。`,
+      results,
     }
   }
 }
@@ -899,5 +1159,6 @@ export const publishPlugin = {
     m('publish.openPlatform', p => svc.openPlatform(p || {}), '在 ego lite 或内置浏览器打开指定平台登录/编辑页')
     m('publish.adapt', p => svc.adapt(p || {}), '读取写作档案并调用模型将长文改写为适合短图文平台的标题、正文与标签')
     m('publish.dispatch', p => svc.dispatch(p || {}), '剥离 [@q-...] 引用标记并向 ego lite 或内置浏览器半自动填充草稿（绝不自动发布）')
+    m('publish.dispatchBatch', p => svc.dispatchBatch(p || {}), '批量向多个平台打开或复用独立标签页并半自动填充草稿（单轮 ego-browser 批处理，绝不自动发布）')
   },
 }

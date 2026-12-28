@@ -1,7 +1,7 @@
 import {Context, Service} from 'cordis'
 import {watch, type FSWatcher} from 'node:fs'
-import {copyFile, readFile, stat} from 'node:fs/promises'
-import {dirname, join} from 'node:path'
+import {copyFile, lstat, mkdir, readFile, realpath, stat, unlink, writeFile} from 'node:fs/promises'
+import {basename, dirname, extname, isAbsolute, join, relative, resolve} from 'node:path'
 import {fail} from '../core/errors.ts'
 import {exists, readJSON, writeJSON, uuid, now, fromSwiftDate, KeyedMutex, withFileLock} from '../core/util.ts'
 
@@ -12,6 +12,20 @@ declare module 'cordis' {
   interface Events {
     'corpus/changed'(info: {action: 'add' | 'update' | 'remove' | 'external', id?: string, qid?: string}): void
   }
+}
+
+export type CorpusMediaType = 'text' | 'image' | 'video'
+
+export interface CorpusMedia {
+  relPath?: string
+  absPath?: string
+  externalUrl?: string
+  mime?: string
+  fileName?: string
+  size?: number
+  width?: number
+  height?: number
+  durationSec?: number
 }
 
 export interface CorpusItem {
@@ -29,7 +43,74 @@ export interface CorpusItem {
   tags?: string[]
   topic?: string
   form?: string
+  mediaType?: CorpusMediaType
+  media?: CorpusMedia
   createdAt: number
+}
+
+const MAX_MEDIA_BYTES = 120 * 1024 * 1024
+
+const ALLOWED_MEDIA_EXTS: Record<string, {mime: string, mediaType: 'image' | 'video'}> = {
+  '.png': {mime: 'image/png', mediaType: 'image'},
+  '.jpg': {mime: 'image/jpeg', mediaType: 'image'},
+  '.jpeg': {mime: 'image/jpeg', mediaType: 'image'},
+  '.webp': {mime: 'image/webp', mediaType: 'image'},
+  '.gif': {mime: 'image/gif', mediaType: 'image'},
+  '.mp4': {mime: 'video/mp4', mediaType: 'video'},
+  '.mov': {mime: 'video/quicktime', mediaType: 'video'},
+  '.webm': {mime: 'video/webm', mediaType: 'video'},
+  '.m4v': {mime: 'video/mp4', mediaType: 'video'},
+}
+
+const MIME_TO_EXT: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'video/mp4': '.mp4',
+  'video/quicktime': '.mov',
+  'video/webm': '.webm',
+  'video/x-m4v': '.m4v',
+}
+
+function normalizeMediaRel(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const posix = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!posix || posix.includes('\0') || isAbsolute(posix) || /^[a-zA-Z]:/.test(posix)) return undefined
+  const parts = posix.split('/')
+  if (parts.some(p => !p || p === '.' || p === '..')) return undefined
+  return parts.join('/')
+}
+
+function inferMediaType(rawType: unknown, media?: CorpusMedia): CorpusMediaType {
+  if (rawType === 'image' || rawType === 'video' || rawType === 'text') return rawType
+  const mime = String(media?.mime || '').toLowerCase()
+  if (mime.startsWith('video/')) return 'video'
+  if (mime.startsWith('image/')) return 'image'
+  const candidate = media?.relPath || media?.fileName || media?.externalUrl || ''
+  if (candidate) {
+    const clean = candidate.split(/[?#]/)[0]
+    const ext = extname(clean).toLowerCase()
+    const info = ALLOWED_MEDIA_EXTS[ext]
+    if (info) return info.mediaType
+  }
+  return 'text'
+}
+
+function defaultMediaSummary(media: CorpusMedia | undefined, mediaType: CorpusMediaType): string {
+  const fileName = String(media?.fileName || '').trim()
+  if (fileName) {
+    const stem = fileName.replace(/\.[^.\/\\]+$/, '').trim()
+    if (stem) return stem
+  }
+  if (mediaType === 'video') return '[短视频]'
+  if (mediaType === 'image') return '[图片]'
+  return ''
+}
+
+function hasCorpusPayload(item: {text?: string, media?: CorpusMedia}): boolean {
+  return !!String(item.text || '').trim() || !!item.media?.relPath || !!item.media?.externalUrl
 }
 
 export function normalizeCorpusTag(raw: unknown): string {
@@ -72,6 +153,8 @@ export interface CorpusConfig {
  */
 export class CorpusStore extends Service {
   static inject = ['spaces', 'catalog', 'works']
+  private baseDir: string
+  private mediaDir: string
   private corpusFile: string
   private legacyClipsFile: string | null
   private legacyFuelFile: string
@@ -83,9 +166,10 @@ export class CorpusStore extends Service {
 
   constructor(ctx: Context, config: CorpusConfig) {
     super(ctx, 'corpus')
-    const baseDir = config.hostDir || config.dataDir
-    this.corpusFile = join(baseDir, 'corpus.json')
-    this.legacyClipsFile = join(baseDir, 'clips.json')
+    this.baseDir = config.hostDir || config.dataDir
+    this.mediaDir = join(this.baseDir, 'corpus-media')
+    this.corpusFile = join(this.baseDir, 'corpus.json')
+    this.legacyClipsFile = join(this.baseDir, 'clips.json')
     this.legacyFuelFile = join(config.dataDir, 'fuel.json')
 
     // Reversible debounced file watcher via Cordis effect so external OCR / mobile-bridge captures notify immediately
@@ -114,6 +198,66 @@ export class CorpusStore extends Service {
 
   get filePath() { return this.corpusFile }
 
+  private normalizeMedia(raw: any): CorpusMedia | undefined {
+    if (!raw || typeof raw !== 'object') return undefined
+    const media: CorpusMedia = {}
+    const relPath = normalizeMediaRel(raw.relPath)
+    if (relPath) {
+      const candidateAbs = resolve(this.baseDir, relPath)
+      const relCheck = relative(resolve(this.baseDir), candidateAbs)
+      if (relCheck && !relCheck.startsWith('..') && !isAbsolute(relCheck)) {
+        media.relPath = relPath
+        media.absPath = join(this.baseDir, relPath)
+      }
+    }
+    if (typeof raw.externalUrl === 'string' && raw.externalUrl.trim()) media.externalUrl = raw.externalUrl.trim()
+    if (typeof raw.mime === 'string' && raw.mime.trim()) media.mime = raw.mime.trim()
+    if (typeof raw.fileName === 'string' && raw.fileName.trim()) media.fileName = raw.fileName.trim()
+    if (Number.isFinite(Number(raw.size)) && Number(raw.size) >= 0 && raw.size !== undefined && raw.size !== '') media.size = Number(raw.size)
+    if (Number.isFinite(Number(raw.width)) && Number(raw.width) > 0) media.width = Number(raw.width)
+    if (Number.isFinite(Number(raw.height)) && Number(raw.height) > 0) media.height = Number(raw.height)
+    if (Number.isFinite(Number(raw.durationSec)) && Number(raw.durationSec) >= 0 && raw.durationSec !== undefined && raw.durationSec !== '') media.durationSec = Number(raw.durationSec)
+    if (!media.relPath && !media.externalUrl && !media.mime && !media.fileName) return undefined
+    return media
+  }
+
+  private resolveDeletableMediaAbs(relPath: string): string | null {
+    const norm = normalizeMediaRel(relPath)
+    if (!norm || !norm.startsWith('corpus-media/')) return null
+    const abs = resolve(this.baseDir, norm)
+    const relToMedia = relative(resolve(this.mediaDir), abs)
+    if (!relToMedia || relToMedia.startsWith('..') || isAbsolute(relToMedia)) return null
+    return abs
+  }
+
+  private async cleanupUnreferencedMedia(removedRelPaths: string[], keptItems: CorpusItem[]) {
+    if (!removedRelPaths.length) return
+    const activeRels = new Set(
+      keptItems
+        .map(x => normalizeMediaRel(x.media?.relPath))
+        .filter((x): x is string => !!x),
+    )
+    const uniqueRemoved = [...new Set(removedRelPaths.map(r => normalizeMediaRel(r)).filter((x): x is string => !!x))]
+    let realMediaDir: string | null = null
+    for (const relPath of uniqueRemoved) {
+      if (activeRels.has(relPath)) continue
+      const abs = this.resolveDeletableMediaAbs(relPath)
+      if (!abs) continue
+      try {
+        const st = await lstat(abs)
+        if (!st.isFile() || st.isSymbolicLink()) continue
+        if (!realMediaDir) realMediaDir = await realpath(this.mediaDir).catch(() => null)
+        if (realMediaDir) {
+          const realFile = await realpath(abs).catch(() => null)
+          if (!realFile) continue
+          const relCheck = relative(realMediaDir, realFile)
+          if (!relCheck || relCheck.startsWith('..') || isAbsolute(relCheck)) continue
+        }
+        await unlink(abs)
+      } catch { /* ignore ENOENT or cleanup error */ }
+    }
+  }
+
   private normalizeItem(c: any): CorpusItem {
     let created = Number(c.createdAt) || 0
     if (!created && typeof c.date === 'number') created = fromSwiftDate(c.date)
@@ -128,6 +272,8 @@ export class CorpusStore extends Service {
       tags = []
     }
     const topic = tags[0] || undefined
+    const media = this.normalizeMedia(c.media)
+    const mediaType = inferMediaType(c.mediaType, media)
     return {
       id: String(c.id || uuid().toUpperCase()),
       qid: '',
@@ -143,6 +289,8 @@ export class CorpusStore extends Service {
       tags,
       ...(topic ? {topic} : {}),
       ...(c.form ? {form: String(c.form).trim()} : {}),
+      mediaType,
+      ...(media ? {media} : {}),
       createdAt: created,
     }
   }
@@ -159,8 +307,9 @@ export class CorpusStore extends Service {
       const byId = new Map<string, CorpusItem>()
       const addRawList = (arr: any[]) => {
         for (const raw of arr) {
-          if (!raw || !String(raw.text || '').trim()) continue
+          if (!raw) continue
           const item = this.normalizeItem(raw)
+          if (!hasCorpusPayload(item)) continue
           if (!byId.has(item.id)) byId.set(item.id, item)
         }
       }
@@ -204,7 +353,7 @@ export class CorpusStore extends Service {
     try {
       const raw = JSON.parse(await readFile(target, 'utf8'))
       const arr = Array.isArray(raw) ? raw : (raw?.items || raw?.clips || [])
-      items = arr.map((c: any) => this.normalizeItem(c)).filter((c: CorpusItem) => c.text.length > 0)
+      items = arr.map((c: any) => this.normalizeItem(c)).filter((c: CorpusItem) => hasCorpusPayload(c))
     } catch {
       items = this.cache?.items || []
     }
@@ -243,14 +392,18 @@ export class CorpusStore extends Service {
       await copyFile(target, backup).catch(() => {})
       fail('E_CORRUPT', `语料库文件格式异常，已阻止覆盖并备份至 ${backup}`)
     }
-    const items = arr.map((c: any) => this.normalizeItem(c)).filter((c: CorpusItem) => c.text.length > 0)
+    const items = arr.map((c: any) => this.normalizeItem(c)).filter((c: CorpusItem) => hasCorpusPayload(c))
     items.sort((a, b) => b.createdAt - a.createdAt)
     this.assignQids(items)
     return items
   }
 
   private async writeDisk(items: CorpusItem[]) {
-    const clean = items.map(({qid: _q, ...rest}) => rest)
+    const clean = items.map(({qid: _q, media, ...rest}) => {
+      if (!media) return rest
+      const {absPath: _abs, ...cleanMedia} = media
+      return {...rest, media: cleanMedia}
+    })
     await writeJSON(this.corpusFile, clean)
     // Keep legacy clips.json synced if it already exists so older external scripts/helpers remain compatible
     if (this.legacyClipsFile && await exists(this.legacyClipsFile)) {
@@ -292,10 +445,87 @@ export class CorpusStore extends Service {
 
   async tryGet(ref: string) { try { return await this.get(ref) } catch { return null } }
 
-  async list(filter: {query?: string, source?: string, sourceType?: string, topic?: string, tag?: string, tags?: string[], hasNote?: boolean, limit?: number, offset?: number} = {}) {
+  async saveMedia(input: {dataUrl?: string, sourcePath?: string, fileName?: string, mime?: string}): Promise<{relPath: string, absPath: string, mime: string, fileName: string, size: number}> {
+    const rawDataUrl = typeof input?.dataUrl === 'string' ? input.dataUrl.trim() : ''
+    const rawSourcePath = typeof input?.sourcePath === 'string' ? input.sourcePath.trim() : ''
+    if (!rawDataUrl && !rawSourcePath) fail('E_INVALID', '缺少媒体文件（需提供 dataUrl 或 sourcePath）')
+
+    const incomingName = String(input?.fileName || (rawSourcePath ? basename(rawSourcePath) : '')).trim()
+    const incomingMime = String(input?.mime || '').trim().toLowerCase()
+
+    const resolveExtAndMime = (nameCandidate: string, mimeCandidate: string) => {
+      const extFromName = extname(nameCandidate).toLowerCase()
+      if (extFromName && ALLOWED_MEDIA_EXTS[extFromName]) {
+        return {ext: extFromName, mime: ALLOWED_MEDIA_EXTS[extFromName].mime}
+      }
+      const extFromMime = MIME_TO_EXT[mimeCandidate]
+      if (extFromMime && ALLOWED_MEDIA_EXTS[extFromMime]) {
+        return {ext: extFromMime, mime: ALLOWED_MEDIA_EXTS[extFromMime].mime}
+      }
+      return null
+    }
+
+    await mkdir(this.mediaDir, {recursive: true})
+
+    if (rawSourcePath) {
+      let st
+      try {
+        st = await stat(rawSourcePath)
+      } catch {
+        fail('E_NOT_FOUND', '找不到源媒体文件：' + rawSourcePath)
+      }
+      if (!st!.isFile()) fail('E_INVALID', '源媒体路径不是普通文件')
+      if (st!.size <= 0) fail('E_INVALID', '媒体文件为空')
+      if (st!.size > MAX_MEDIA_BYTES) fail('E_LIMIT', '媒体文件超出 120MB 上限')
+      const resolved = resolveExtAndMime(incomingName || basename(rawSourcePath), incomingMime)
+      if (!resolved) fail('E_INVALID', '不支持的媒体文件格式（仅支持 png/jpg/jpeg/webp/gif/mp4/mov/webm/m4v）')
+      const storedName = `cm-${uuid().replace(/-/g, '').slice(0, 12)}${resolved!.ext}`
+      const absPath = join(this.mediaDir, storedName)
+      await copyFile(rawSourcePath, absPath)
+      return {
+        relPath: `corpus-media/${storedName}`,
+        absPath,
+        mime: resolved!.mime,
+        fileName: incomingName || basename(rawSourcePath) || storedName,
+        size: st!.size,
+      }
+    }
+
+    const match = rawDataUrl.match(/^data:([^;,]+);base64,([\s\S]+)$/i)
+    if (!match) fail('E_INVALID', '无效的 dataUrl（仅支持 base64 编码的图片或短视频）')
+    const dataMime = match![1].trim().toLowerCase()
+    const b64 = match![2].replace(/\s+/g, '')
+    const approxBytes = Math.floor(b64.length * 0.75)
+    if (approxBytes > MAX_MEDIA_BYTES + 1024) fail('E_LIMIT', '媒体文件超出 120MB 上限')
+    const resolved = resolveExtAndMime(incomingName, incomingMime || dataMime)
+    if (!resolved) fail('E_INVALID', '不支持的媒体文件格式（仅支持 png/jpg/jpeg/webp/gif/mp4/mov/webm/m4v）')
+    const buf = Buffer.from(b64, 'base64')
+    if (!buf.length) fail('E_INVALID', '媒体数据为空')
+    if (buf.length > MAX_MEDIA_BYTES) fail('E_LIMIT', '媒体文件超出 120MB 上限')
+    const storedName = `cm-${uuid().replace(/-/g, '').slice(0, 12)}${resolved!.ext}`
+    const absPath = join(this.mediaDir, storedName)
+    await writeFile(absPath, buf)
+    return {
+      relPath: `corpus-media/${storedName}`,
+      absPath,
+      mime: resolved!.mime,
+      fileName: incomingName || storedName,
+      size: buf.length,
+    }
+  }
+
+  async list(filter: {query?: string, source?: string, sourceType?: string, topic?: string, tag?: string, tags?: string[], mediaType?: CorpusMediaType, hasNote?: boolean, limit?: number, offset?: number} = {}) {
     let items = await this.all()
+    if (filter.query?.trim()) items = (await this.search(filter.query, 2000)).map(x => x.item)
     if (filter.source) items = items.filter(f => f.source === filter.source || f.sourceType === filter.source)
     if (filter.sourceType) items = items.filter(f => f.sourceType === filter.sourceType)
+    if (filter.mediaType) {
+      if (filter.mediaType === 'text') {
+        items = items.filter(f => !f.mediaType || f.mediaType === 'text')
+      } else {
+        items = items.filter(f => f.mediaType === filter.mediaType)
+      }
+    }
     if (filter.topic) {
       const want = normalizeCorpusTag(filter.topic).toLowerCase()
       if (want) {
@@ -318,7 +548,6 @@ export class CorpusStore extends Service {
       }
     }
     if (filter.hasNote) items = items.filter(f => !!f.note.trim())
-    if (filter.query?.trim()) items = (await this.search(filter.query, 2000)).map(x => x.item)
     const offset = filter.offset ?? 0
     const limit = Math.min(filter.limit ?? 100, 1000)
     return {total: items.length, items: items.slice(offset, offset + limit)}
@@ -355,7 +584,7 @@ export class CorpusStore extends Service {
 
   async add(input: {
     id?: string
-    text: string
+    text?: string
     note?: string
     source?: string
     sourceType?: string
@@ -367,17 +596,30 @@ export class CorpusStore extends Service {
     tags?: string[]
     topic?: string
     form?: string
+    mediaType?: CorpusMediaType
+    media?: CorpusMedia
     createdAt?: number
     date?: number
   }): Promise<CorpusItem & {created: boolean, duplicate: boolean}> {
-    if (!input?.text?.trim()) fail('E_INVALID', '语料内容不能为空')
+    const cleanMedia = this.normalizeMedia(input?.media)
+    const hasMedia = !!cleanMedia?.relPath || !!cleanMedia?.externalUrl
+    const resolvedMediaType = inferMediaType(input?.mediaType, cleanMedia)
+    let cleanText = String(input?.text ?? '').trim()
+    if (!cleanText && hasMedia) {
+      cleanText = defaultMediaSummary(cleanMedia, resolvedMediaType)
+    }
+    if (!cleanText && !hasMedia) fail('E_INVALID', '语料内容不能为空')
     return this.lock.run('corpus', async () => withFileLock(this.corpusFile + '.lock', async () => {
       const items = [...(await this.readDiskStrict())]
-      const cleanText = input.text.trim()
-      const dup = items.find(x =>
-        (input.id && x.id === input.id) ||
-        (x.text === cleanText && (!input.originUrl || x.originUrl === input.originUrl))
-      )
+      const dup = items.find(x => {
+        if (input.id && x.id === input.id) return true
+        if (hasMedia) {
+          if (cleanMedia?.relPath && x.media?.relPath === cleanMedia.relPath) return true
+          if (cleanMedia?.externalUrl && x.media?.externalUrl === cleanMedia.externalUrl && x.text === cleanText) return true
+          return false
+        }
+        return x.text === cleanText && (!input.originUrl || x.originUrl === input.originUrl)
+      })
       if (dup) return {...dup, created: false, duplicate: true}
       const resolvedCreatedAt = Number(input.createdAt) || (typeof input.date === 'number' ? fromSwiftDate(input.date) : 0) || now()
       const resolvedOriginApp = input.originApp !== undefined
@@ -387,8 +629,8 @@ export class CorpusStore extends Service {
         id: input.id || uuid().toUpperCase(),
         text: cleanText,
         note: input.note || '',
-        source: input.source || 'Noe 提炼',
-        sourceType: input.sourceType || 'ai',
+        source: input.source || (hasMedia ? (resolvedMediaType === 'video' ? '短视频素材' : '图片素材') : 'Noe 提炼'),
+        sourceType: input.sourceType || (hasMedia ? (resolvedMediaType === 'video' ? 'video' : 'image') : 'ai'),
         context: input.context || '',
         originApp: resolvedOriginApp,
         ...(input.originBundleID ? {originBundleID: String(input.originBundleID)} : {}),
@@ -397,6 +639,8 @@ export class CorpusStore extends Service {
         ...(input.tags !== undefined ? {tags: input.tags} : {}),
         topic: input.topic,
         form: input.form,
+        mediaType: resolvedMediaType,
+        ...(cleanMedia ? {media: cleanMedia} : {}),
         createdAt: resolvedCreatedAt,
       })
       items.unshift(createdItem)
@@ -407,15 +651,21 @@ export class CorpusStore extends Service {
     }))
   }
 
-  async update(ref: string, patch: {text?: string, note?: string, tags?: string[], topic?: string, form?: string, source?: string, originTitle?: string, originUrl?: string, context?: string}): Promise<CorpusItem> {
+  async update(ref: string, patch: {text?: string, note?: string, tags?: string[], topic?: string, form?: string, source?: string, originTitle?: string, originUrl?: string, context?: string, mediaType?: CorpusMediaType, media?: CorpusMedia | null}): Promise<CorpusItem> {
     const target = await this.get(ref)
     return this.lock.run('corpus', async () => withFileLock(this.corpusFile + '.lock', async () => {
       const items = [...(await this.readDiskStrict())]
       const idx = items.findIndex(x => x.id === target.id)
       if (idx < 0) fail('E_NOT_FOUND', '未找到该条语料：' + ref)
       const cur = items[idx]
-      const nextText = patch.text !== undefined ? String(patch.text).trim() : cur.text
-      if (!nextText) fail('E_INVALID', '语料原文不能为空')
+      const nextMedia = patch.media === null ? undefined : (patch.media !== undefined ? this.normalizeMedia(patch.media) : cur.media)
+      const nextMediaType = patch.mediaType !== undefined ? patch.mediaType : inferMediaType(cur.mediaType, nextMedia)
+      let nextText = patch.text !== undefined ? String(patch.text).trim() : cur.text
+      const hasMedia = !!nextMedia?.relPath || !!nextMedia?.externalUrl
+      if (!nextText && hasMedia) {
+        nextText = defaultMediaSummary(nextMedia, nextMediaType)
+      }
+      if (!nextText && !hasMedia) fail('E_INVALID', '语料原文不能为空')
       let nextTagsPatch: {tags?: string[], topic?: string} = {}
       if (patch.tags !== undefined) {
         const normTags = normalizeCorpusTags(patch.tags)
@@ -434,6 +684,8 @@ export class CorpusStore extends Service {
         ...(patch.originTitle !== undefined ? {originTitle: String(patch.originTitle).trim()} : {}),
         ...(patch.originUrl !== undefined ? {originUrl: String(patch.originUrl).trim()} : {}),
         ...(patch.context !== undefined ? {context: String(patch.context)} : {}),
+        mediaType: nextMediaType,
+        media: nextMedia,
       })
       await this.writeDisk(items)
       const fresh = await this.get(target.id)
@@ -446,8 +698,13 @@ export class CorpusStore extends Service {
     const target = await this.tryGet(ref)
     if (!target) return false
     return this.lock.run('corpus', async () => withFileLock(this.corpusFile + '.lock', async () => {
-      const items = (await this.readDiskStrict()).filter(x => x.id !== target.id)
+      const existing = await this.readDiskStrict()
+      const removed = existing.filter(x => x.id === target.id)
+      if (!removed.length) return false
+      const items = existing.filter(x => x.id !== target.id)
       await this.writeDisk(items)
+      const removedRels = removed.map(x => x.media?.relPath).filter((x): x is string => !!x)
+      await this.cleanupUnreferencedMedia(removedRels, items)
       this.ctx.emit('corpus/changed', {action: 'remove', id: target.id, qid: target.qid})
       return true
     }))
@@ -461,16 +718,19 @@ export class CorpusStore extends Service {
     return this.lock.run('corpus', async () => withFileLock(this.corpusFile + '.lock', async () => {
       const items = await this.readDiskStrict()
       const removedIds: string[] = []
+      const removedRels: string[] = []
       const kept: CorpusItem[] = []
       for (const item of items) {
         if (refSet.has(item.id.toLowerCase()) || refSet.has(item.qid.toLowerCase())) {
           removedIds.push(item.id)
+          if (item.media?.relPath) removedRels.push(item.media.relPath)
         } else {
           kept.push(item)
         }
       }
       if (removedIds.length > 0) {
         await this.writeDisk(kept)
+        await this.cleanupUnreferencedMedia(removedRels, kept)
         this.ctx.emit('corpus/changed', {action: 'remove'})
       }
       return {removed: removedIds.length, removedIds}
