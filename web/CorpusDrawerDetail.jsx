@@ -4,6 +4,7 @@ import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { used } from './editor.js'
 import { M, animateEnter, animateExit, cancelAnim } from './motion.js'
+import { buildLocalPreviewUrl } from './ArtifactPane.jsx'
 import {
   formatCorpusTime,
   formatCorpusDateGroup,
@@ -12,6 +13,8 @@ import {
   splitHighlightSegments,
   getCorpusTags,
   normalizeCorpusTags,
+  getCorpusMediaType,
+  formatDuration,
 } from './corpus-utils.js'
 
 export function HighlightText({ value, term, context = false }) {
@@ -100,7 +103,8 @@ export function CorpusEditDialog({ item, deleting, onClose, onConfirm }) {
       for (const k of ['text', 'source', 'originTitle', 'originUrl', 'context']) {
         changes[k] = String(form[k] || '').trim()
       }
-      if (!changes.text) {
+      const hasMedia = !!(item.media?.relPath || item.media?.absPath || item.media?.externalUrl)
+      if (!changes.text && !hasMedia) {
         setWarning('请保留至少一个字。')
         inputRef.current?.focus()
         return
@@ -282,6 +286,12 @@ export function CorpusDetailBody({
     return [...merged.values()]
   }, [q.id, d.db?.works?.length, remoteBacklinks])
 
+  const mediaType = getCorpusMediaType(q)
+  const mediaUrl = q.media?.absPath ? buildLocalPreviewUrl(q.media.absPath) : (q.media?.externalUrl || '')
+  const duration = formatDuration(q.media?.durationSec)
+  const [mediaBroken, setMediaBroken] = useState(false)
+  useEffect(() => { setMediaBroken(false) }, [q.id, mediaUrl])
+
   return (
     <>
       <div className="popover-origin-box">
@@ -289,6 +299,47 @@ export function CorpusDetailBody({
         <time>{`${formatCorpusDateGroup(q.createdAt).replace(/ · .*$/, '')} ${formatCorpusTime(q)}`}</time>
       </div>
       {q.originUrl && <div className="popover-url-line" title={q.originUrl}>{q.originUrl}</div>}
+      {mediaType === 'image' && mediaUrl && !mediaBroken && (
+        <div className="nf-drawer-detail-media is-image">
+          <img
+            src={mediaUrl}
+            alt={q.text || q.media?.fileName || '图片语料'}
+            loading="lazy"
+            onError={() => setMediaBroken(true)}
+          />
+          {q.media?.fileName && <span className="nf-drawer-detail-cap">{q.media.fileName}</span>}
+        </div>
+      )}
+      {mediaType === 'video' && (
+        <div className="nf-drawer-detail-media is-video">
+          {q.media?.absPath && !mediaBroken ? (
+            <div className="nf-drawer-video-wrap">
+              <video
+                src={mediaUrl}
+                preload="metadata"
+                controls
+                onError={() => setMediaBroken(true)}
+              />
+              {duration && <span className="nf-cc-duration">{duration}</span>}
+            </div>
+          ) : (q.media?.externalUrl || q.originUrl) ? (
+            <button
+              type="button"
+              className="nf-drawer-video-link"
+              onClick={() => onOpenOrigin?.({ ...q, originUrl: q.originUrl || q.media?.externalUrl })}
+            >
+              <span>▶ {q.media?.fileName || '打开外部短视频'}</span>
+              {duration && <time>{duration}</time>}
+              <span className="origin-arrow">↗</span>
+            </button>
+          ) : (
+            <div className="nf-drawer-media-badge is-video">
+              <span>▶ 短视频</span>
+              {duration && <time>{duration}</time>}
+            </div>
+          )}
+        </div>
+      )}
       {hasExtraContext && (
         <div className="popover-context-wrap">
           <div ref={ctxRef} className="popover-context">

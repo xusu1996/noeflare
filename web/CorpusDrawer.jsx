@@ -6,12 +6,15 @@ import { fmtShortcut } from './platform.js'
 import { toast } from './ui.js'
 import { useWorkbenchSelector } from './workbench/store.js'
 import { M, animateEnter } from './motion.js'
+import { buildLocalPreviewUrl } from './ArtifactPane.jsx'
 import {
   CORPUS_FILTERS,
   CORPUS_FIELDS,
   formatCorpusDateGroup,
   getCorpusTags,
   normalizeCorpusTags,
+  getCorpusMediaType,
+  formatDuration,
 } from './corpus-utils.js'
 import { HighlightText, OriginNode, CorpusEditDialog, CorpusDetailBody } from './CorpusDrawerDetail.jsx'
 
@@ -23,7 +26,43 @@ const fieldEquals = (key, a, b) => {
     const tb = normalizeCorpusTags(b)
     return ta.length === tb.length && ta.every((v, i) => v === tb[i])
   }
+  if (key === 'media') {
+    const ma = a || null
+    const mb = b || null
+    if (!ma && !mb) return true
+    if (!ma || !mb) return false
+    return ma.relPath === mb.relPath &&
+      ma.externalUrl === mb.externalUrl &&
+      ma.fileName === mb.fileName &&
+      ma.mime === mb.mime &&
+      ma.size === mb.size &&
+      ma.durationSec === mb.durationSec
+  }
   return a === b
+}
+
+function DrawerMediaThumb({ q }) {
+  const mediaType = getCorpusMediaType(q)
+  const [imgErr, setImgErr] = useState(false)
+  const mediaUrl = q.media?.absPath ? buildLocalPreviewUrl(q.media.absPath) : (q.media?.externalUrl || '')
+  useEffect(() => { setImgErr(false) }, [mediaUrl])
+  if (mediaType === 'text') return null
+  const duration = formatDuration(q.media?.durationSec)
+
+  if (mediaType === 'image' && mediaUrl && !imgErr) {
+    return (
+      <div className="nf-drawer-thumb is-image">
+        <img src={mediaUrl} alt={q.text || q.media?.fileName || '图片语料'} loading="lazy" onError={() => setImgErr(true)} />
+      </div>
+    )
+  }
+
+  return (
+    <div className={'nf-drawer-media-badge is-' + mediaType}>
+      <span>{mediaType === 'video' ? '▶ 短视频' : '图片'}</span>
+      {duration && <time>{duration}</time>}
+    </div>
+  )
 }
 
 export function CorpusDrawer() {
@@ -168,8 +207,11 @@ export function CorpusDrawer() {
     const list = corpus.map(currentItem).filter(q => {
       if (q.id === activeId) return true
       if (!fn(q)) return false
-      return !key || [q.text, q.note, q.source, q.context, q.originTitle, q.originApp, q.originUrl, getCorpusTags(q).join(' ')]
-        .some(v => v?.toLowerCase().includes(key))
+      return !key || [
+        q.text, q.note, q.source, q.context, q.originTitle, q.originApp, q.originUrl,
+        getCorpusTags(q).join(' '),
+        q.media?.fileName, q.media?.externalUrl,
+      ].some(v => v?.toLowerCase().includes(key))
     })
     return list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
   }, [corpus, term, filter, activeId, currentItem, dayTick])
@@ -537,7 +579,10 @@ export function CorpusDrawer() {
                     onDragEnd={() => { draggingRef.current = false; d.onCorpusDrag?.(null) }}
                   >
                     <div className="capsule-top-row">
-                      <p className="capsule-text"><HighlightText value={q.text} term={term} /></p>
+                      <div className="nf-drawer-content">
+                        <DrawerMediaThumb q={q} />
+                        <p className="capsule-text"><HighlightText value={q.text || (getCorpusMediaType(q) === 'image' ? '图片语料' : getCorpusMediaType(q) === 'video' ? '短视频语料' : '')} term={term} /></p>
+                      </div>
                       <button type="button" className="capsule-quick-add" title="追加到正文末尾" aria-label="追加到正文末尾" onClick={e => { e.stopPropagation(); insertQuote(q) }}>+</button>
                     </div>
                     <div className="capsule-origin-row">
