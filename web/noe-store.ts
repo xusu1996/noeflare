@@ -33,11 +33,49 @@ export interface ProviderEntry {
   [key: string]: any
 }
 
+export type WorkMode = 'chat' | 'subagent' | 'swarm'
+
+export interface SwarmTaskItem {
+  subagentId: string
+  role: string
+  roleName: string
+  task: string
+  step: string
+  status: 'running' | 'done' | 'error'
+  summary: string
+  startedAt: number
+  updatedAt: number
+  artifactsCount: number
+}
+
+export interface SwarmFeedEntry {
+  id: string
+  ts: number
+  subagentId: string
+  role: string
+  roleName: string
+  kind: 'dispatch' | 'step' | 'done' | 'error'
+  text: string
+  artifactsCount?: number
+}
+
+export interface SwarmSessionState {
+  goal: string
+  workMode: WorkMode
+  runId: string
+  status: 'idle' | 'running' | 'done' | 'error'
+  startedAt: number
+  updatedAt: number
+  tasks: SwarmTaskItem[]
+  feed: SwarmFeedEntry[]
+}
+
 export interface NoeSettings {
   provider?: string
   model?: string
   reasoningEffort?: string
   policy?: string
+  workMode?: WorkMode
   speakingRate?: number
   stepDisplay?: string
   stepCollapse?: string
@@ -89,6 +127,7 @@ export interface NoeDraft {
   provider: string
   model: string
   reasoningEffort: string
+  workMode?: WorkMode | ''
   pending?: boolean
 }
 
@@ -115,6 +154,7 @@ export interface NoeRecord {
   summary: { id: string; title: string; spaceId?: string; [key: string]: any }
   events: any[]
   loading: boolean
+  loadedOnce?: boolean
   readRevision: number
   readError?: string
   archived?: boolean
@@ -131,6 +171,7 @@ export interface NoeRecord {
   lastInput?: NoeDraft
   todo?: any[]
   subagentStatus?: any
+  swarmState?: SwarmSessionState | null
   autoOpenedWorkIds?: Set<string>
 }
 
@@ -188,6 +229,7 @@ export const newDraft = (): NoeDraft => ({
   provider: '',
   model: '',
   reasoningEffort: '',
+  workMode: '',
 })
 
 export function purgeWorkSessions(spaceId: string, workId: string): void {
@@ -233,7 +275,7 @@ export function record(g: NoeGroup, id: string | null | undefined): NoeRecord | 
     records.set(key, {
       key, id, g, draft: newDraft(),
       summary: { id, title: '新会话' },
-      events: [], loading: true, readRevision: 0,
+      events: [], loading: true, loadedOnce: false, readRevision: 0,
     })
   }
   const rec = records.get(key)!
@@ -365,7 +407,7 @@ export async function load(r: NoeRecord | null): Promise<void> {
   if (!r || r.archived) return
   const gen = ++r.readRevision
   r.readError = ''
-  if (!r.events?.length) {
+  if (!r.events?.length && !r.loadedOnce) {
     r.loading = true
     update()
   }
@@ -376,7 +418,9 @@ export async function load(r: NoeRecord | null): Promise<void> {
     r.summary = summary
     r.events = events
     r.loading = false
+    r.loadedOnce = true
     r.readError = ''
+    hydrateSwarmFromEvents(r)
     const unknown = [
       ...new Set(
         events
@@ -393,10 +437,178 @@ export async function load(r: NoeRecord | null): Promise<void> {
     if (gen === r.readRevision) {
       r.readError = describeError(e)
       r.loading = false
+      r.loadedOnce = true
     }
   } finally {
     update()
   }
+}
+
+function normalizeWorkMode(raw: unknown): WorkMode {
+  if (raw === 'chat' || raw === 'subagent' || raw === 'swarm') return raw
+  return 'subagent'
+}
+
+function cleanUserGoalText(raw: string): string {
+  return String(raw || '')
+    .split('\n\n以下是作者在右侧内置浏览器中打开的网页原文')[0]
+    .split('\n\n以下是作者附带的语料')[0]
+    .replace(/^\/swarm\s+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 96)
+}
+
+function isSubagentToolName(name: unknown): boolean {
+  const n = String(name || '').replace(/_/g, '.').toLowerCase()
+  return n === 'subagent.research' || n.startsWith('subagent.')
+}
+
+function countResultArtifacts(result: any): number {
+  if (!result || typeof result !== 'object') return 0
+  if (typeof result.artifactsCount === 'number' && Number.isFinite(result.artifactsCount)) {
+    return Math.max(0, result.artifactsCount)
+  }
+  if (Array.isArray(result.artifacts)) return result.artifacts.length
+  if (Array.isArray(result.files)) return result.files.length
+  return 0
+}
+
+function hydrateSwarmFromEvents(r: NoeRecord): void {
+  if (r.runId && r.swarmState?.status === 'running') return
+  const events = Array.isArray(r.events) ? r.events : []
+  if (!events.length) return
+
+  let lastUserText = ''
+  let goalForSwarm = ''
+  const taskMap = new Map<string, SwarmTaskItem>()
+  const feed: SwarmFeedEntry[] = []
+  let firstTs = 0
+  let lastTs = 0
+
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i]
+    if (!ev) continue
+    if (ev.type === 'user' && ev.text) {
+      lastUserText = cleanUserGoalText(ev.text)
+      continue
+    }
+    if (ev.type !== 'tool' || !isSubagentToolName(ev.name)) continue
+    const ts = Number(ev.ts || ev.createdAt || Date.now())
+    if (!firstTs) firstTs = ts
+    lastTs = Math.max(lastTs, ts)
+    if (lastUserText) goalForSwarm = lastUserText
+
+    const res = ev.result && typeof ev.result === 'object' ? ev.result : {}
+    const args = ev.args && typeof ev.args === 'object' ? ev.args : {}
+    const subId = String(res.subagentId || args.subagentId || ev.callId || `hist-${i}`)
+    const role = String(res.role || args.role || 'researcher')
+    const roleName = String(res.roleName || args.roleName || '')
+    const task = String(args.task || args.prompt || args.query || res.task || ev.summary || '专职协同子任务')
+      .replace(/^(?:派发|续聊)子智能体[：:\s]*/, '')
+      .trim()
+      .slice(0, 120)
+    const summary = String(res.summary || ev.summary || (ev.ok === false ? (ev.error || '执行未完成') : '已完成'))
+      .replace(/^(?:派发|续聊)子智能体[：:\s]*/, '')
+      .trim()
+    const artifactsCount = countResultArtifacts(res)
+    const status: 'done' | 'error' = ev.ok === false ? 'error' : 'done'
+
+    const existing = taskMap.get(subId)
+    if (existing) {
+      existing.status = status
+      existing.summary = summary
+      existing.updatedAt = ts
+      existing.artifactsCount = Math.max(existing.artifactsCount, artifactsCount)
+    } else {
+      taskMap.set(subId, {
+        subagentId: subId,
+        role,
+        roleName,
+        task,
+        step: status === 'error' ? '执行异常' : '已完成',
+        status,
+        summary,
+        startedAt: ts,
+        updatedAt: ts,
+        artifactsCount,
+      })
+    }
+
+    feed.push({
+      id: `hist-dispatch-${i}`,
+      ts,
+      subagentId: subId,
+      role,
+      roleName,
+      kind: 'dispatch',
+      text: task,
+    })
+    feed.push({
+      id: `hist-done-${i}`,
+      ts: ts + 1,
+      subagentId: subId,
+      role,
+      roleName,
+      kind: status === 'error' ? 'error' : 'done',
+      text: summary,
+      ...(artifactsCount > 0 ? { artifactsCount } : {}),
+    })
+  }
+
+  if (taskMap.size === 0) return
+  const tasks = [...taskMap.values()]
+  // If we already have richer live feed for this session with at least as many tasks, keep it
+  if (r.swarmState && r.swarmState.tasks.length >= tasks.length && r.swarmState.feed.length >= feed.length) {
+    return
+  }
+  r.swarmState = {
+    goal: goalForSwarm || r.summary?.title || '多工位协同任务',
+    workMode: tasks.length >= 2 ? 'swarm' : 'subagent',
+    runId: r.swarmState?.runId || '',
+    status: tasks.some(t => t.status === 'error') && tasks.every(t => t.status !== 'done') ? 'error' : 'done',
+    startedAt: firstTs || Date.now(),
+    updatedAt: lastTs || Date.now(),
+    tasks,
+    feed: feed.slice(-120),
+  }
+}
+
+export function getSessionSwarmState(spaceId: string, sessionId: string): SwarmSessionState | null {
+  if (!spaceId || !sessionId) return null
+  return records.get(sid(spaceId, sessionId))?.swarmState || null
+}
+
+const prewarmInFlight = new Set<string>()
+
+export async function prewarmPartnerSessions(partnersList?: any[]): Promise<void> {
+  if (!noe.connected) return
+  const listP = Array.isArray(partnersList) && partnersList.length ? partnersList : (noe.partners || [])
+  if (!listP.length) return
+  await Promise.allSettled(
+    listP.map(async (p: any) => {
+      if (!p?.id) return
+      const spaceId = p.spaceId || `partner:${p.id}`
+      let rows = noe.partnerSessionsByPartner?.[p.id]
+      if (!Array.isArray(rows)) {
+        rows = await noe.listPartnerSessions?.(p.id).catch(() => [])
+      }
+      const activeSid = p.activeSessionId || (Array.isArray(rows) ? rows.find((s: any) => s && !s.archived)?.id : '')
+      if (!activeSid) return
+      const key = sid(spaceId, activeSid)
+      const existing = records.get(key)
+      if (existing?.loadedOnce || prewarmInFlight.has(key)) return
+      prewarmInFlight.add(key)
+      try {
+        const grp = group(spaceId, null)
+        if (!grp.current) grp.current = activeSid
+        const rec = record(grp, activeSid)
+        if (rec && !rec.loadedOnce) await load(rec)
+      } finally {
+        prewarmInFlight.delete(key)
+      }
+    })
+  )
 }
 
 export function saveProposal(p: any): void {
@@ -461,6 +673,7 @@ export async function create(g: NoeGroup, initialTitle = '新会话', fromBlank 
     const r = record(g, s.id)!
     r.summary = s
     r.loading = false
+    r.loadedOnce = true
     if (fromBlank || !g.items.length) {
       r.draft = g.blank
       g.blank = newDraft()
@@ -667,6 +880,10 @@ export async function send(g: NoeGroup, r: NoeRecord | null): Promise<void> {
     }
     if (String(targetActiveWorkId || '').startsWith('local:')) targetActiveWorkId = null
 
+    const effectiveWorkMode: WorkMode = /^\/swarm(?:\s|$)/i.test(message)
+      ? 'swarm'
+      : normalizeWorkMode(input.workMode || store.settings.workMode || noe.settings?.workMode || 'subagent')
+
     const payload: Record<string, any> = {
       spaceId: g.spaceId,
       sessionId: r.id,
@@ -677,6 +894,24 @@ export async function send(g: NoeGroup, r: NoeRecord | null): Promise<void> {
       route,
       reasoningEffort: input.reasoningEffort || store.settings.reasoningEffort || 'medium',
       policy: store.settings.policy || 'suggest',
+      workMode: effectiveWorkMode,
+    }
+
+    if (effectiveWorkMode === 'swarm') {
+      const now = Date.now()
+      r.swarmState = {
+        goal: cleanUserGoalText(message) || r.summary?.title || '蜂巢并行协同',
+        workMode: 'swarm',
+        runId: '',
+        status: 'running',
+        startedAt: now,
+        updatedAt: now,
+        tasks: [],
+        feed: [],
+      }
+      if (isPartner) {
+        signal('swarm-dock-auto-open', { spaceId: g.spaceId, sessionId: r.id, reason: 'workMode' })
+      }
     }
 
     if (input.selection) {
@@ -793,6 +1028,20 @@ function finish(r: NoeRecord, ev: any): void {
       : ev.reason === 'limit'
         ? '已到达本轮处理上限。'
         : ''
+  if (r.swarmState) {
+    const now = Date.now()
+    const failed = ev.reason === 'error'
+    r.swarmState = {
+      ...r.swarmState,
+      status: failed ? 'error' : 'done',
+      updatedAt: now,
+      tasks: r.swarmState.tasks.map(t =>
+        t.status === 'running'
+          ? { ...t, status: failed ? 'error' : 'done', step: failed ? '已中断' : '已完成', updatedAt: now }
+          : t
+      ),
+    }
+  }
   load(r).then(() => {
     if (!r.runId) {
       r.text = ''
@@ -817,6 +1066,26 @@ function runEvent(kind: string, ev: any): void {
     r.activity = '正在思考…'
     r.todo = []
     if (!r.runStartedAt) r.runStartedAt = ev.ts || Date.now()
+    const startedMode = ev.workMode ? normalizeWorkMode(ev.workMode) : null
+    if (startedMode === 'swarm') {
+      const now = ev.ts || Date.now()
+      const existing = r.swarmState
+      r.swarmState = {
+        goal: existing?.goal || cleanUserGoalText(r.pendingText || '') || r.summary?.title || '蜂巢并行协同',
+        workMode: 'swarm',
+        runId: ev.runId || '',
+        status: 'running',
+        startedAt: existing?.startedAt || now,
+        updatedAt: now,
+        tasks: existing && existing.runId === ev.runId ? existing.tasks : [],
+        feed: existing && existing.runId === ev.runId ? existing.feed : [],
+      }
+      if (String(ev.spaceId || '').startsWith('partner:')) {
+        signal('swarm-dock-auto-open', { spaceId: ev.spaceId, sessionId: ev.sessionId, reason: 'started' })
+      }
+    } else if (r.swarmState && r.swarmState.runId !== ev.runId && startedMode) {
+      r.swarmState = { ...r.swarmState, workMode: startedMode, runId: ev.runId || '' }
+    }
     load(r).then(() => {
       r.pendingText = ''
       update()
@@ -851,17 +1120,105 @@ function runEvent(kind: string, ev: any): void {
       load(r)
     }
   } else if (kind === 'subagent') {
-    r.subagentStatus = ev.status === 'done' || ev.status === 'error'
+    const now = Number(ev.updatedAt || ev.ts || Date.now())
+    const subId = String(ev.subagentId || `sub-${now}`)
+    const role = String(ev.role || 'researcher')
+    const roleName = String(ev.roleName || '')
+    const status: 'running' | 'done' | 'error' =
+      ev.status === 'done' ? 'done' : ev.status === 'error' ? 'error' : 'running'
+    const taskTitle = String(ev.task || ev.summary || ev.step || '专职协同子任务').trim()
+    const stepText = String(ev.step || '').trim()
+    const summaryText = String(ev.summary || stepText || taskTitle).trim()
+    const artifactsCount = typeof ev.artifactsCount === 'number' && Number.isFinite(ev.artifactsCount)
+      ? Math.max(0, ev.artifactsCount)
+      : 0
+
+    r.subagentStatus = status === 'done' || status === 'error'
       ? null
       : {
-          subagentId: ev.subagentId || '',
-          role: ev.role || 'researcher',
-          roleName: ev.roleName || '',
-          step: ev.step || '',
-          status: ev.status || 'running',
-          summary: ev.summary || '',
+          subagentId: subId,
+          role,
+          roleName,
+          step: stepText,
+          status,
+          summary: summaryText,
         }
-    if (ev.summary) r.activity = ev.summary
+    if (summaryText) r.activity = summaryText
+
+    const prevSwarm = r.swarmState
+    const sameRun = !!(prevSwarm && (!prevSwarm.runId || prevSwarm.runId === ev.runId))
+    const baseTasks = sameRun ? [...prevSwarm.tasks] : []
+    const baseFeed = sameRun ? [...prevSwarm.feed] : []
+    const idx = baseTasks.findIndex(t => t.subagentId === subId)
+    const isNewTask = idx < 0
+    if (isNewTask) {
+      baseTasks.push({
+        subagentId: subId,
+        role,
+        roleName,
+        task: taskTitle,
+        step: stepText || (status === 'done' ? '已完成' : '执行中'),
+        status,
+        summary: summaryText,
+        startedAt: Number(ev.startedAt || now),
+        updatedAt: now,
+        artifactsCount,
+      })
+    } else {
+      const prevTask = baseTasks[idx]
+      baseTasks[idx] = {
+        ...prevTask,
+        role: role || prevTask.role,
+        roleName: roleName || prevTask.roleName,
+        task: ev.task ? String(ev.task).trim() : prevTask.task,
+        step: stepText || (status === 'done' ? '已完成' : status === 'error' ? '执行失败' : prevTask.step),
+        status,
+        summary: summaryText || prevTask.summary,
+        updatedAt: now,
+        artifactsCount: Math.max(prevTask.artifactsCount, artifactsCount),
+      }
+    }
+
+    const entryKind: SwarmFeedEntry['kind'] =
+      status === 'done' ? 'done'
+        : status === 'error' ? 'error'
+          : isNewTask ? 'dispatch' : 'step'
+    const entryText = entryKind === 'dispatch' ? taskTitle : (summaryText || stepText || taskTitle)
+    const lastEntry = baseFeed[baseFeed.length - 1]
+    if (!lastEntry || lastEntry.subagentId !== subId || lastEntry.kind !== entryKind || lastEntry.text !== entryText) {
+      baseFeed.push({
+        id: `${subId}-${now}-${baseFeed.length}`,
+        ts: now,
+        subagentId: subId,
+        role,
+        roleName,
+        kind: entryKind,
+        text: entryText,
+        ...(artifactsCount > 0 ? { artifactsCount } : {}),
+      })
+    }
+
+    const modeFromEv: WorkMode = ev.workMode
+      ? normalizeWorkMode(ev.workMode)
+      : (baseTasks.length >= 2 ? 'swarm' : (prevSwarm?.workMode || 'subagent'))
+    const anyRunning = baseTasks.some(t => t.status === 'running')
+    const lastUserEv = [...(r.events || [])].reverse().find((e: any) => e?.type === 'user' && e.text)
+    const fallbackGoal = cleanUserGoalText(r.pendingText || lastUserEv?.text || '') || r.summary?.title || '多工位协同任务'
+
+    r.swarmState = {
+      goal: (sameRun && prevSwarm?.goal) ? prevSwarm.goal : fallbackGoal,
+      workMode: modeFromEv,
+      runId: ev.runId || prevSwarm?.runId || '',
+      status: anyRunning ? 'running' : (baseTasks.every(t => t.status === 'error') ? 'error' : 'done'),
+      startedAt: (sameRun && prevSwarm?.startedAt) ? prevSwarm.startedAt : Number(ev.startedAt || now),
+      updatedAt: now,
+      tasks: baseTasks,
+      feed: baseFeed.slice(-120),
+    }
+
+    if (String(ev.spaceId || '').startsWith('partner:') && (modeFromEv === 'swarm' || baseTasks.length >= 2)) {
+      signal('swarm-dock-auto-open', { spaceId: ev.spaceId, sessionId: ev.sessionId, reason: 'subagents' })
+    }
   } else if (kind === 'todo') {
     r.todo = ev.items
   } else if (kind === 'finished') {
@@ -951,10 +1308,17 @@ export function connect(): () => void {
       settings().catch(report)
     })
     const onSettings = () => settings().catch(report)
+    const onPartnersSynced = (e: any) => {
+      prewarmPartnerSessions(e?.detail).catch(() => {})
+    }
     window.addEventListener('noe-settings', onSettings)
+    window.addEventListener('partners-synced', onPartnersSynced)
+    // Proactively pre-warm currently known partners immediately on connect
+    prewarmPartnerSessions().catch(() => {})
     activeDisconnect = () => {
       offs.forEach(fn => fn?.())
       window.removeEventListener('noe-settings', onSettings)
+      window.removeEventListener('partners-synced', onPartnersSynced)
     }
   }
   connectRefCount++

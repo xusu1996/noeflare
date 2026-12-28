@@ -1,5 +1,6 @@
 /* NoefLare · Chat Workbench, Home Stage, Composer, WorkTrace & Floating Assistant */
 .nf-center-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; position: relative; }
+.nf-center-fade-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; will-change: opacity; }
 .nf-center-head {
   height: 38px;
   flex: none;
@@ -151,17 +152,80 @@
 }
 .nf-composer-wrap.centered .nf-composer-box textarea { min-height: 68px; font-size: 15px; }
 .nf-composer-bar { display: flex; align-items: center; gap: 3px; flex-wrap: nowrap; min-width: 0; overflow: hidden; }
-.nf-policy-pill, .nf-model-pill, .nf-effort-pill {
+.nf-policy-pill, .nf-workmode-pill, .nf-model-pill, .nf-effort-pill {
   display: inline-flex; align-items: center; gap: 4px;
   height: 28px; padding: 0 8px; border-radius: 8px;
   font-size: 12px; font-weight: 400; color: var(--muted);
   transition: background-color var(--dur-fast), color var(--dur-fast);
   min-width: 0; flex: 0 1 auto; overflow: hidden;
 }
-.nf-policy-pill svg, .nf-model-pill svg, .nf-effort-pill svg { flex: none; }
-.nf-policy-pill span, .nf-effort-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nf-policy-pill:hover, .nf-model-pill:hover, .nf-effort-pill:hover {
+.nf-policy-pill svg, .nf-workmode-pill svg, .nf-model-pill svg, .nf-effort-pill svg { flex: none; }
+.nf-policy-pill span, .nf-workmode-pill span, .nf-effort-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nf-policy-pill:hover, .nf-workmode-pill:hover, .nf-model-pill:hover, .nf-effort-pill:hover {
   background: var(--pale); color: var(--ink);
+}
+.nf-workmode-pill.is-swarm {
+  background: color-mix(in srgb, #16a34a 11%, transparent);
+  color: #15803d;
+  font-weight: 500;
+}
+[data-theme="night"] .nf-workmode-pill.is-swarm {
+  color: #4ade80;
+}
+.nf-swarm-head-pill {
+  gap: 5px;
+}
+.nf-swarm-head-pill em {
+  font-style: normal;
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--pale);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.nf-swarm-head-pill.is-running {
+  border-color: color-mix(in srgb, #16a34a 32%, var(--line));
+  color: #15803d;
+}
+[data-theme="night"] .nf-swarm-head-pill.is-running {
+  color: #4ade80;
+}
+.nf-swarm-inline-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--pale) 62%, var(--panel));
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast);
+}
+.nf-swarm-inline-link:hover {
+  border-color: var(--line);
+  background: var(--panel);
+  color: var(--ink);
+}
+.nf-swarm-inline-link.is-running {
+  border-color: color-mix(in srgb, #16a34a 30%, var(--line));
+  color: #15803d;
+}
+[data-theme="night"] .nf-swarm-inline-link.is-running {
+  color: #4ade80;
+}
+.nf-partner-head-avatar.is-full {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
 }
 .nf-model-pill { color: var(--ink); }
 .nf-model-pill span { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -174,8 +238,8 @@
   color: var(--point); flex: none;
 }
 @container nfcomposer (max-width: 460px) {
-  .nf-policy-pill span, .nf-policy-pill .nf-pill-chev, .nf-effort-pill span { display: none; }
-  .nf-policy-pill, .nf-effort-pill { padding: 0 6px; gap: 2px; }
+  .nf-policy-pill span, .nf-policy-pill .nf-pill-chev, .nf-workmode-pill .nf-pill-chev, .nf-effort-pill span { display: none; }
+  .nf-policy-pill, .nf-workmode-pill, .nf-effort-pill { padding: 0 6px; gap: 2px; }
   .nf-model-pill { padding: 0 6px; }
   .nf-model-pill .nf-model-full, .nf-model-pill .nf-ctx-badge { display: none; }
   .nf-model-pill .nf-model-short { display: inline; max-width: none; }

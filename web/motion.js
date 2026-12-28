@@ -5,7 +5,7 @@
  * with zero extra bundle overhead, full `prefers-reduced-motion` compliance,
  * clean interruption/cancellation, and React 19 primitives (`MotionCollapse`, `usePresence`).
  */
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as Collapsible from '@radix-ui/react-collapsible'
 import * as MotionMod from './vendor/motion.js'
 
@@ -245,5 +245,76 @@ export function MotionCollapse({ open, className = '', children }) {
       { className: 'nf-collapse-shell' },
       React.createElement('div', { className: className || undefined }, children)
     )
+  )
+}
+
+/**
+ * Interruptible directional spring transition powered by bundled Motion 12 (`M.animate`).
+ * Safe under rapid clicks: cancels any in-flight WAAPI animation before starting the next.
+ */
+export function animateDirectionalEnter(el, direction = 1, opts = {}) {
+  if (!el || !M?.animate || prefersReducedMotion()) return null
+  const dir = direction === 0 ? 0 : (direction > 0 ? 1 : -1)
+  const distance = typeof opts.distance === 'number' ? opts.distance : 16
+  const fromScale = typeof opts.scale === 'number' ? opts.scale : 0.94
+  const fromOpacity = typeof opts.opacity === 'number' ? opts.opacity : 0
+  const keyframes = {
+    transform: [
+      `translate3d(${dir * distance}px, 0, 0) scale(${fromScale})`,
+      'translate3d(0px, 0, 0) scale(1)',
+    ],
+    opacity: [fromOpacity, 1],
+  }
+  const animOpts = opts.duration
+    ? { duration: opts.duration, easing: opts.easing || [0.22, 1, 0.36, 1] }
+    : { type: M.spring || 'spring', bounce: opts.bounce ?? 0.14, visualDuration: opts.visualDuration ?? 0.18 }
+  return animateEnter(el, keyframes, animOpts)
+}
+
+/**
+ * Reusable directional / cross-fade switch container powered by Motion 12 (`M.animate`).
+ * - `variant="slide"`: directional spring slide + subtle scale (`x: dir*16 -> 0`, `scale: 0.94 -> 1`, ~180ms)
+ * - `variant="micro-slide"`: crisp 150ms fade + subtle horizontal micro-slide for tab list panels
+ * - `variant="fade"`: subtle 150ms opacity cross-transition with zero layout jump
+ */
+export function MotionSwitch({
+  switchKey,
+  direction = 1,
+  variant = 'slide',
+  className = '',
+  style,
+  children,
+}) {
+  const ref = useRef(null)
+  const prevKeyRef = useRef(switchKey)
+
+  useLayoutEffect(() => {
+    if (prevKeyRef.current === switchKey) return
+    prevKeyRef.current = switchKey
+    const el = ref.current
+    if (!el || !M?.animate || prefersReducedMotion()) return
+    if (variant === 'fade') {
+      animateEnter(el, { opacity: [0.32, 1] }, { duration: 0.15, easing: 'ease-out', clearProps: ['opacity'] })
+      return
+    }
+    if (variant === 'micro-slide') {
+      const dir = direction === 0 ? 0 : (direction > 0 ? 1 : -1)
+      animateEnter(
+        el,
+        {
+          transform: [`translate3d(${dir * 8}px, 0, 0)`, 'translate3d(0px, 0, 0)'],
+          opacity: [0, 1],
+        },
+        { duration: 0.15, easing: [0.22, 1, 0.36, 1] }
+      )
+      return
+    }
+    animateDirectionalEnter(el, direction, { distance: 16, scale: 0.94, opacity: 0, visualDuration: 0.18, bounce: 0.14 })
+  }, [switchKey])
+
+  return React.createElement(
+    'div',
+    { ref, className: className || undefined, style },
+    children
   )
 }

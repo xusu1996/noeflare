@@ -5,8 +5,9 @@ import {
 import { IconSettings } from './AppIcon.jsx'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
-import { BrandMark, PartnerAvatar } from './BrandMark.jsx'
-import { ErrorBoundary } from './Primitives.jsx'
+import { BrandMark, PartnerAvatar, parsePartnerAvatar } from './BrandMark.jsx'
+import { ErrorBoundary, UnderlineTabs } from './Primitives.jsx'
+import { MotionSwitch } from './motion.js'
 import { getNavItems, getSidebarWidgets } from './workbench/registry.js'
 import { useWorkbenchVersion } from './workbench/store.js'
 import { getActiveAccount } from './OnboardingGate.jsx'
@@ -102,11 +103,14 @@ export function Sidebar({
 
   const [renamingId, setRenamingId] = useState('')
   const [renameDraft, setRenameDraft] = useState('')
+  const [partnerDir, setPartnerDir] = useState(1)
   const renameInputRef = useRef(null)
 
   useEffect(() => {
     if (!noe.connected || !activePartner?.id) return
-    noe.listPartnerSessions?.(activePartner.id).catch(() => {})
+    if (!Array.isArray(noe.partnerSessionsByPartner?.[activePartner.id])) {
+      noe.listPartnerSessions?.(activePartner.id).catch(() => {})
+    }
   }, [noe.connected, activePartner?.id])
 
   useEffect(() => {
@@ -141,6 +145,7 @@ export function Sidebar({
     const nextIdx = (activePartnerIdx + delta + partners.length) % partners.length
     const next = partners[nextIdx]
     if (!next) return
+    setPartnerDir(delta >= 0 ? 1 : -1)
     setRenamingId('')
     onSelectPartner?.(next.id)
   }
@@ -255,7 +260,7 @@ export function Sidebar({
       },
       null,
       {
-        label: '管理伙伴与智能体…',
+        label: '管理伙伴与模式…',
         icon: 'sliders',
         onClick: () => onOpenSettings?.('partners'),
       },
@@ -307,60 +312,84 @@ export function Sidebar({
         </nav>
       </div>
 
-      {/* ── Zone 2: Centered Partner Avatar + [创作流 | 对话流] Toggle + Mode List ── */}
+      {/* ── Zone 2: Centered Partner Avatar + Sliding-Underline [创作流 | 对话流] + Mode List ── */}
       <div className="nf-side-zone-mid">
         <div className="nf-partner-stage" aria-label="当前伙伴">
-          <div className="nf-partner-carousel">
-            {partners.length > 1 && (
-              <button
-                type="button"
-                className="nf-partner-arrow prev"
-                aria-label="上一位伙伴"
-                title="切换上一位伙伴"
-                onClick={() => cyclePartner(-1)}
-              >
-                <ChevronLeft size={15} />
-              </button>
-            )}
+          {(() => {
+            const parsedAv = parsePartnerAvatar(activePartner.avatar || 'core')
+            const isFullBleedAv = parsedAv.kind === 'image' || parsedAv.kind === 'shape' || parsedAv.kind === 'emoji'
+            return (
+              <div className="nf-partner-carousel">
+                {partners.length > 1 && (
+                  <button
+                    type="button"
+                    className="nf-partner-arrow prev"
+                    aria-label="上一位伙伴"
+                    title="切换上一位伙伴"
+                    onClick={() => cyclePartner(-1)}
+                  >
+                    <ChevronLeft size={15} />
+                  </button>
+                )}
 
+                <MotionSwitch
+                  switchKey={activePartner.id}
+                  direction={partnerDir}
+                  variant="slide"
+                  className="nf-partner-avatar-slot"
+                >
+                  <button
+                    type="button"
+                    className={
+                      'nf-partner-hero-avatar'
+                      + (mode === 'partner' ? ' is-active' : '')
+                      + (isFullBleedAv ? ' is-full' : '')
+                    }
+                    title={sidebarFlow === 'dialogue' ? `聚焦与 ${activePartner.name} 的对话` : `切换到与 ${activePartner.name} 对话`}
+                    onClick={handleAvatarClick}
+                    onContextMenu={openAvatarMenu}
+                  >
+                    <PartnerAvatar
+                      avatar={activePartner.avatar || 'core'}
+                      name={activePartner.name}
+                      size={isFullBleedAv ? 48 : 28}
+                      interactive={false}
+                    />
+                  </button>
+                </MotionSwitch>
+
+                {partners.length > 1 && (
+                  <button
+                    type="button"
+                    className="nf-partner-arrow next"
+                    aria-label="下一位伙伴"
+                    title="切换下一位伙伴"
+                    onClick={() => cyclePartner(1)}
+                  >
+                    <ChevronRight size={15} />
+                  </button>
+                )}
+              </div>
+            )
+          })()}
+
+          <MotionSwitch
+            switchKey={activePartner.id}
+            direction={partnerDir}
+            variant="slide"
+            className="nf-partner-meta-slot"
+          >
             <button
               type="button"
-              className={'nf-partner-hero-avatar' + (mode === 'partner' ? ' is-active' : '')}
-              title={sidebarFlow === 'dialogue' ? `聚焦与 ${activePartner.name} 的对话` : `切换到与 ${activePartner.name} 对话`}
+              className="nf-partner-hero-meta"
               onClick={handleAvatarClick}
               onContextMenu={openAvatarMenu}
+              title={activePartner.role || '创作伙伴'}
             >
-              <PartnerAvatar
-                avatar={activePartner.avatar || 'core'}
-                name={activePartner.name}
-                size={28}
-                interactive={false}
-              />
+              <strong>{activePartner.name}</strong>
+              {activePartner.role && <small>{activePartner.role}</small>}
             </button>
-
-            {partners.length > 1 && (
-              <button
-                type="button"
-                className="nf-partner-arrow next"
-                aria-label="下一位伙伴"
-                title="切换下一位伙伴"
-                onClick={() => cyclePartner(1)}
-              >
-                <ChevronRight size={15} />
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            className="nf-partner-hero-meta"
-            onClick={handleAvatarClick}
-            onContextMenu={openAvatarMenu}
-            title={activePartner.role || '创作伙伴'}
-          >
-            <strong>{activePartner.name}</strong>
-            {activePartner.role && <small>{activePartner.role}</small>}
-          </button>
+          </MotionSwitch>
 
           {partners.length > 1 && (
             <div className="nf-partner-dots" role="tablist" aria-label="选择伙伴">
@@ -374,6 +403,7 @@ export function Sidebar({
                   title={p.name}
                   className={'nf-partner-dot' + (idx === activePartnerIdx ? ' active' : '')}
                   onClick={() => {
+                    setPartnerDir(idx >= activePartnerIdx ? 1 : -1)
                     setRenamingId('')
                     onSelectPartner?.(p.id)
                   }}
@@ -382,48 +412,46 @@ export function Sidebar({
             </div>
           )}
 
-          {/* 2-Way Segmented Toggle [ 创作流 | 对话流 ] */}
-          <div
-            className="nf-flow-toggle"
-            role="tablist"
-            aria-label="切换创作流与对话流"
-            title={`切换工作流 (${fmtShortcut('⇧⌘A')})`}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sidebarFlow === 'creation'}
-              className={'nf-flow-tab' + (sidebarFlow === 'creation' ? ' active' : '')}
-              onClick={() => onSetSidebarFlow?.('creation')}
-            >
-              <span>创作流</span>
-              {sidebarFlow !== 'creation' && runningCounts.creation > 0 && (
-                <span className="nf-flow-run-badge" title={`创作流有 ${runningCounts.creation} 个后台任务运行中`}>
-                  <i className="nf-flow-run-dot" aria-hidden="true" />
-                  <em>{runningCounts.creation}</em>
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={sidebarFlow === 'dialogue'}
-              className={'nf-flow-tab' + (sidebarFlow === 'dialogue' ? ' active' : '')}
-              onClick={() => onSetSidebarFlow?.('dialogue')}
-            >
-              <span>对话流</span>
-              {sidebarFlow !== 'dialogue' && runningCounts.dialogue > 0 && (
-                <span className="nf-flow-run-badge" title={`对话流有 ${runningCounts.dialogue} 个后台任务运行中`}>
-                  <i className="nf-flow-run-dot" aria-hidden="true" />
-                  <em>{runningCounts.dialogue}</em>
-                </span>
-              )}
-            </button>
-          </div>
+          {/* Layer 1: Flat Sliding-Underline Tab Bar [ 创作流 | 对话流 ] */}
+          <UnderlineTabs
+            className="nf-flow-utabs"
+            ariaLabel="切换创作流与对话流"
+            value={sidebarFlow}
+            onChange={val => onSetSidebarFlow?.(val)}
+            tabs={[
+              {
+                value: 'creation',
+                label: '创作流',
+                title: `切换到创作流 (${fmtShortcut('⇧⌘A')})`,
+                badge: sidebarFlow !== 'creation' && runningCounts.creation > 0 ? (
+                  <span className="nf-flow-run-badge" title={`创作流有 ${runningCounts.creation} 个后台任务运行中`}>
+                    <i className="nf-flow-run-dot" aria-hidden="true" />
+                    <em>{runningCounts.creation}</em>
+                  </span>
+                ) : null,
+              },
+              {
+                value: 'dialogue',
+                label: '对话流',
+                title: `切换到对话流 (${fmtShortcut('⇧⌘A')})`,
+                badge: sidebarFlow !== 'dialogue' && runningCounts.dialogue > 0 ? (
+                  <span className="nf-flow-run-badge" title={`对话流有 ${runningCounts.dialogue} 个后台任务运行中`}>
+                    <i className="nf-flow-run-dot" aria-hidden="true" />
+                    <em>{runningCounts.dialogue}</em>
+                  </span>
+                ) : null,
+              },
+            ]}
+          />
         </div>
 
-        {/* Mode-Specific Action + Scrollable List */}
+        {/* Mode-Specific Action + Scrollable List (Motion 12 micro-slide) */}
+        <MotionSwitch
+          switchKey={sidebarFlow}
+          direction={sidebarFlow === 'dialogue' ? 1 : -1}
+          variant="micro-slide"
+          className="nf-flow-panel-shell"
+        >
         {sidebarFlow === 'creation' ? (
           <div className="nf-flow-panel is-creation">
             <div className="nf-flow-action-wrap">
@@ -547,6 +575,7 @@ export function Sidebar({
             </div>
           </div>
         )}
+        </MotionSwitch>
       </div>
 
       {/* ── Zone 3: Bottom Fixed User Card (Untouched) ── */}

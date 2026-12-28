@@ -1,11 +1,12 @@
 import React from 'react'
-import { Globe, Plus, X, Maximize2, Minimize2, FileText } from 'lucide-react'
+import { Globe, Plus, X, Maximize2, Minimize2, FileText, Network } from 'lucide-react'
 import { BrowserPane } from '../BrowserPane.jsx'
 import { ArtifactPane } from '../ArtifactPane.jsx'
+import { SwarmDockPane } from './SwarmDockPane.tsx'
 import { openMenu } from '../ui.js'
 import { getCanvasTabType } from '../workbench/registry.js'
 
-export type PartnerTabType = 'web' | 'artifact'
+export type PartnerTabType = 'web' | 'artifact' | 'swarm'
 
 export interface PartnerDockTab {
   key: string
@@ -21,9 +22,14 @@ export interface PartnerRightDockProps {
   tabs: PartnerDockTab[]
   activeTabKey: string
   expanded?: boolean
+  activePartnerSpaceId?: string
+  activePartnerSessionId?: string
+  activePartnerName?: string
+  swarmRunning?: boolean
   onSelectTab: (key: string) => void
   onCloseTab: (key: string) => void
   onAddBrowserTab: (url?: string, title?: string) => void
+  onOpenSwarmTab?: () => void
   onUpdateTab: (key: string, patch: Partial<PartnerDockTab>) => void
   onToggleExpand: () => void
   onClosePanel: () => void
@@ -31,21 +37,27 @@ export interface PartnerRightDockProps {
 
 function tabIcon(type: PartnerTabType) {
   if (type === 'artifact') return <FileText size={13} />
+  if (type === 'swarm') return <Network size={13} />
   return <Globe size={13} />
 }
 
 /**
  * Clean Partner Right Multi-Tab Dock.
- * Currently focused purely on live multi-tab Browser (`<webview>` kept mounted)
- * plus Artifact previews opened on demand. Extensible via the `+` menu later.
+ * Supports live multi-tab Browser (`<webview>` kept mounted), Artifact previews,
+ * and the real-time Swarm Collaboration Board (`协同看板`) in Dialogue mode.
  */
 export function PartnerRightDock({
   tabs,
   activeTabKey,
   expanded = false,
+  activePartnerSpaceId = 'partner:noe',
+  activePartnerSessionId = '',
+  activePartnerName = 'Noe',
+  swarmRunning = false,
   onSelectTab,
   onCloseTab,
   onAddBrowserTab,
+  onOpenSwarmTab,
   onUpdateTab,
   onToggleExpand,
   onClosePanel,
@@ -58,14 +70,22 @@ export function PartnerRightDock({
   const ArtifactComp = (getCanvasTabType('artifact')?.component || ArtifactPane) as React.ComponentType<any>
 
   const openAddMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
-    openMenu(e.currentTarget, [
+    const items: any[] = [
       '添加标签',
       {
         label: '浏览器',
         icon: 'globe',
         onClick: () => onAddBrowserTab('https://www.bing.com', '新网页'),
       },
-    ], true)
+    ]
+    if (onOpenSwarmTab) {
+      items.push({
+        label: '协同看板',
+        icon: 'layers',
+        onClick: () => onOpenSwarmTab(),
+      })
+    }
+    openMenu(e.currentTarget, items, true)
   }
 
   return (
@@ -74,16 +94,20 @@ export function PartnerRightDock({
         <div className="nf-prd-tabs">
           {tabs.map(t => {
             const isActive = activeTab?.key === t.key
+            const showSwarmDot = t.type === 'swarm' && swarmRunning
             return (
-              <div key={t.key} className={'nf-prd-tab' + (isActive ? ' active' : '')}>
+              <div key={t.key} className={'nf-prd-tab' + (isActive ? ' active' : '') + (t.type === 'swarm' ? ' is-swarm' : '')}>
                 <button
                   type="button"
                   className="nf-prd-tab-main"
                   title={t.title}
                   onClick={() => onSelectTab(t.key)}
                 >
-                  {tabIcon(t.type)}
-                  <span>{t.title || '网页'}</span>
+                  {showSwarmDot
+                    ? <i className="nf-swarm-tab-dot" aria-label="协同运行中" />
+                    : tabIcon(t.type)
+                  }
+                  <span>{t.title || (t.type === 'swarm' ? '协同看板' : '网页')}</span>
                 </button>
                 <button
                   type="button"
@@ -99,7 +123,7 @@ export function PartnerRightDock({
           <button
             type="button"
             className="nf-prd-add"
-            title="添加浏览器标签"
+            title="添加浏览器或协同看板标签"
             aria-label="添加标签"
             onClick={openAddMenu}
           >
@@ -136,6 +160,16 @@ export function PartnerRightDock({
               tabs={webTabs.map(t => ({ id: t.key, url: t.url || 'https://www.bing.com', title: t.title, loading: t.loading }))}
               activeTabId={activeType === 'web' ? activeTab?.key || webTabs[0].key : webTabs[0].key}
               onUpdateTab={(id: string, patch: any) => onUpdateTab(id, patch)}
+            />
+          </div>
+        )}
+
+        {activeType === 'swarm' && (
+          <div className="nf-prd-layer">
+            <SwarmDockPane
+              spaceId={activePartnerSpaceId}
+              sessionId={activePartnerSessionId}
+              partnerName={activePartnerName}
             />
           </div>
         )}

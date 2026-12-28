@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react'
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { $, dialog, run, toast } from './ui.js'
@@ -37,7 +37,8 @@ import {
   createSplitLayoutController
 } from './workbench/layout-engine.js'
 import {
-  group, create as createSession, record, send as sendChat, update as updateHub, busy, purgeWorkSessions
+  group, create as createSession, record, send as sendChat, update as updateHub, busy, purgeWorkSessions,
+  subscribe as subscribeNoe, readVersion as readNoeVersion, getSessionSwarmState, prewarmPartnerSessions
 } from './noe-store.js'
 import { loadPinned, savePinned } from './workbench-state.js'
 import { useWorkbenchShortcuts } from './useWorkbenchShortcuts.js'
@@ -159,6 +160,30 @@ export function AppShell() {
 
   const workbenchTasks = useWorkbenchSelector(() => noe.workbenchTasks)
   const currentDraftKind = useWorkbenchSelector(() => d.current?.kind || 'article')
+  const noeHubVersion = useSyncExternalStore(subscribeNoe, readNoeVersion)
+
+  const activePartnerObj = useWorkbenchSelector(() => {
+    const listP = Array.isArray(noe.partners) ? noe.partners : []
+    return listP.find(p => p.id === activePartnerId) || {
+      id: activePartnerId || 'noe',
+      spaceId: `partner:${activePartnerId || 'noe'}`,
+      name: activePartnerId === 'noe' ? 'Noe' : (activePartnerId || 'Noe'),
+      activeSessionId: '',
+    }
+  })
+  const activePartnerSpaceId = activePartnerObj?.spaceId || `partner:${activePartnerId || 'noe'}`
+  const activePartnerEffectiveSessionId = useWorkbenchSelector(() => {
+    const cached = noe.partnerSessionsByPartner?.[activePartnerObj?.id || activePartnerId] || []
+    const mapped = activePartnerSessionMap[activePartnerId] || ''
+    if (mapped && (!cached.length || cached.some(s => s.id === mapped && !s.archived))) return mapped
+    return activePartnerObj?.activeSessionId || cached.find(s => s && !s.archived)?.id || ''
+  })
+  const activePartnerSwarmState = useMemo(
+    () => getSessionSwarmState(activePartnerSpaceId, activePartnerEffectiveSessionId),
+    [activePartnerSpaceId, activePartnerEffectiveSessionId, noeHubVersion]
+  )
+  const activePartnerSpaceIdRef = useRef(activePartnerSpaceId)
+  activePartnerSpaceIdRef.current = activePartnerSpaceId
 
   // Group pages belonging to the currently active Creation Space (`root + derived children`)
   const activeGroupInfo = useMemo(() => {
@@ -345,7 +370,9 @@ export function AppShell() {
   const selectPartner = useCallback((pid = 'noe') => {
     const nextPid = pid || 'noe'
     setActivePartnerId(nextPid)
-    noe.listPartnerSessions?.(nextPid).catch(() => {})
+    const targetP = (noe.partners || []).find(p => p.id === nextPid)
+    if (targetP) prewarmPartnerSessions([targetP]).catch(() => {})
+    else noe.listPartnerSessions?.(nextPid).catch(() => {})
   }, [])
 
   const selectPartnerSession = useCallback((pid = 'noe', sessionId = '') => {
@@ -460,6 +487,38 @@ export function AppShell() {
     focusNewTitle.current = null
     if (d.current?.id === id) d.studio?.focusTitle()
   }, [mode, activeWork.workId])
+
+  const openSwarmTab = useCallback(() => {
+    // Hard Guardrail: Creation Space (`mode === 'work'`) remains 100% pure without browser/swarm split pane!
+    if (modeRef.current === 'work') return
+    const key = 'swarm:live'
+    setPartnerTabs(prev => (prev.some(t => t.key === key)
+      ? prev
+      : [...prev, { key, type: 'swarm', title: '协同看板' }]))
+    setActivePartnerTabKey(key)
+    setPartnerPanelOpen(true)
+    setSidebarFlow('dialogue')
+    setMode('partner')
+  }, [])
+
+  useEffect(() => {
+    const onAutoOpenSwarm = e => {
+      if (modeRef.current !== 'partner') return
+      const targetSpace = e?.detail?.spaceId
+      if (targetSpace && targetSpace !== activePartnerSpaceIdRef.current) return
+      openSwarmTab()
+    }
+    const onOpenSwarm = () => {
+      if (modeRef.current === 'work') return
+      openSwarmTab()
+    }
+    window.addEventListener('swarm-dock-auto-open', onAutoOpenSwarm)
+    window.addEventListener('open-swarm-dock', onOpenSwarm)
+    return () => {
+      window.removeEventListener('swarm-dock-auto-open', onAutoOpenSwarm)
+      window.removeEventListener('open-swarm-dock', onOpenSwarm)
+    }
+  }, [openSwarmTab])
 
   const openNewBrowserTab = useCallback((url = 'https://www.bing.com', title = '') => {
     const normUrl = u => { try { return new URL(u).href } catch { return String(u || '').trim() } }
@@ -1046,12 +1105,17 @@ export function AppShell() {
                   isActiveView={mode === 'partner'}
                   partnerPanelOpen={partnerPanelOpen}
                   partnerTabCount={partnerTabs.length}
+                  onOpenSwarmPanel={openSwarmTab}
                   onTogglePartnerPanel={() => {
                     if (partnerPanelOpen) {
                       setPartnerPanelOpen(false)
                       setPartnerPanelExpanded(false)
                     } else if (!partnerTabs.length) {
-                      openNewBrowserTab('https://www.bing.com', '浏览器')
+                      if (activePartnerSwarmState && (activePartnerSwarmState.tasks.length > 0 || activePartnerSwarmState.workMode === 'swarm')) {
+                        openSwarmTab()
+                      } else {
+                        openNewBrowserTab('https://www.bing.com', '浏览器')
+                      }
                     } else {
                       setPartnerPanelOpen(true)
                     }
@@ -1165,9 +1229,14 @@ export function AppShell() {
                       tabs={partnerTabs}
                       activeTabKey={activePartnerTabKey}
                       expanded={partnerPanelExpanded}
+                      activePartnerSpaceId={activePartnerSpaceId}
+                      activePartnerSessionId={activePartnerEffectiveSessionId}
+                      activePartnerName={activePartnerObj?.name || 'Noe'}
+                      swarmRunning={activePartnerSwarmState?.status === 'running'}
                       onSelectTab={setActivePartnerTabKey}
                       onCloseTab={closePartnerTab}
                       onAddBrowserTab={openNewBrowserTab}
+                      onOpenSwarmTab={openSwarmTab}
                       onUpdateTab={updatePartnerTab}
                       onToggleExpand={() => setPartnerPanelExpanded(v => !v)}
                       onClosePanel={() => { setPartnerPanelOpen(false); setPartnerPanelExpanded(false) }}

@@ -2,14 +2,15 @@ import React, { useState, useRef, useEffect, useLayoutEffect, useSyncExternalSto
 import {
   Plus, GitFork, ArrowUp, X, Square,
   ArrowDown, Quote, RotateCcw, Paperclip,
-  PanelLeft, PanelRight, Globe
+  PanelLeft, PanelRight, Globe, Network, MessageSquare, Cpu, ChevronDown
 } from 'lucide-react'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { useWorkbenchVersion, notifyWorkbench, getWorkbenchBrowserState, extractWorkbenchBrowserPage } from './workbench/store.js'
 import { toast, report, run, openMenu } from './ui.js'
 import { fmtShortcut } from './platform.js'
-import { PartnerAvatar } from './BrandMark.jsx'
+import { PartnerAvatar, parsePartnerAvatar } from './BrandMark.jsx'
+import { MotionSwitch } from './motion.js'
 import { openImageLightbox, SentImageStrip } from './ImageLightbox.jsx'
 import {
   Btn, ModelPicker, EffortPicker, PolicyPicker,
@@ -21,6 +22,55 @@ import {
   group, record, load, list, busy, attach,
   attachWebPage, send, cancel, resumeRun, recover, connect, describeError
 } from './noe-store.js'
+
+const WORK_MODE_OPTIONS = [
+  { id: 'chat', label: '单聊', title: '单聊模式', detail: '最快最省 · 不拉起分身', icon: MessageSquare },
+  { id: 'subagent', label: '子智能体', title: '子智能体模式', detail: '按需静默调度专职分身', icon: Cpu },
+  { id: 'swarm', label: '蜂巢', title: '蜂巢模式', detail: '多工位并行 · 右侧实时看板', icon: Network },
+]
+
+function WorkModePicker({ draft, disabled }) {
+  const effective = draft?.workMode || store.settings?.workMode || noe.settings?.workMode || 'subagent'
+  const activeOpt = WORK_MODE_OPTIONS.find(m => m.id === effective) || WORK_MODE_OPTIONS[1]
+  const ActiveIcon = activeOpt.icon
+
+  const openModeMenu = e => {
+    openMenu(e.currentTarget, [
+      '本次对话工作模式',
+      ...WORK_MODE_OPTIONS.map(opt => ({
+        label: opt.title,
+        detail: opt.detail,
+        checked: effective === opt.id,
+        onClick: () => {
+          if (!draft) return
+          draft.workMode = opt.id
+          update()
+        },
+      })),
+      null,
+      {
+        label: '管理默认工作模式…',
+        icon: 'sliders',
+        onClick: () => signal('open-settings', 'partners'),
+      },
+    ], false)
+  }
+
+  return (
+    <button
+      type="button"
+      className={'nf-workmode-pill' + (effective === 'swarm' ? ' is-swarm' : '')}
+      disabled={disabled}
+      title={`当前工作模式：${activeOpt.title}（${activeOpt.detail}）`}
+      aria-label={`工作模式：${activeOpt.title}`}
+      onClick={openModeMenu}
+    >
+      <ActiveIcon size={13} />
+      <span>{activeOpt.label}</span>
+      <ChevronDown size={11} className="nf-pill-chev" />
+    </button>
+  )
+}
 
 export { ModelPicker } from './ChatWidgets.jsx'
 
@@ -49,6 +99,7 @@ export function NoeCenter({
   partnerPanelOpen = false,
   partnerTabCount = 0,
   onTogglePartnerPanel,
+  onOpenSwarmPanel,
 }) {
   useHub()
   useWorkbenchVersion()
@@ -134,7 +185,14 @@ export function NoeCenter({
   const working = busy(r) || !!draft.pending
   const events = r?.events || []
   const todo = r?.todo || r?.summary?.todo
-  const isSessionLoading = !!activeSessionId && !!r?.loading && events.length === 0 && !r?.readError && !working
+  const swarmState = r?.swarmState || null
+  const hasSwarmActivity = !!(swarmState && (swarmState.tasks.length > 0 || swarmState.workMode === 'swarm'))
+  const sessionMeta = cachedPartnerSessions.find(s => s.id === activeSessionId)
+  const expectedTurns = (sessionMeta?.turns ?? (activeSessionId === partner.activeSessionId ? partner.turns : 0)) || 0
+  // Prevent empty-frame flash of centered home when switching to a partner whose session has turns or hasn't finished its first read
+  const isSessionLoading = connected && !!activeSessionId && !r?.readError && !working && events.length === 0 && (
+    expectedTurns > 0 || !r?.loadedOnce || !!r?.loading
+  )
   const isCenteredHome = !working && !isSessionLoading && events.length === 0 && !r?.readError && !r?.pendingText
   const groupedBlocks = useMemo(() => groupTurnEvents(events), [events])
   const turnAnchors = useMemo(() => {
@@ -401,6 +459,12 @@ export function NoeCenter({
 
   const pendingInteraction = store.pending[0]
   const userName = d.prefs.displayName || '本地用户'
+  const parsedPartnerAv = parsePartnerAvatar(partner.avatar || 'core')
+  const isFullAvatar = parsedPartnerAv.kind !== 'brand'
+  const openSwarmBoard = () => {
+    if (onOpenSwarmPanel) onOpenSwarmPanel()
+    else signal('open-swarm-dock')
+  }
 
   const chatHeaderJSX = (
     <header className="nf-pane-head nf-chat-head is-solo" aria-label="伙伴交流顶栏">
@@ -409,12 +473,27 @@ export function NoeCenter({
           <PanelLeft size={16} />
         </button>
       )}
-      <span className="nf-partner-head-avatar">
-        <PartnerAvatar avatar={partner.avatar || 'core'} name={partner.name} size={18} interactive={false} />
+      <span className={'nf-partner-head-avatar' + (isFullAvatar ? ' is-full' : '')}>
+        <PartnerAvatar avatar={partner.avatar || 'core'} name={partner.name} size={isFullAvatar ? 22 : 18} interactive={false} />
       </span>
       <span className="nf-chat-title-text nf-chat-title-static">{partner.name}</span>
       <span className="nf-partner-head-badge">{partner.role || '创作伙伴'}</span>
       <span className="nf-spacer" />
+      {hasSwarmActivity && (
+        <button
+          type="button"
+          className={'nf-btn-soft nf-swarm-head-pill' + (swarmState?.status === 'running' ? ' is-running' : '')}
+          title="在右侧打开实时协同看板"
+          onClick={openSwarmBoard}
+        >
+          {swarmState?.status === 'running'
+            ? <i className="nf-swarm-live-dot" aria-hidden="true" />
+            : <Network size={13} />
+          }
+          <span>协同看板</span>
+          {swarmState?.tasks?.length > 0 && <em>{swarmState.tasks.length}</em>}
+        </button>
+      )}
       <button
         type="button"
         className="nf-btn-soft"
@@ -507,6 +586,7 @@ export function NoeCenter({
           <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={e => { addImageFiles(e.target.files).catch(report); e.target.value = '' }} />
           <Btn icon={Plus} label="附加语料、图片或网页 (@)" on={openAttachMenu} disabled={working} />
           <PolicyPicker disabled={working} />
+          <WorkModePicker draft={draft} disabled={working} />
           <i style={{ flex: 1 }} />
           <ModelPicker draft={draft} disabled={working} />
           <EffortPicker draft={draft} disabled={working} />
@@ -532,11 +612,12 @@ export function NoeCenter({
     >
       {chatHeaderJSX}
 
+      <MotionSwitch switchKey={partner.id} variant="fade" className="nf-center-fade-wrap">
       {isCenteredHome ? (
         <div className="nf-home-stage">
           <div className="nf-home-inner">
             <div className="nf-home-hero">
-              <PartnerAvatar avatar={partner.avatar || 'core'} name={partner.name} size={38} className="nf-home-logo" interactive={true} />
+              <PartnerAvatar avatar={partner.avatar || 'core'} name={partner.name} size={isFullAvatar ? 44 : 38} className="nf-home-logo" interactive={true} />
               <h1>{partner.name}</h1>
             </div>
             <p className="nf-partner-home-sub">{partner.role ? `${partner.role} · ` : ''}日常交流、选题碰撞、沉淀语料与调度自动化巡检</p>
@@ -651,9 +732,19 @@ export function NoeCenter({
                         }
                         if (b.kind === 'trace') {
                           const traceDelivs = extractDeliverables(b.steps || []).filter(it => it.kind === 'work')
+                          const subSteps = (b.steps || []).filter(st => {
+                            const n = String(st?.name || '').replace(/_/g, '.').toLowerCase()
+                            return n === 'subagent.research' || n.startsWith('subagent.')
+                          })
                           return (
                             <React.Fragment key={b.key}>
                               <WorkTrace steps={b.steps} durationMs={b.durationMs} r={r} />
+                              {subSteps.length > 0 && (
+                                <button type="button" className="nf-swarm-inline-link" onClick={openSwarmBoard}>
+                                  <Network size={13} />
+                                  <span>已调度 {subSteps.length} 个专职分身 · 打开协同看板</span>
+                                </button>
+                              )}
                               {traceDelivs.length > 0 && (
                                 <DeliverableBar deliverables={traceDelivs} autoOpenedIds={r?.autoOpenedWorkIds} isPartnerChat={true} />
                               )}
@@ -674,6 +765,16 @@ export function NoeCenter({
 
                       {!!r?.runId && (
                         <div className="noe-live" aria-live="polite">
+                          {hasSwarmActivity && (
+                            <button type="button" className="nf-swarm-inline-link is-running" onClick={openSwarmBoard}>
+                              <i className="nf-swarm-live-dot" aria-hidden="true" />
+                              <span>
+                                {swarmState?.tasks?.length > 0
+                                  ? `协同运行中（${swarmState.tasks.filter(t => t.status === 'done').length}/${swarmState.tasks.length} 个子任务）· 打开协同看板`
+                                  : '蜂巢协同已启动 · 打开协同看板'}
+                              </span>
+                            </button>
+                          )}
                           <WorkTrace
                             steps={liveTraceSteps}
                             streamText={r.text || ''}
@@ -715,6 +816,7 @@ export function NoeCenter({
           {composerJSX}
         </>
       )}
+      </MotionSwitch>
 
       {pendingInteraction && <InteractionDialog key={pendingInteraction.id} item={pendingInteraction} />}
     </div>

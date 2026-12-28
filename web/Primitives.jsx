@@ -200,9 +200,10 @@ export function SegmentedControl({
  * Cindy-style underline secondary navigation tabs.
  * Left-aligned tabs with optional count badges, thin bottom divider,
  * sliding dark active underline indicator, and optional rightSlot.
+ * @param {{ tabs?: any[], value: string, onChange?: (val: any) => void, rightSlot?: any, ariaLabel?: string, className?: string }} props
  */
 export function UnderlineTabs({
-  tabs = [],
+  tabs = /** @type {any[]} */ ([]),
   value,
   onChange,
   rightSlot = null,
@@ -326,11 +327,13 @@ export function UnderlineTabs({
               type="button"
               role="tab"
               aria-selected={active}
+              title={item.title}
               className={'nf-utab' + (active ? ' is-active' : '')}
               onClick={() => onChange?.(item.value)}
             >
               {Icon && <Icon size={13} />}
               <span>{item.label}</span>
+              {item.badge}
               {item.count !== undefined && item.count !== null && (
                 <span className="nf-utab-count">{item.count}</span>
               )}

@@ -521,6 +521,12 @@ async function refreshPartners() {
     const listP = await request('partner.list')
     noe.partners = Array.isArray(listP) ? listP : []
     emit()
+    // Pre-warm each partner's session list in background so switching partners never flickers
+    Promise.allSettled(
+      noe.partners.map(p => (p?.id ? listPartnerSessions(p.id).catch(() => []) : Promise.resolve([])))
+    ).then(() => {
+      emit('partners-synced', noe.partners)
+    }).catch(() => {})
     return noe.partners
   } catch {
     return noe.partners || []
@@ -638,6 +644,14 @@ async function refresh() {
     partners: Array.isArray(partnersList) ? partnersList : [], automations: Array.isArray(autoList) ? autoList : [],
   })
   emit(); refreshAllMaterials(spaces).catch(() => {})
+  const missingPartners = (noe.partners || []).filter(p => p?.id && !Array.isArray(noe.partnerSessionsByPartner?.[p.id]))
+  if (missingPartners.length) {
+    Promise.allSettled(missingPartners.map(p => listPartnerSessions(p.id).catch(() => [])))
+      .then(() => emit('partners-synced', noe.partners))
+      .catch(() => {})
+  } else if (noe.partners?.length) {
+    emit('partners-synced', noe.partners)
+  }
 }
 
 async function refreshWork(id, spaceId = noe.space?.id, force = false) {
@@ -1062,7 +1076,7 @@ export const noe = {
   idea: null,
   get activeArticleId() { return getActiveWorkId() },
   set activeArticleId(v) { setActiveWorkId(v) },
-  settings: { speakingRate: 240, provider: 'magpie', policy: 'suggest', autoCompactTokens: 0, disabledSkills: [], includeSharedSkills: false },
+  settings: { speakingRate: 240, provider: 'magpie', policy: 'suggest', workMode: 'subagent', autoCompactTokens: 0, disabledSkills: [], includeSharedSkills: false },
   get work() { return d.current?.hlink || null },
   get linked() { return !!(noe.connected && d.current?.hlink) },
   start, reconnect, request, call, on, refresh, refreshSessions, refreshPartners, refreshAutomations, newPartnerTopic,
