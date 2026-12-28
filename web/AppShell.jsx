@@ -162,15 +162,16 @@ export function AppShell() {
   const currentDraftKind = useWorkbenchSelector(() => d.current?.kind || 'article')
   const noeHubVersion = useSyncExternalStore(subscribeNoe, readNoeVersion)
 
-  const activePartnerObj = useWorkbenchSelector(() => {
+  const foundPartner = useWorkbenchSelector(() => {
     const listP = Array.isArray(noe.partners) ? noe.partners : []
-    return listP.find(p => p.id === activePartnerId) || {
-      id: activePartnerId || 'noe',
-      spaceId: `partner:${activePartnerId || 'noe'}`,
-      name: activePartnerId === 'noe' ? 'Noe' : (activePartnerId || 'Noe'),
-      activeSessionId: '',
-    }
+    return listP.find(p => p.id === activePartnerId) || null
   })
+  const activePartnerObj = useMemo(() => foundPartner || {
+    id: activePartnerId || 'noe',
+    spaceId: `partner:${activePartnerId || 'noe'}`,
+    name: activePartnerId === 'noe' ? 'Noe' : (activePartnerId || 'Noe'),
+    activeSessionId: '',
+  }, [foundPartner, activePartnerId])
   const activePartnerSpaceId = activePartnerObj?.spaceId || `partner:${activePartnerId || 'noe'}`
   const activePartnerEffectiveSessionId = useWorkbenchSelector(() => {
     const cached = noe.partnerSessionsByPartner?.[activePartnerObj?.id || activePartnerId] || []
