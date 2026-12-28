@@ -4,6 +4,8 @@
   --card: #f4f0ea;
   --pale: #f0eee9;
   --panel: #ffffff;
+  --surface-recessed: color-mix(in srgb, var(--pale) 52%, transparent);
+  --surface-well: color-mix(in srgb, var(--pale) 88%, transparent);
   --glass: rgba(255, 255, 255, 0.86);
   --line: #e4e2dc;
   --line-soft: rgba(33, 33, 31, 0.065);
@@ -49,6 +51,8 @@
   --card: #21201d;
   --pale: #272622;
   --panel: #23221f;
+  --surface-recessed: color-mix(in srgb, var(--pale) 56%, transparent);
+  --surface-well: color-mix(in srgb, var(--paper) 58%, var(--pale));
   --glass: rgba(35, 34, 31, 0.90);
   --line: #31302b;
   --line-soft: rgba(255, 255, 255, 0.065);

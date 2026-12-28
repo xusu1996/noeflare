@@ -1,0 +1,504 @@
+/* NoefLare · Canvas Header, Multi-Tab Bar, Browser, Artifact Preview & NewTab Launcher */
+#topTabs {
+  height: 44px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--paper);
+  -webkit-app-region: drag;
+  overflow: hidden;
+}
+body.right-collapsed #topTabs {
+  border-bottom-color: transparent;
+}
+body.mode-settings #topTabs {
+  display: none !important;
+}
+body.sidebar-closed.platform-darwin #topTabs,
+body.chat-collapsed.platform-darwin #topTabs { padding-left: 78px; }
+#topTabs button, #topTabs .nf-tabs-scroll, #topTabs .nf-pill-chat, #topTabs .nf-workbench-triggers { -webkit-app-region: no-drag; }
+
+.nf-workbench-triggers {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.nf-subtle-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  transition: background-color var(--dur-fast), color var(--dur-fast);
+}
+.nf-subtle-trigger:hover { background: var(--pale); color: var(--ink); }
+.nf-subtle-trigger svg { width: 14px; height: 14px; stroke-width: 1.7; }
+
+/* Codex-style collapsed Chat Navigation Pill! */
+.nf-pill-chat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 29px;
+  padding: 0 10px 0 8px;
+  border-radius: 9px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(20, 22, 32, 0.05);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  max-width: 210px;
+  flex: none;
+  transition: border-color var(--dur-fast), background-color var(--dur-fast);
+}
+.nf-pill-chat:hover { border-color: var(--point-border); background: var(--paper); }
+.nf-pill-chat .nf-pill-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nf-pill-chat img { width: 18px; height: 18px; object-fit: contain; flex: none; }
+.nf-pill-chat svg { width: 13px; height: 13px; color: var(--muted); flex: none; }
+
+.nf-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  background: var(--pale);
+  color: var(--ink);
+  flex: none;
+}
+.nf-back-btn:hover { background: var(--line); }
+
+/* Codex-style Multi-Tab Bar (正文 | 语料 | Browser Tab 1 | Browser Tab 2 | +) */
+.nf-tabs-scroll {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 0 2px;
+}
+.nf-tabs-scroll::-webkit-scrollbar { display: none; }
+
+.nf-tab-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+  margin: 0 3px;
+  flex: none;
+}
+
+.nf-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 29px;
+  padding: 0 5px 0 9px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  flex: 0 1 auto;
+  min-width: 92px;
+  max-width: 210px;
+  overflow: hidden;
+  transition: background-color var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+}
+.nf-tab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+.nf-tab-x {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--faint);
+  padding: 0;
+}
+.nf-tab-x:hover { background: var(--line); color: var(--ink); }
+.nf-tab .nf-tab-label {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nf-tab:hover { background: var(--sidebar-hover); color: var(--ink); }
+.nf-tab.active {
+  background: var(--panel);
+  color: var(--ink);
+  font-weight: 500;
+  border-color: var(--line);
+  box-shadow: 0 1px 3px rgba(20, 22, 32, 0.06);
+}
+.nf-tab.corpus-open {
+  background: var(--point-soft);
+  color: var(--point);
+  border-color: var(--point-border);
+  font-weight: 500;
+}
+.nf-tab svg { width: 14px; height: 14px; flex: none; stroke-width: 1.8; }
+.nf-tab .nf-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nf-tab .nf-cnt { font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.nf-tab.corpus-open .nf-cnt { color: var(--point); }
+.nf-tab-close {
+  width: 18px;
+  height: 18px;
+  margin-right: -4px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--faint);
+}
+.nf-tab-close:hover { background: var(--line); color: var(--ink); }
+.nf-tab-close svg { width: 12px; height: 12px; }
+
+.nf-tab-add {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  flex: none;
+}
+.nf-tab-add:hover { background: var(--sidebar-hover); color: var(--ink); }
+
+.nf-full-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  flex: none;
+  transition: all var(--dur-fast);
+}
+.nf-full-btn:hover { color: var(--ink); border-color: var(--faint); }
+.nf-full-btn.on { color: var(--point); border-color: var(--point-border); background: var(--point-soft); }
+.nf-full-btn svg { width: 13px; height: 13px; }
+
+.nf-spacer { flex: 1; }
+
+
+/* ---------------- Multi-Tab Built-in Browser ---------------- */
+.nf-browser-shell { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; flex: 1; }
+.nf-browser-instance { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; flex: 1; }
+.nf-browser-bar {
+  display: flex; align-items: center; gap: 5px; padding: 6px 10px;
+  border-bottom: 1px solid var(--line-soft); background: var(--paper); flex: none;
+}
+.nf-url-form {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 10px; border-radius: 8px; background: var(--pale);
+  border: 1px solid transparent;
+}
+.nf-url-form:focus-within { background: var(--panel); border-color: var(--point-border); }
+.nf-url-form svg { width: 13px; height: 13px; color: var(--faint); flex: none; }
+.nf-url-form input { flex: 1; font-size: 12px; color: var(--ink); }
+.nf-browser-ask {
+  height: 28px; padding: 0 10px; border-radius: 7px;
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; font-weight: 500;
+  background: var(--point-soft); color: var(--point);
+  border: 1px solid var(--point-border); flex: none;
+}
+.nf-browser-ask:hover { background: var(--point); color: var(--panel); }
+.nf-browser-ask svg { width: 13px; height: 13px; }
+.nf-bookmarks {
+  display: flex; align-items: center; gap: 6px; padding: 5px 10px;
+  border-bottom: 1px solid var(--line-soft); overflow-x: auto; scrollbar-width: none; flex: none;
+}
+.nf-bookmarks::-webkit-scrollbar { display: none; }
+.nf-bookmarks button {
+  height: 24px; padding: 0 9px; border-radius: 99px;
+  font-size: 11.5px; color: var(--muted); background: var(--pale); flex: none;
+}
+.nf-bookmarks button:hover { background: var(--line); color: var(--ink); }
+.nf-webview-wrap { flex: 1; min-height: 0; position: relative; overflow: hidden; background: var(--paper); }
+.nf-webview-wrap webview { width: 100%; height: 100%; display: inline-flex; }
+
+/* ---------------- Zero-<webview> Local File & Artifact Preview ---------------- */
+.nf-art-shell, .nf-art-instance { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; flex: 1; background: var(--paper); }
+.nf-art-bar {
+  display: flex; align-items: center; gap: 6px; padding: 6px 10px;
+  border-bottom: 1px solid var(--line-soft); background: var(--panel); flex-shrink: 0; min-height: 40px;
+}
+.nf-art-path {
+  display: inline-flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
+  font-size: 12px; color: var(--muted); overflow: hidden; white-space: nowrap;
+}
+.nf-art-path span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.nf-art-seg {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  border-radius: 7px; background: var(--pale); flex-shrink: 0;
+}
+.nf-art-seg button {
+  border: 0; background: transparent; color: var(--muted); font: 500 11.5px/1 inherit;
+  padding: 5px 8px; border-radius: 5px; cursor: pointer; transition: background var(--dur-fast), color var(--dur-fast);
+}
+.nf-art-seg button.active { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
+.nf-art-btn {
+  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
+  border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+  font: 500 11.5px/1 inherit; padding: 6px 10px; border-radius: 7px; cursor: pointer;
+  transition: background var(--dur-fast), opacity var(--dur-fast);
+}
+.nf-art-btn:hover { background: var(--pale); }
+.nf-art-btn.primary { background: var(--point); border-color: var(--point); color: #fff; }
+.nf-art-btn.primary:hover { background: var(--point); opacity: 0.92; }
+.nf-art-body { flex: 1; min-height: 0; position: relative; overflow: hidden; display: flex; flex-direction: column; }
+.nf-art-stage {
+  flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+  padding: 24px; overflow: auto;
+}
+.nf-art-body.is-checker {
+  background-color: #f3f3f0;
+  background-image: linear-gradient(45deg, #e5e5e0 25%, transparent 25%),
+    linear-gradient(-45deg, #e5e5e0 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e5e5e0 75%),
+    linear-gradient(-45deg, transparent 75%, #e5e5e0 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+.nf-art-body.is-paper { background: var(--paper); }
+.nf-art-body.is-dark, .nf-art-stage.is-dark { background: #191817; }
+.nf-art-img { max-width: 100%; max-height: 100%; width: auto; height: auto; display: block; object-fit: contain; }
+.nf-art-audio-card {
+  display: flex; flex-direction: column; align-items: center; gap: 14px;
+  padding: 28px 32px; border-radius: 14px; background: var(--panel);
+  border: 1px solid var(--line-soft); color: var(--ink); width: min(440px, 100%);
+}
+.nf-art-audio { width: 100%; }
+.nf-art-del:hover { color: var(--point); }
+.nf-art-video { max-width: 100%; max-height: 100%; width: auto; height: auto; display: block; outline: none; border-radius: 6px; }
+.nf-art-iframe { flex: 1; width: 100%; height: 100%; border: 0; background: #fff; }
+.nf-art-code-wrap { flex: 1; min-height: 0; overflow: auto; background: var(--paper); padding: 12px 0; }
+.nf-art-code { margin: 0; font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; color: var(--ink); }
+.nf-art-line { display: flex; padding: 0 16px; }
+.nf-art-ln { width: 42px; flex-shrink: 0; text-align: right; padding-right: 14px; color: var(--faint); user-select: none; }
+.nf-art-tx { white-space: pre-wrap; word-break: break-word; flex: 1; min-width: 0; }
+.nf-art-empty { padding: 32px; text-align: center; font-size: 13px; color: var(--muted); }
+.nf-art-empty.err { color: var(--point); }
+.nf-art-foot {
+  flex-shrink: 0; text-align: center; font-size: 11.5px; color: var(--faint);
+  padding: 5px 12px; border-top: 1px solid var(--line-soft); background: var(--panel);
+}
+.nf-browser-loading {
+  position: absolute; top: 0; left: 0; right: 0; height: 2px;
+  background: linear-gradient(90deg, transparent, var(--point), transparent);
+  animation: nfSlide 1.2s infinite ease-in-out; z-index: 3;
+}
+@keyframes nfSlide { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+
+
+/* Specimen card token kept for AtlasView live card specimen */
+.nf-nt-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 14px;
+  padding: 15px 15px 13px; border-radius: 13px;
+  background: color-mix(in srgb, var(--pale) 65%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  color: var(--ink); font-size: 13px; font-weight: 500;
+  transition: background-color var(--dur-fast), border-color var(--dur-fast), transform var(--dur-base) var(--ease-settle), box-shadow var(--dur-base) var(--ease-settle);
+}
+.nf-nt-card:hover, .nf-nt-card.active {
+  background: var(--panel); border-color: color-mix(in srgb, var(--point) 38%, var(--line));
+  transform: translateY(var(--lift-y));
+  box-shadow: var(--shadow-lift);
+}
+.nf-nt-card svg { color: var(--muted); }
+.nf-nt-card.active svg, .nf-nt-card:hover svg { color: var(--point); }
+.nf-resume-space {
+  color: var(--point) !important;
+  border-color: var(--point-border) !important;
+  background: var(--point-soft) !important;
+}
+
+
+
+
+.nf-pane-head {
+  height: 44px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--paper);
+  -webkit-app-region: drag;
+  overflow: hidden;
+  min-width: 0;
+}
+.nf-pane-head button,
+.nf-pane-head .nf-tabs-scroll,
+.nf-pane-head .nf-canvas-tools {
+  -webkit-app-region: no-drag;
+}
+.nf-chat-head.is-solo {
+  border-bottom-color: transparent;
+}
+.nf-gallery-head {
+  border-bottom-color: var(--line-soft);
+}
+.nf-gallery-head-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* macOS traffic-light safe padding when sidebar is closed */
+body.platform-darwin.sidebar-closed .nf-chat-head,
+body.platform-darwin.sidebar-closed.chat-collapsed #canvasHead,
+body.platform-darwin.mode-gallery.sidebar-closed .nf-gallery-head {
+  padding-left: 78px;
+}
+
+/* ── Screenshot-2-style Partner Right Multi-Tab Dock ────────────────────── */
+.nf-prd-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--paper);
+}
+.nf-prd-head {
+  gap: 8px;
+  padding: 0 10px;
+  justify-content: space-between;
+}
+.nf-prd-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-app-region: no-drag;
+}
+.nf-prd-tabs::-webkit-scrollbar { display: none; }
+.nf-prd-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 4px 0 9px;
+  border-radius: 999px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  flex: none;
+  max-width: 170px;
+  transition: background-color var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast);
+}
+.nf-prd-tab:hover {
+  background: var(--pale);
+  color: var(--ink);
+}
+.nf-prd-tab.active {
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(20, 22, 32, 0.05);
+}
+.nf-prd-tab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+}
+.nf-prd-tab-main span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nf-prd-tab-x {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--faint);
+  transition: background-color var(--dur-fast), color var(--dur-fast);
+}
+.nf-prd-tab-x:hover {
+  background: var(--pale);
+  color: var(--ink);
+}
+.nf-prd-add {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--pale);
+  color: var(--ink);
+  border: 1px solid var(--line-soft);
+  transition: background-color var(--dur-fast), border-color var(--dur-fast);
+}
+.nf-prd-add:hover {
+  background: var(--panel);
+  border-color: var(--line);
+}
+.nf-prd-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  -webkit-app-region: no-drag;
+}
+.nf-prd-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.nf-prd-layer {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.nf-prd-layer[hidden] { display: none !important; }
+

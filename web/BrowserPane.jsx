@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, RotateCw, Globe, Plus, ExternalLink } from 'lucide-react'
-import { IconCorpus, IconNoeSpark } from './AppIcon.jsx'
-import { desk as d } from './main.js'
+import { ArrowLeft, ArrowRight, RotateCw, Globe, ExternalLink } from 'lucide-react'
+import { IconNoeSpark } from './AppIcon.jsx'
+import { desk as d } from './services/desk.js'
 import { toast } from './ui.js'
+import { registerActiveBrowserReader, getWorkbenchArtifactState } from './workbench/store.js'
 
 const BOOKMARKS = [
   { label: '少数派', url: 'https://sspai.com' },
@@ -21,7 +22,7 @@ export function normalizeUrl(raw) {
   return 'https://www.bing.com/search?q=' + encodeURIComponent(s)
 }
 
-function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterExtractor }) {
+function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterTabApi }) {
   const wvRef = useRef(null)
   const pendingExtract = useRef(new Map())
   const [initialUrl] = useState(tab.url)
@@ -62,9 +63,16 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterExtractor }) {
     wv.send('nf-extract-page', reqId)
   })
 
+  const getWebContentsId = () => {
+    const wv = wvRef.current
+    if (!wv || typeof wv.getWebContentsId !== 'function') return null
+    try { return wv.getWebContentsId() } catch { return null }
+  }
+
   useEffect(() => {
-    if (isActive) onRegisterExtractor(tab.id, extractPage)
-  }, [isActive, tab.id])
+    onRegisterTabApi(tab.id, { extractPage, getWebContentsId })
+    return () => onRegisterTabApi(tab.id, null)
+  }, [tab.id])
 
   useEffect(() => {
     const wv = wvRef.current
@@ -119,7 +127,7 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterExtractor }) {
           const match = d.corpus.find(q => q.text === sel.text) || { id: crypto.randomUUID(), text: sel.text, note: '', ...meta }
           window.dispatchEvent(new CustomEvent('attach', { detail: match }))
           window.dispatchEvent(new CustomEvent('ensure-chat-open'))
-          toast('已送入 Noe 对话框')
+          toast('已送入对话')
         } else if (sel.action === 'insert') {
           await d.add(sel.text, '', meta)
           const match = d.corpus.find(q => q.text === sel.text) || { id: crypto.randomUUID(), text: sel.text, note: '', ...meta }
@@ -195,7 +203,6 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterExtractor }) {
         {BOOKMARKS.map(b => (
           <button key={b.url} type="button" onClick={() => navigate(b.url)}>{b.label}</button>
         ))}
-        <span className="nf-tip-pill">划选文字：<IconCorpus size={12} /> 收入语料 · <IconNoeSpark size={12} /> 问 Noe · <Plus size={12} /> 插入正文</span>
       </div>
 
       <div className="nf-webview-wrap">
@@ -205,6 +212,7 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterExtractor }) {
           src={initialUrl}
           partition="persist:noeflare-browser"
           preload={preloadUrl || undefined}
+          allowpopups="true"
         />
       </div>
     </div>
@@ -212,32 +220,42 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterExtractor }) {
 }
 
 export function BrowserPane({ tabs, activeTabId, onUpdateTab }) {
-  const extractors = useRef(new Map())
+  const tabApis = useRef(new Map())
 
   useEffect(() => {
-    window.__noeflareBrowserState = () => {
-      const active = tabs.find(t => t.id === activeTabId) || tabs[0]
-      if (!active) return null
-      return { url: active.url, title: active.title }
-    }
-    window.__noeflareExtractBrowserPage = async () => {
-      if (!tabs.length) throw new Error('右侧内置浏览器当前没有打开网页')
-      const fn = extractors.current.get(activeTabId)
-      if (!fn) {
-        const first = extractors.current.values().next().value
-        if (!first) throw new Error('内置浏览器尚未就绪')
-        return first()
+    registerActiveBrowserReader({
+      getState: () => {
+        const active = activeTabId ? tabs.find(t => t.id === activeTabId) : null
+        if (active) {
+          const api = tabApis.current.get(active.id)
+          return {
+            type: 'web',
+            url: active.url,
+            title: active.title,
+            loading: !!active.loading,
+            webContentsId: api?.getWebContentsId?.() ?? null,
+          }
+        }
+        return getWorkbenchArtifactState()
+      },
+      extractPage: async () => {
+        if (!tabs.length) throw new Error('右侧内置浏览器当前没有打开网页')
+        const fn = tabApis.current.get(activeTabId)?.extractPage
+        if (!fn) {
+          const values = [...tabApis.current.values()]
+          const latest = values[values.length - 1]?.extractPage
+          if (!latest) throw new Error('内置浏览器尚未就绪')
+          return latest()
+        }
+        return fn()
       }
-      return fn()
-    }
-    return () => {
-      delete window.__noeflareExtractBrowserPage
-      delete window.__noeflareBrowserState
-    }
+    })
+    return () => registerActiveBrowserReader(null)
   }, [tabs, activeTabId])
 
-  const registerExtractor = (id, fn) => {
-    extractors.current.set(id, fn)
+  const registerTabApi = (id, api) => {
+    if (api) tabApis.current.set(id, api)
+    else tabApis.current.delete(id)
   }
 
   if (!tabs.length) return null
@@ -250,7 +268,7 @@ export function BrowserPane({ tabs, activeTabId, onUpdateTab }) {
           tab={tab}
           isActive={tab.id === activeTabId}
           onUpdateTab={onUpdateTab}
-          onRegisterExtractor={registerExtractor}
+          onRegisterTabApi={registerTabApi}
         />
       ))}
     </div>

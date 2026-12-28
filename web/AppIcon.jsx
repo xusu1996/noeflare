@@ -64,13 +64,6 @@ export const IconCorpus = makeIcon(() => (
   </>
 ))
 
-export const IconAtlas = makeIcon(() => (
-  <>
-    <path className="nf-duo" d="M3 6.5 9 4l6 2.5L21 4v13.5L15 20l-6-2.5L3 20Z" />
-    <path d="M9 4v13.5M15 6.5V20" />
-  </>
-))
-
 export const IconFilter = makeIcon(() => (
   <path d="M4 7h16M7 12h10M10 17h4" />
 ))
@@ -146,15 +139,3 @@ export const IconChatSingle = makeIcon(() => (
     d="M21 14.5a2.5 2.5 0 0 1-2.5 2.5H7.5L4 20.5V6.5A2.5 2.5 0 0 1 6.5 4h12A2.5 2.5 0 0 1 21 6.5Z"
   />
 ))
-
-const SVG_STRINGS = {
-  notePen: '<path d="M12 20h9"/><path class="nf-duo" d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
-  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
-}
-
-/** Inline SVG string helper for non-React DOM modules (e.g. web/library.js). */
-export function appIconSvg(name, size = 14, strokeWidth = 1.65) {
-  const inner = SVG_STRINGS[name]
-  if (!inner) return ''
-  return `<svg class="nf-ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`
-}

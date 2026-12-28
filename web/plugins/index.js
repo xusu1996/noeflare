@@ -6,7 +6,8 @@
  */
 import './chat-workbench.jsx'
 import './writing-studio.jsx'
+import './exporters.jsx'
 import './corpus-drawer.jsx'
 import './browser-tab.jsx'
+import './artifact-preview.jsx'
 import './workspace-tree.jsx'
-import './system-atlas.jsx'

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob: https: http:; media-src 'self' file: data: blob: https: http:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* https://*; frame-src 'self' file: https: http:;">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' nf-local: file: data: blob: https: http:; media-src 'self' nf-local: file: data: blob: https: http:; font-src 'self' data:; connect-src 'self' nf-local: http://127.0.0.1:* https://*; frame-src 'self' nf-local: file: https: http:;">
 <title>NoefLare · 思维燃烧</title>
 <style>
   html.nf-booting, html.nf-booting body { background: #faf9f6 !important; }
@@ -22,112 +22,10 @@
 <!--CSS-->
 </head>
 <body>
-<div id="app">
-  <!-- Column 1: Cindy-style Unified Sidebar -->
-  <aside id="sidebarHost" aria-label="导航与创作空间"></aside>
-  <div id="sideResizer" class="col-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" tabindex="0"></div>
+<div id="root"></div>
 
-  <!-- Main Right Container: Dual Independent Headers (Chat Header | Canvas Tab Header) -->
-  <div id="mainArea">
-    <div id="stageBody">
-      <!-- Full Gallery Slot (Works Library / Corpus Master) -->
-      <section id="gallerySlot" aria-label="作品库与语料总库"></section>
-
-      <!-- AI Chat Pane (Owns its own independent 44px top header) -->
-      <section id="centerHost" aria-label="Noe 主对话区"></section>
-      <div id="chatResizer" class="col-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整对话区宽度" tabindex="0"></div>
-
-      <!-- Right Area: Independent 44px Canvas Tab Header + [Editor (LEFT) | Corpus (RIGHT)] OR Browser / NewTab -->
-      <section id="rightArea" aria-label="创作与浏览画布">
-        <header id="canvasHead" class="nf-pane-head nf-canvas-head" aria-label="画布标签栏"></header>
-
-        <div id="rightBody">
-          <!-- Editor Pane (Always LEFT of Corpus!) -->
-          <section id="studio" aria-label="文章编辑区">
-          <div id="mini" class="nf-ed-floatbar">
-            <div class="nf-ed-capsule" id="editorLeftTools" role="toolbar" aria-label="插入与排版">
-              <button id="switch" hidden title="切换文章"><span>未命名</span></button>
-              <button id="edFmt" title="文本格式 (T)" aria-label="文本格式">
-                <span class="nf-ed-t">T</span>
-              </button>
-              <button id="edImg" title="插入图片（支持粘贴或拖入）" aria-label="插入图片">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L7 20"/></svg>
-              </button>
-              <button id="edTable" title="插入表格" aria-label="插入表格">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M10 10v10"/></svg>
-              </button>
-              <button id="edAdd" title="插入语料、提示框或 AI 内容块 (/)" aria-label="插入更多">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-              </button>
-            </div>
-
-            <div class="nf-ed-capsule nf-ed-right" id="editorRightTools" role="toolbar" aria-label="文章工具">
-              <button id="stats" title="当前字数">0 字</button>
-              <button id="kindToggle" title="切换文章模式与口播计时模式" aria-label="切换口播计时模式">文章</button>
-              <button id="speakTime" hidden title="预计口播时长（点击调整语速）">00:00</button>
-              <button id="saved" aria-label="保存状态" title="本地保存状态">已保存</button>
-              <button id="refs" title="查看并标出文章中的引用">引用 0</button>
-              <button id="undo" title="撤销 ⌘Z" aria-label="撤销">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4 3 10l6 6M3 10h11a7 7 0 0 1 7 7v2"/></svg>
-              </button>
-              <button id="redo" title="重做 ⇧⌘Z" aria-label="重做">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path transform="translate(24,0) scale(-1,1)" d="M9 4 3 10l6 6M3 10h11a7 7 0 0 1 7 7v2"/></svg>
-              </button>
-              <button id="md" title="Markdown 源码" aria-label="Markdown 源码">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="8 7 3 12 8 17"/><polyline points="16 7 21 12 16 17"/><line x1="13.5" y1="5" x2="10.5" y2="19"/></svg>
-              </button>
-              <button id="editOptions" title="大纲、查找与历史版本" aria-label="文章工具">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg>
-              </button>
-              <button id="output" class="nf-ed-export">导出 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
-            </div>
-          </div>
-          <div id="findbar" hidden>
-            <input placeholder="查找正文" aria-label="查找正文" id="needle">
-            <span id="found"></span>
-            <button id="prevHit" title="上一个">↑</button>
-            <button id="nextHit" title="下一个">↓</button>
-            <input id="replacement" aria-label="替换内容" placeholder="替换为">
-            <button id="replace">替换</button>
-            <button id="allHits">全部</button>
-            <button id="hideFind" title="收起">×</button>
-          </div>
-          <div id="canvas">
-            <article>
-              <textarea id="title" rows="1" aria-label="标题" placeholder="无标题"></textarea>
-              <div id="body"></div>
-              <textarea id="raw" hidden spellcheck="false" aria-label="Markdown 正文" placeholder="输入 Markdown…"></textarea>
-              <button id="grip" draggable="true" hidden aria-label="段落操作" title="拖动排序，点击编辑段落">⠿</button>
-              <div id="tail"></div>
-            </article>
-          </div>
-        </section>
-
-        <!-- Resizer between Editor (LEFT) and Corpus (RIGHT): drag right < 210px to squeeze Corpus back to tab! -->
-        <div id="corpusResizer" class="col-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整正文与语料宽度" tabindex="0"></div>
-
-        <!-- Corpus Pane (Always RIGHT of Editor!) -->
-        <section id="library" aria-label="语料"></section>
-
-        <!-- Persistent Multi-Tab Built-in Browser Slot (All <webview> instances stay alive!) -->
-        <section id="browserSlot" aria-label="内置浏览器"></section>
-
-          <!-- Codex-style New Tab Launcher Slot -->
-          <section id="newTabSlot" aria-label="新标签页"></section>
-        </div>
-      </section>
-    </div>
-  </div>
-</div>
-
-<!-- Brand mark templates for flame ignition -->
+<!-- Brand mark templates & boot-time fatal error fallback -->
 <div id="brandTemplates" hidden><!--MARK--></div>
-<div id="modalRoot"></div>
-<div id="menu" hidden></div>
-<div id="bubble" hidden></div>
-<div id="caret" hidden></div>
-<dialog id="dialog"></dialog>
-<div id="toast" role="status"></div>
 <div id="fatal" hidden></div>
 <!--SCRIPT-->
 </body>

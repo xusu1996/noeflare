@@ -2,19 +2,17 @@ import React, { useState, useRef, useEffect, useLayoutEffect, useSyncExternalSto
 import { createPortal } from 'react-dom'
 import { Plus, ArrowUp, Minus, X, Quote, Paperclip } from 'lucide-react'
 import { IconNoeSpark } from './AppIcon.jsx'
-import { desk as d } from './main.js'
+import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { openMenu, report, run, toast } from './ui.js'
 import { BrandMark } from './BrandMark.jsx'
+import { openImageLightbox } from './ImageLightbox.jsx'
 import { ModelPicker } from './ChatWidgets.jsx'
-import * as MotionMod from './vendor/motion.js'
+import { M, animateEnter } from './motion.js'
+import { useWorkbenchSelector } from './workbench/store.js'
 import {
   store, subscribe, readVersion, prepare, selection, signal
 } from './noe-store.js'
-
-const M = MotionMod?.animate
-  ? MotionMod
-  : (typeof window !== 'undefined' ? window.Motion : null)
 
 const useHub = () => useSyncExternalStore(subscribe, readVersion)
 
@@ -28,16 +26,19 @@ function readFileAsDataUrl(file) {
 }
 
 /**
- * Floating AI composer & bottom-right flame bubble for Space Editor Mode,
- * powered by Motion 12 FLIP/spring morph transitions so collapsing/expanding never jumps.
+ * Bottom floating pure-model temporary composer bar for Creation Page mode.
+ * Completely removes the redundant bottom-right flame bubble; mutually exclusive
+ * with the top-left `对话匣` dropdown sheet.
  */
 export function SpaceFloatComposer({
-  floatMode = 'floating', // 'floating' | 'bubble'
-  onSetFloatMode,
   activeTitle = '未命名文章',
+  boundSessionCount = 0,
+  onOpenSessionSheet,
+  onHideFloatBar,
   onHandoffToChat
 }) {
   useHub()
+  useWorkbenchSelector(() => `${noe.connected}:${noe.space?.id || ''}`)
   const [draft, setDraft] = useState({
     text: '',
     clips: [],
@@ -53,7 +54,6 @@ export function SpaceFloatComposer({
   const fieldRef = useRef(null)
   const fileInputRef = useRef(null)
   const morphRef = useRef(null)
-  const prevModeRef = useRef(floatMode)
 
   useEffect(() => {
     const spaceId = noe.space?.id
@@ -63,32 +63,15 @@ export function SpaceFloatComposer({
 
   const focusInput = () => requestAnimationFrame(() => fieldRef.current?.focus())
 
-  // Smooth spring morph animation between centered floating composer bar and bottom-right flame bubble.
-  // Never writes horizontal translate offsets that conflict with CSS margin-inline centering.
   useLayoutEffect(() => {
     const el = morphRef.current
-    if (!el || prevModeRef.current === floatMode) return
-    prevModeRef.current = floatMode
-    if (!M?.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
-
-    const keyframes = floatMode === 'bubble'
-      ? { scale: [0.68, 1], opacity: [0, 1] }
-      : { y: [14, 0], scale: [0.94, 1], opacity: [0, 1] }
-
-    try {
-      const anim = M.animate(el, keyframes, {
-        type: M.spring || 'spring',
-        bounce: floatMode === 'bubble' ? 0.18 : 0.14,
-        visualDuration: floatMode === 'bubble' ? 0.26 : 0.28
-      })
-      if (anim?.finished?.then) {
-        anim.finished.then(() => {
-          el.style.transform = ''
-          el.style.opacity = ''
-        }).catch(() => {})
-      }
-    } catch {}
-  }, [floatMode])
+    if (!el) return
+    animateEnter(el, { y: [12, 0], scale: [0.97, 1], opacity: [0, 1] }, {
+      type: M?.spring || 'spring',
+      bounce: 0.12,
+      visualDuration: 0.24,
+    })
+  }, [])
 
   useEffect(() => {
     const onAttach = e => {
@@ -99,14 +82,12 @@ export function SpaceFloatComposer({
         if (prev.clips.length >= 12) return prev
         return { ...prev, clips: [...prev.clips, { ...clip, includeNote: !!clip.note }] }
       })
-      onSetFloatMode?.('floating')
       focusInput()
     }
     const onAskSelection = () => run(async () => {
       const a = await prepare()
       const sel = selection(a)
       setDraft(prev => ({ ...prev, selection: sel }))
-      onSetFloatMode?.('floating')
       focusInput()
     })
     const onCompose = e => {
@@ -125,7 +106,6 @@ export function SpaceFloatComposer({
           selection: mark || prev.selection
         }
       })
-      onSetFloatMode?.('floating')
       focusInput()
     }
     window.addEventListener('attach', onAttach)
@@ -136,7 +116,7 @@ export function SpaceFloatComposer({
       window.removeEventListener('ask-selection', onAskSelection)
       window.removeEventListener('compose-request', onCompose)
     }
-  }, [onSetFloatMode])
+  }, [])
 
   const host = typeof document !== 'undefined' ? document.getElementById('studio') : null
   if (!host) return null
@@ -152,7 +132,6 @@ export function SpaceFloatComposer({
       added.push({ id: crypto.randomUUID(), name: f.name || 'image.png', dataUrl })
     }
     setDraft(prev => ({ ...prev, images: [...prev.images, ...added].slice(0, 6) }))
-    onSetFloatMode?.('floating')
     focusInput()
   }
 
@@ -252,25 +231,6 @@ export function SpaceFloatComposer({
     }
   }
 
-  if (floatMode === 'bubble') {
-    return createPortal(
-      <button
-        ref={morphRef}
-        type="button"
-        className="nf-chat-bubble"
-        title={`展开 Noe 悬浮协作条 · 《${activeTitle}》`}
-        aria-label="展开 Noe 悬浮协作条"
-        onClick={() => {
-          onSetFloatMode?.('floating')
-          focusInput()
-        }}
-      >
-        <BrandMark size={24} variant={d.prefs.icon || 'core'} interactive={false} />
-      </button>,
-      host
-    )
-  }
-
   const hasAttachments = !!(draft.selection || draft.clips.length || draft.images.length)
 
   return createPortal(
@@ -284,15 +244,25 @@ export function SpaceFloatComposer({
       <div className="nf-float-head">
         <div className="nf-float-title static">
           <BrandMark size={15} variant={d.prefs.icon || 'core'} />
-          <span>让 Noe 协作 · 《{activeTitle || '未命名文章'}》</span>
+          <span>临时协作 · 《{activeTitle || '未命名文章'}》</span>
         </div>
         <span className="nf-spacer" />
+        {boundSessionCount > 0 && (
+          <button
+            type="button"
+            className="nf-float-open-sheet"
+            onClick={onOpenSessionSheet}
+            title="展开左上角对话匣查看历史回复"
+          >
+            查看对话匣 ({boundSessionCount})
+          </button>
+        )}
         <button
           type="button"
           className="nf-float-min"
-          title="收起为右下角火焰球"
-          aria-label="收起为火焰球"
-          onClick={() => onSetFloatMode?.('bubble')}
+          title="收起悬浮输入框（随时可从左上角「对话匣」唤起）"
+          aria-label="收起悬浮框"
+          onClick={onHideFloatBar}
         >
           <Minus size={14} />
         </button>
@@ -307,10 +277,17 @@ export function SpaceFloatComposer({
               <X size={10} />
             </button>
           )}
-          {draft.images.map(img => (
-            <div key={img.id} className="nf-img-chip sm">
-              <img src={img.dataUrl} alt={img.name} />
-              <button type="button" aria-label="移除图片" onClick={() => setDraft(p => ({ ...p, images: p.images.filter(x => x.id !== img.id) }))}>
+          {draft.images.map((img, idx) => (
+            <div key={img.id} className="nf-img-chip sm" title={`点击放大查看 ${img.name || '图片'}`}>
+              <img
+                src={img.dataUrl}
+                alt={img.name}
+                onClick={() => openImageLightbox(
+                  draft.images.map(x => ({ url: x.dataUrl, name: x.name, source: '待发送附件' })),
+                  idx
+                )}
+              />
+              <button type="button" aria-label="移除图片" onClick={e => { e.stopPropagation(); setDraft(p => ({ ...p, images: p.images.filter(x => x.id !== img.id) })) }}>
                 <X size={10} />
               </button>
             </div>

@@ -2,10 +2,15 @@ import { connectHearth } from '../hearth/dist/hearth-web.js'
 import { fromMarkdown, toMarkdown, plainText } from './markdown.js'
 import { used, blank } from './editor.js'
 import { report, toast, dialog, openMenu } from './ui.js'
-import { desk as d } from './main.js'
+import { desk as d } from './services/desk.js'
+import { notifyWorkbench, getActiveWorkId, setActiveWorkId } from './workbench/store.js'
+import { createHearthTaskActions, WORKBENCH_SPACE_ID } from './hearth-tasks.js'
 
-let client, info, refreshTimer, selectionEpoch = 0, requestEpoch = 0
-const emit = (name = 'workspace', detail) => window.dispatchEvent(new CustomEvent(name, { detail }))
+let client, info, refreshTimer, offHearthMsg = null, sessionsListenerBound = false, selectionEpoch = 0, requestEpoch = 0
+const emit = (name = 'workspace', detail) => {
+  if (name === 'workspace') notifyWorkbench()
+  else window.dispatchEvent(new CustomEvent(name, { detail }))
+}
 const clone = o => JSON.parse(JSON.stringify(o))
 const workCache = new WeakMap()
 const tags = new Map(), corpusByQid = new Map(), locked = new Set()
@@ -138,7 +143,7 @@ function localDoc(w) {
 }
 
 async function syncOne(x) {
-  if (!x.hpending || x.herror || locked.has(x.id)) return false
+  if (x.unmaterialized || !x.hpending || x.herror || locked.has(x.id)) return false
   const n = x.hpending, spaceId = x.hspace || x.hlink?.spaceId || noe.home?.id || noe.space?.id
   if (!spaceId) return false
   locked.add(x.id)
@@ -153,6 +158,7 @@ async function syncOne(x) {
     if (!previous) {
       w = await call('work.create', { title, body, kind: x.kind, folder: x.folder || '', topic: x.topic || '', addToDesk: status === 'draft' }, spaceId)
       link(x, w)
+      emit('work-materialized', { localId: x.id, workId: w.id, spaceId: w.spaceId, title: x.title || w.title })
       if (w.status !== status) w = await call('work.write', { workId: w.id, expectVersion: w.version, meta }, spaceId)
     } else {
       const current = workCache.get(x)
@@ -170,6 +176,265 @@ async function syncOne(x) {
     locked.delete(x.id)
   }
   return true
+}
+
+async function materializeWork(x) {
+  if (!x || !noe.connected) return x?.hlink || null
+  if (x.hlink?.id && !x.unmaterialized) return x.hlink
+  const spaceId = x.hspace || noe.space?.id
+  if (!spaceId) throw Error('请先选择一个工作区文件夹')
+  delete x.unmaterialized
+  x.hspace = spaceId
+  x.hpending = (x.hpending || 0) + 1
+  if (!d.db.works.includes(x)) d.db.works.unshift(x)
+  await syncOne(x)
+  if (x.herror) throw Error(x.herror)
+  if (x.hlink?.id) {
+    d.db.active = x.id
+    d.dirty()
+    await refresh()
+  }
+  return x.hlink || null
+}
+
+async function syncTitleFileName(x) {
+  if (!noe.connected || !x?.hlink?.id || x.unmaterialized) return false
+  const cleanTitle = safeName(x.title)
+  if (!cleanTitle || UNNAMED_STEM_RE.test(cleanTitle)) return false
+  const rel = x.hlink.rel || ''
+  const fileName = rel.split('/').pop() || ''
+  const stem = fileName.replace(/\.(md|markdown|txt)$/i, '')
+  if (!UNNAMED_STEM_RE.test(stem)) return false
+  if (locked.has(x.id)) return false
+  if (!await d.flush()) return false
+  if (!x.hlink?.id || x.hpending || x.herror) return false
+  try {
+    const moved = await call('work.move', {
+      spaceId: x.hlink.spaceId,
+      workId: x.hlink.id,
+      folder: x.folder || '',
+      fileName: cleanTitle,
+      dedupe: true,
+      expectVersion: x.hlink.version,
+    }, x.hlink.spaceId)
+    link(x, moved)
+    d.dirty()
+    later()
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function renameWork(x, nextTitle) {
+  const clean = String(nextTitle || '').trim()
+  if (!clean) return false
+  if (x?.unmaterialized || !x?.hlink?.id) {
+    if (x) {
+      x.title = clean
+      const titleEl = document.getElementById('title')
+      if (x === d.current && titleEl) titleEl.value = clean
+      d.dirty()
+      emit('article-title-changed', { workId: x.id, localId: x.id, title: clean })
+    }
+    return true
+  }
+  const spaceId = x.hlink.spaceId || x.hspace || noe.space?.id
+  const workId = x.hlink.id
+  if (x === d.current || d.current?.hlink?.id === workId) {
+    const target = d.current
+    target.title = clean
+    const titleEl = document.getElementById('title')
+    if (titleEl) titleEl.value = clean
+    mark(target)
+    d.dirty()
+    await d.flush()
+    if (target.herror) return false
+    const moved = await call('work.move', {
+      spaceId,
+      workId,
+      folder: target.folder || '',
+      fileName: clean,
+      dedupe: true,
+      expectVersion: target.hlink.version,
+    }, spaceId)
+    link(target, moved)
+    emit('article-title-changed', { workId, localId: target.id, title: clean })
+    await refresh()
+    toast('已重命名为《' + clean + '》')
+    return true
+  }
+  // Remote work not currently open in editor
+  const remote = await call('work.read', { workId }, spaceId)
+  const rawBody = String(remote.body || '')
+  const nextBody = /^\s*#\s+[^\n]+/.test(rawBody)
+    ? rawBody.replace(/^\s*#\s+[^\n]+/, '# ' + clean)
+    : `# ${clean}\n\n${rawBody.trimStart()}`
+  const written = await call('work.write', { workId, body: nextBody, expectVersion: remote.version }, spaceId)
+  const moved = await call('work.move', {
+    spaceId,
+    workId,
+    folder: written.folder || '',
+    fileName: clean,
+    dedupe: true,
+    expectVersion: written.version,
+  }, spaceId)
+  const local = find(spaceId, workId)
+  if (local) {
+    local.title = clean
+    link(local, moved)
+  }
+  emit('article-title-changed', { workId, localId: local?.id || '', title: clean })
+  await refresh()
+  toast('已重命名为《' + clean + '》')
+  return true
+}
+
+const DEFAULT_SPACE_KEY = 'noeflare.defaultSpaceId.v1'
+let builtInDefaultPath = ''
+
+async function ensureDefaultSpace() {
+  if (typeof location !== 'undefined' && location.search.includes('smoke=1')) return null
+  if (!d?.call) return null
+  let grant
+  try {
+    grant = await d.call('hearthDefaultSpace')
+  } catch {
+    return null
+  }
+  if (!grant?.path) return null
+  builtInDefaultPath = grant.path
+  let match = (noe.spaces || []).find(s => s.available !== false && s.path === grant.path)
+  if (!match) {
+    const mounted = await request('space.mount', grant)
+    noe.spaces = await request('space.list')
+    match = (noe.spaces || []).find(s => s.id === mounted?.id) || mounted
+  }
+  if (match?.id) {
+    let savedId = ''
+    try { savedId = localStorage.getItem(DEFAULT_SPACE_KEY) || '' } catch {}
+    if (!savedId && !d.db?.defaultSpace) {
+      try { localStorage.setItem(DEFAULT_SPACE_KEY, match.id) } catch {}
+      if (d.db) {
+        d.db.defaultSpace = match.id
+        d.dirty()
+      }
+    }
+  }
+  return match || null
+}
+
+function getDefaultSpace() {
+  const available = (noe.spaces || []).filter(s => s.available !== false)
+  if (!available.length) return noe.space || null
+  let savedId = ''
+  try { savedId = localStorage.getItem(DEFAULT_SPACE_KEY) || '' } catch {}
+  if (!savedId && d.db?.defaultSpace) savedId = d.db.defaultSpace
+  const hit = savedId ? available.find(s => s.id === savedId) : null
+  if (hit) return hit
+  const builtIn = (builtInDefaultPath && available.find(s => s.path === builtInDefaultPath))
+    || available.find(s => s.name === '默认空间' || s.name === '默认资料空间' || s.name === 'NoefLare')
+  return builtIn || available[0] || noe.space || null
+}
+
+function setDefaultSpace(spaceId) {
+  const sp = (noe.spaces || []).find(s => s.id === spaceId && s.available !== false)
+  if (!sp) return false
+  try { localStorage.setItem(DEFAULT_SPACE_KEY, sp.id) } catch {}
+  if (d.db) {
+    d.db.defaultSpace = sp.id
+    d.dirty()
+  }
+  emit()
+  toast(`已将「${sp.name}」设为默认工作区`)
+  return true
+}
+
+async function moveWorkToSpace(x, targetSpaceId) {
+  if (!x || !targetSpaceId) return false
+  const targetSp = (noe.spaces || []).find(s => s.id === targetSpaceId && s.available !== false)
+  if (!targetSp) { toast('未找到目标工作区'); return false }
+  if (x.unmaterialized || !x.hlink?.id) {
+    x.hspace = targetSpaceId
+    x.folder = ''
+    emit()
+    toast(`已指定保存到「${targetSp.name}」`)
+    return true
+  }
+  const srcSpaceId = x.hlink.spaceId || x.spaceId || x.hspace || noe.space?.id
+  const workId = x.hlink.id
+  if (srcSpaceId === targetSpaceId) return true
+  if (d.current?.hlink?.id === workId) await d.flush()
+  const remote = await call('work.read', { workId }, srcSpaceId)
+  const rawBody = String(remote.body || '')
+  const headingMatch = rawBody.match(/^\s*#\s+([^\n]+)/)
+  const title = (headingMatch ? headingMatch[1].trim() : '') || remote.title || x.title || '未命名文稿'
+  const created = await call('work.create', {
+    title: safeName(title),
+    body: rawBody,
+    kind: remote.kind || x.kind || 'article',
+    folder: '',
+    topic: remote.topic || x.topic || '',
+    addToDesk: true,
+  }, targetSpaceId)
+  await call('work.delete', { workId }, srcSpaceId)
+  const local = find(srcSpaceId, workId)
+  if (local) {
+    local.folder = ''
+    local.hspace = targetSpaceId
+    link(local, created)
+  }
+  emit('article-moved-space', {
+    oldWorkId: workId,
+    oldSpaceId: srcSpaceId,
+    newWorkId: created.id,
+    newSpaceId: targetSpaceId,
+    title,
+    localId: local?.id || x.id || '',
+  })
+  await refresh()
+  toast(`已移动到「${targetSp.name}」`)
+  return true
+}
+
+async function moveWorkToFolder(x, targetFolder) {
+  const cleanFolder = String(targetFolder || '').trim().replace(/^\/+|\/+$/g, '')
+  if (x?.unmaterialized || !x?.hlink?.id) {
+    if (x) {
+      x.folder = cleanFolder
+      emit()
+      toast(cleanFolder ? `已归入「${cleanFolder}」` : '已移至工作区根目录')
+    }
+    return true
+  }
+  const spaceId = x.hlink.spaceId || x.hspace || noe.space?.id
+  const workId = x.hlink.id
+  if (d.current?.hlink?.id === workId) await d.flush()
+  const ensured = await call('work.bind', { workId }, spaceId)
+  const moved = await call('work.move', {
+    spaceId,
+    workId: ensured.id,
+    folder: cleanFolder,
+    dedupe: true,
+    expectVersion: ensured.version,
+  }, spaceId)
+  const local = find(spaceId, moved.id)
+  if (local) link(local, moved)
+  await refresh()
+  toast(cleanFolder ? `已移动到「${cleanFolder}」` : '已移至工作区根目录')
+  return true
+}
+
+async function saveSnapshot(x) {
+  if (!x) return false
+  if (x.unmaterialized || !x.hlink?.id) {
+    toast('请先写下内容后再留存快照')
+    return false
+  }
+  if (!await d.flush()) return false
+  const listV = await call('work.snapshot', { workId: x.hlink.id }, x.hlink.spaceId || x.hspace || noe.space?.id)
+  toast(`已留存历史版本快照（共 ${(listV || []).length} 个）`)
+  return listV
 }
 
 async function sync() {
@@ -210,44 +475,103 @@ function later() {
 }
 
 const isConv = rel => rel === 'AGENTS.md' || rel === 'NOEFLARE.md'
+const UNNAMED_STEM_RE = /^未命名(?:\s+\d+)?$/
 
-async function refresh() {
-  if (!noe.space) {
-    Object.assign(noe, { rows: [], folders: [], ideas: [], desk: { items: [], pinned: [] } })
+let materialsEpoch = 0
+async function refreshAllMaterials(spaces) {
+  const gen = ++materialsEpoch
+  const available = (spaces || []).filter(s => s.available && s.path)
+  if (!available.length) {
+    noe.allMaterials = []
     emit()
     return
   }
+  const perSpace = await Promise.all(available.map(async s => {
+    try {
+      const res = await d.call('listWorkspaceFiles', { spaceRoot: s.path })
+      const entries = Array.isArray(res?.entries) ? res.entries : []
+      return entries
+        .filter(e => !e.isDir && e.kind !== 'markdown')
+        .map(e => ({
+          ...e,
+          spaceId: s.id,
+          spaceName: s.name,
+          spacePath: s.path,
+        }))
+    } catch {
+      return []
+    }
+  }))
+  if (gen !== materialsEpoch) return
+  noe.allMaterials = perSpace.flat().sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0))
+  emit()
+}
+
+async function refreshPartners() {
+  if (!client) return []
+  try {
+    const listP = await request('partner.list')
+    noe.partners = Array.isArray(listP) ? listP : []
+    emit()
+    return noe.partners
+  } catch {
+    return noe.partners || []
+  }
+}
+
+async function refreshAutomations() {
+  if (!client) return []
+  try {
+    const listA = await request('automation.list')
+    noe.automations = Array.isArray(listA) ? listA : []
+    emit()
+    return noe.automations
+  } catch {
+    return noe.automations || []
+  }
+}
+
+async function newPartnerTopic(partnerId = 'noe', title = '') {
+  const updated = await request('partner.newTopic', { partnerId, ...(title ? { title } : {}) })
+  await refreshPartners()
+  return updated
+}
+
+async function refresh() {
+  const wbReq = request('workbench.list').catch(() => ({ tasks: [], completed: [] }))
+  const wbSessReq = request('session.list', { spaceId: WORKBENCH_SPACE_ID, all: true }).catch(() => [])
+  if (!noe.space) {
+    const [spaces, wb, wbSess] = await Promise.all([request('space.list').catch(() => []), wbReq, wbSessReq, refreshPartners().catch(() => []), refreshAutomations().catch(() => [])])
+    Object.assign(noe, { spaces, rows: [], folders: [], ideas: [], allWorks: [], allSpacesMeta: [], allMaterials: [], desk: { items: [], pinned: [] }, workbenchTasks: wb?.tasks || [], workbenchCompleted: wb?.completed || [], sessionsBySpace: { ...noe.sessionsBySpace, [WORKBENCH_SPACE_ID]: Array.isArray(wbSess) ? wbSess : [] } })
+    emit(); return
+  }
   const epoch = ++requestEpoch, spaceId = noe.space.id
-  const [spaces, rows, folders, desk, allSessions] = await Promise.all([
-    request('space.list'),
-    list('work.list', { spaceId }),
-    call('space.folders'),
-    call('desk.get'),
-    call('session.list', { all: true })
+  const [spaces, rows, folders, desk, allSessions, listAllRes, partnersList, autoList, wb, wbSess] = await Promise.all([
+    request('space.list'), list('work.list', { spaceId }), call('space.folders'), call('desk.get'),
+    call('session.list', { all: true }), request('work.listAll', { limit: 500 }).catch(() => ({ spaces: [], items: [] })),
+    request('partner.list').catch(() => noe.partners || []), request('automation.list').catch(() => noe.automations || []),
+    wbReq, wbSessReq,
   ])
   if (noe.space.id !== spaceId || epoch !== requestEpoch) return
   const space = spaces.find(s => s.id === spaceId) || noe.space
-  const nextBySpace = { ...noe.sessionsBySpace, [spaceId]: Array.isArray(allSessions) ? allSessions : [] }
+  const nextBySpace = { ...noe.sessionsBySpace, [spaceId]: Array.isArray(allSessions) ? allSessions : [], [WORKBENCH_SPACE_ID]: Array.isArray(wbSess) ? wbSess : [] }
   for (const s of spaces) {
-    if (s.id === spaceId || !s.available) continue
-    if (!nextBySpace[s.id]) {
-      request('session.list', { spaceId: s.id, all: true }).then(listS => {
-        noe.sessionsBySpace = { ...noe.sessionsBySpace, [s.id]: Array.isArray(listS) ? listS : [] }
-        emit()
-      }).catch(() => {})
-    }
+    if (s.id === spaceId || !s.available || nextBySpace[s.id]) continue
+    request('session.list', { spaceId: s.id, all: true }).then(listS => { noe.sessionsBySpace = { ...noe.sessionsBySpace, [s.id]: Array.isArray(listS) ? listS : [] }; emit() }).catch(() => {})
   }
   Object.assign(noe, {
     spaces, space, rows, folders, desk,
-    ideas: Array.isArray(allSessions) ? allSessions : [],
-    sessionsBySpace: nextBySpace
+    allWorks: Array.isArray(listAllRes?.items) ? listAllRes.items : [], allSpacesMeta: Array.isArray(listAllRes?.spaces) ? listAllRes.spaces : [],
+    workbenchTasks: Array.isArray(wb?.tasks) ? wb.tasks : [], workbenchCompleted: Array.isArray(wb?.completed) ? wb.completed : [],
+    ideas: Array.isArray(allSessions) ? allSessions : [], sessionsBySpace: nextBySpace,
+    partners: Array.isArray(partnersList) ? partnersList : [], automations: Array.isArray(autoList) ? autoList : [],
   })
-  emit()
+  emit(); refreshAllMaterials(spaces).catch(() => {})
 }
 
 async function refreshWork(id, spaceId = noe.space?.id, force = false) {
   const x = find(spaceId, id)
-  if (!x || x !== d.current || locked.has(x.id) || spaceId !== noe.space?.id) return
+  if (!x || x !== d.current || locked.has(x.id) || (spaceId !== WORKBENCH_SPACE_ID && spaceId !== noe.space?.id)) return
   d.studio.flushRaw()
   if (x.hpending || x.herror) return
   const version = x.hlink.version
@@ -267,24 +591,25 @@ async function refreshWork(id, spaceId = noe.space?.id, force = false) {
   emit()
 }
 
-async function changeSpace(id) {
+async function changeSpace(id, targetIdea = null) {
   const target = noe.spaces.find(s => s.id === id)
   if (!target || target.available === false) throw Error('空间目录目前不可用，请检查目录位置。')
   await request('space.open', { spaceId: id })
-  noe.space = target; noe.idea = null; noe.rows = []; noe.folders = []; noe.ideas = []; noe.desk = { items: [], pinned: [] }
+  noe.space = target; noe.idea = targetIdea; noe.rows = []; noe.folders = []; noe.ideas = []; noe.desk = { items: [], pinned: [] }
   d.db.lastSpace = id; d.dirty()
   await refresh()
 }
 
-async function openWork(id, spaceId = noe.space.id, focus = false) {
+async function openWork(id, spaceId = noe.space?.id || WORKBENCH_SPACE_ID, focus = false) {
   const epoch = ++selectionEpoch
   if (!await d.flush()) return
-  if (noe.space.id !== spaceId) await changeSpace(spaceId)
+  const isWb = spaceId === WORKBENCH_SPACE_ID
+  if (!isWb && noe.space?.id !== spaceId) await changeSpace(spaceId)
   const w = await call('work.read', { workId: id }, spaceId)
-  if (epoch !== selectionEpoch || spaceId !== noe.space.id) return
+  if (epoch !== selectionEpoch || (!isWb && spaceId !== noe.space?.id)) return
   const x = localDoc(w)
   d.openBound(x, focus)
-  if (!isConv(w.rel) && w.status === 'draft') noe.desk = await call('desk.add', { workId: id }, spaceId)
+  if (!isWb && !isConv(w.rel) && w.status === 'draft') noe.desk = await call('desk.add', { workId: id }, spaceId)
   emit('article-opened', { workId: id, spaceId, title: x.title })
   emit()
   return x
@@ -300,11 +625,13 @@ async function deleteWork(x) {
     rel = w?.rel || ''
   }
   const spacePath = noe.spaces.find(s => s.id === spaceId)?.path || noe.space?.path || ''
-  if (spacePath && rel) {
-    await d.call('trashLocalFile', { absPath: spacePath + '/' + rel }).catch(() => {})
+  const needsTrash = !!(spacePath && rel)
+  if (needsTrash) {
+    // Fail closed: if OS Trash fails, propagate error and abort deletion so the article is never lost.
+    await d.call('trashLocalFile', { absPath: spacePath + '/' + rel })
   }
   if (noe.connected && !String(workId).startsWith('local:')) {
-    await request('work.delete', { spaceId, workId }).catch(() => {})
+    await request('work.delete', { spaceId, workId, expectAlreadyTrashed: needsTrash })
   }
   await refresh()
   return true
@@ -312,9 +639,7 @@ async function deleteWork(x) {
 
 async function selectSpace(id) {
   if (!await d.flush()) return
-  await changeSpace(id)
-  noe.idea = '__home__'
-  emit()
+  await changeSpace(id, '__home__')
 }
 
 async function openSpace(id) {
@@ -326,10 +651,29 @@ async function openSpace(id) {
 }
 
 async function mountSpace() {
-  if (!await d.flush()) return null
-  const choice = await d.call('hearthPick', { create: false })
+  await d.flush().catch(() => {})
+  const choice = await d.call('hearthPick')
   if (!choice) return null
+  const prevSpaceId = noe.space?.id
+  const prevIds = new Set((noe.spaces || []).map(x => x.id))
   const s = await request('space.mount', choice)
+  const alreadyExisted = !!(s?.alreadyMounted || prevIds.has(s?.id))
+  noe.spaces = await request('space.list')
+  if (s.id !== prevSpaceId) {
+    await changeSpace(s.id, '__home__')
+  } else {
+    noe.space = noe.spaces.find(x => x.id === s.id) || s
+    await request('space.open', { spaceId: s.id })
+    await refresh()
+  }
+  window.dispatchEvent(new CustomEvent('space-mounted', { detail: { spaceId: s.id, name: s.name, alreadyExisted } }))
+  return s
+}
+
+async function mountDefaultSpace() {
+  if (!await d.flush()) return null
+  const grant = await d.call('hearthDefaultSpace')
+  const s = await request('space.mount', grant)
   noe.spaces = await request('space.list')
   d.db.lastSpace = s.id; d.dirty()
   await selectSpace(s.id)
@@ -348,8 +692,12 @@ async function createWork(title, body = '', kind = 'article', folder = '', paren
   return openWork(w.id, sid, !title)
 }
 
-async function openIdea(id) {
+async function openIdea(id, spaceId = null) {
   if (!await d.flush()) return
+  if (spaceId && noe.space?.id !== spaceId) {
+    await changeSpace(spaceId, id)
+    return
+  }
   noe.idea = id
   emit()
 }
@@ -379,6 +727,9 @@ async function deskChange(method, workId, pinned) {
 
 async function prepare() {
   const x = d.current
+  if (x.unmaterialized) {
+    await materializeWork(x)
+  }
   if (!await d.flush()) throw Error('请先完成保存')
   if (!x.hlink && !x.herror && active(x)) {
     if (!d.db.works.includes(x)) throw Error('请先写下标题或正文')
@@ -424,11 +775,12 @@ async function refreshSessions(spaceId = noe.space?.id) {
 async function start() {
   const bridge = window.webkit?.messageHandlers?.noeflare
   if (!bridge) return
+  if (offHearthMsg) { offHearthMsg(); offHearthMsg = null }
   if (window.noeflareElectron) {
-    window.noeflareElectron.onHearthMessage(msg => window.hearth?.receive(msg))
+    offHearthMsg = window.noeflareElectron.onHearthMessage(msg => window.hearth?.receive(msg))
   }
   client = connectHearth({
-    client: { name: 'NoefLare-Electron', version: '0.9.7' },
+    client: { name: 'NoefLare-Electron', version: d.appInfo?.version || '1.0.0' },
     handler: {
       postMessage(body) {
         const payload = clone(body)
@@ -442,11 +794,13 @@ async function start() {
   })
   info = await bounded(client.ready, 12000)
   if (info.protocolVersion !== 'noe/1') throw Error('工作空间协议不兼容')
-  const [spaces, config] = await Promise.all([request('space.list'), request('settings.get'), loadCorpus()])
+  const [spaces, config] = await Promise.all([request('space.list'), request('settings.get'), loadCorpus(), refreshPartners(), refreshAutomations()])
   noe.spaces = Array.isArray(spaces) ? spaces : []
-  const available = noe.spaces.filter(s => s.available)
-  noe.space = available.find(s => s.id === (d.db.lastSpace || d.current?.hspace)) || available[0] || null
-  noe.home = noe.space
+  await ensureDefaultSpace()
+  const available = noe.spaces.filter(s => s.available !== false)
+  const defSpace = getDefaultSpace()
+  noe.space = available.find(s => s.id === (d.db.lastSpace || d.current?.hspace)) || defSpace || available[0] || null
+  noe.home = defSpace || noe.space
   if (!d.db.hearthSetup) {
     noe.settings = await request('settings.update', { provider: 'magpie', model: 'deepseek/deepseek-flash', policy: 'suggest' })
     d.db.hearthSetup = true
@@ -475,11 +829,45 @@ async function start() {
     if (ev.reason !== 'delete') refreshWork(ev.workId, ev.spaceId).catch(report)
   })
   on('corpus/changed', () => loadCorpus().catch(() => {}))
-  on('space/changed', () => later())
-  window.addEventListener('noe-sessions', e => {
-    refreshSessions(e.detail?.spaceId).catch(() => {})
+  on('ext/changed', infoExt => {
+    emit('nf-ext-changed', infoExt)
   })
+  on('mcp/changed', rows => {
+    emit('nf-ext-changed', rows)
+  })
+  on('space/changed', ev => {
+    window.dispatchEvent(new CustomEvent('nf-space-files-changed', { detail: ev }))
+    const paths = ev?.paths
+    if (!Array.isArray(paths) || !paths.length || paths.some(p => /\.(md|markdown|txt)$/i.test(p) || !p.includes('.'))) {
+      later()
+    }
+  })
+  if (!sessionsListenerBound) {
+    sessionsListenerBound = true
+    window.addEventListener('noe-sessions', e => {
+      const sid = e.detail?.spaceId
+      if (sid && String(sid).startsWith('partner:')) refreshPartners().catch(() => {})
+      else refreshSessions(sid).catch(() => {})
+    })
+  }
   emit()
+}
+
+async function reconnect() {
+  noe.connected = false
+  noe.failure = ''
+  if (offHearthMsg) { offHearthMsg(); offHearthMsg = null }
+  emit()
+  try {
+    await start()
+    toast('已重新连接 Hearth 内核')
+    return true
+  } catch (e) {
+    noe.failure = errText(e)
+    toast('连接内核失败：' + noe.failure)
+    emit()
+    return false
+  }
 }
 
 async function convention() {
@@ -525,22 +913,42 @@ async function move(w) {
 }
 
 async function versions(x, anchor) {
-  if (!x.hlink) return
-  const listV = await call('work.versions', { workId: x.hlink.id }, x.hspace)
-  const rows = (listV || []).map(v => [
-    new Date(v.savedAt || Date.now()).toLocaleString('zh-CN', { hour12: false }) + (v.version ? ` · ${v.version.slice(0, 7)}` : ''),
-    async () => {
-      const bodyText = await call('work.readVersion', { workId: x.hlink.id, snapshotId: v.snapshotId }, x.hspace)
-      const preview = typeof bodyText === 'string' ? bodyText : (bodyText?.body || '')
-      if (await dialog('磁盘历史版本', preview, '恢复到此版本')) {
-        await call('work.restore', { workId: x.hlink.id, snapshotId: v.snapshotId, expectVersion: x.hlink.version }, x.hspace)
-        await refreshWork(x.hlink.id, x.hspace, true)
-        toast('已恢复到此磁盘快照')
+  if (!x?.hlink) return toast('请先写入内容后再查看历史版本')
+  const spaceId = x.hlink.spaceId || x.hspace || noe.space?.id
+  const workId = x.hlink.id
+  const listV = await call('work.versions', { workId }, spaceId)
+  const rows = [
+    {
+      label: '留存当前版本快照',
+      icon: 'save',
+      detail: '⇧⌘S',
+      onClick: () => saveSnapshot(x)
+    },
+    null,
+    ...(listV || []).map(v => ({
+      label: new Date(v.savedAt || Date.now()).toLocaleString('zh-CN', { hour12: false }),
+      icon: 'history',
+      detail: v.version ? v.version.slice(0, 7) : '',
+      onClick: async () => {
+        const bodyText = await call('work.readVersion', { workId, snapshotId: v.snapshotId }, spaceId)
+        const preview = typeof bodyText === 'string' ? bodyText : (bodyText?.body || '')
+        if (await dialog('磁盘历史版本', preview, '恢复到此版本')) {
+          const curVer = (await call('work.read', { workId }, spaceId)).version
+          await call('work.restore', { workId, snapshotId: v.snapshotId, expectVersion: curVer }, spaceId)
+          await refreshWork(workId, spaceId, true)
+          toast('已恢复到此历史版本')
+        }
       }
-    }
-  ])
-  openMenu(anchor, rows.length ? rows : ['暂无磁盘历史版本'], true)
+    }))
+  ]
+  if (!(listV || []).length) rows.push('暂无历史快照（每次修改自动留存）')
+  openMenu(anchor, rows, true)
 }
+
+const { completeWork, checkoutWork, clearCompletedReceipts, reopenWork, setTaskStage } = createHearthTaskActions({
+  getSpaceId: () => noe.space?.id, getDefaultSpaceId: () => getDefaultSpace()?.id || noe.space?.id,
+  call, find, link, emit, refresh,
+})
 
 async function query(q) {
   const res = await call('work.list', { query: q, limit: 60 })
@@ -554,16 +962,29 @@ export const noe = {
   space: null,
   spaces: [],
   rows: [],
+  allWorks: [],
+  allSpacesMeta: [],
+  allMaterials: [],
+  workbenchTasks: [],
+  workbenchCompleted: [],
+  WORKBENCH_SPACE_ID,
   folders: [],
   desk: { items: [], pinned: [] },
   ideas: [],
   sessionsBySpace: {},
+  partners: [],
+  automations: [],
   idea: null,
-  activeArticleId: null,
+  get activeArticleId() { return getActiveWorkId() },
+  set activeArticleId(v) { setActiveWorkId(v) },
   settings: { speakingRate: 240, provider: 'magpie', policy: 'suggest', autoCompactTokens: 0, disabledSkills: [], includeSharedSkills: true },
   get work() { return d.current?.hlink || null },
   get linked() { return !!(noe.connected && d.current?.hlink) },
-  start, request, call, on, refresh, refreshSessions, refreshWork, sync, mark, find, localDoc, conflict,
-  openWork, deleteWork, openSpace, selectSpace, mountSpace, createWork, openIdea, newIdea, goHome, deskChange, prepare,
+  start, reconnect, request, call, on, refresh, refreshSessions, refreshPartners, refreshAutomations, newPartnerTopic, refreshWork, sync, mark, find, localDoc, conflict,
+  openWork, deleteWork, openSpace, selectSpace, mountSpace, mountDefaultSpace, createWork,
+  completeWork, checkoutWork, clearCompletedReceipts, reopenWork, setTaskStage,
+  materializeWork, syncTitleFileName, renameWork, moveWorkToFolder, saveSnapshot,
+  getDefaultSpace, setDefaultSpace, moveWorkToSpace, ensureDefaultSpace,
+  openIdea, newIdea, goHome, deskChange, prepare,
   convention, checkCites, move, versions, query, loadCorpus, loadFuel: loadCorpus
 }

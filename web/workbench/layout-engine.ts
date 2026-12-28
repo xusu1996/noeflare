@@ -1,15 +1,16 @@
 /**
- * NoefLare Workbench Bidirectional Split-Column Layout Engine (0.9.6)
+ * NoefLare Workbench Bidirectional 3-Column Split Layout Engine (web/workbench/layout-engine.ts)
  *
- * Codex-grade free 4-column layout:
- * 1. Exact JS / CSS min-width parity (180 + 220 + 240 + 200 = 840px < 920px window minWidth).
+ * Clean Creation Agent Harness layout (`Sidebar | Chat | Right Stage`):
+ * 1. Exact JS / CSS min-width parity (180 + 220 + 240 = 640px < 920px window minWidth).
  * 2. Zero React re-renders during drag (`pointermove` mutates CSS vars directly on `#app`).
  * 3. Live snap-collapse preview (`#app[data-collapse-preview]` + `.will-collapse`) before release.
- * 4. Bidirectional edge sashes: every collapsed pane keeps a thin edge sash so users can
- *    drag it right back out smoothly (Sidebar, Chat, Right Canvas, and Corpus Drawer).
- * 5. Complete pane independence: collapsing Chat never kills Sidebar, and Right Canvas can
- *    collapse even when the Corpus drawer is open.
+ * 4. Bidirectional edge sashes: collapsed Sidebar / Chat / Right Stage keep thin edge sashes so
+ *    users can drag them right back out smoothly.
+ * 5. Corpus (`语料匣`) now lives as a floating sheet inside `#studio`, freeing the full stage width.
  */
+
+import { stopAllColumnSprings } from '../motion.js'
 
 export const MIN_SIDEBAR = 180
 export const MAX_SIDEBAR = 420
@@ -23,11 +24,58 @@ export const SNAP_CHAT = 135
 export const MIN_STUDIO = 240
 export const SNAP_RIGHT = 150
 
-export const MIN_CORPUS = 200
-export const DEFAULT_CORPUS = 292
-export const SNAP_CORPUS = 125
+export interface LayoutInput {
+  vw: number
+  sidebarOpen: boolean
+  isChatMode: boolean
+  chatOpen?: boolean
+  rightOpen: boolean
+  sideW?: number
+  chatW?: number
+}
 
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v)))
+export interface LayoutWidths {
+  effSide: number
+  effChat: number
+}
+
+export interface SplitLayoutState {
+  sidebarOpen: boolean
+  chatOpen: boolean
+  rightOpen: boolean
+  isChatMode: boolean
+  sideW: number
+  chatW: number
+}
+
+export interface SplitLayoutOptions {
+  getAppEl: () => HTMLElement | null
+  getStageEl: () => HTMLElement | null
+  getResizers: () => {
+    sideResizer: HTMLElement | null
+    chatResizer: HTMLElement | null
+  }
+  getState: () => SplitLayoutState
+  onCommitWidths: (
+    patch: Partial<Pick<SplitLayoutState, 'sideW' | 'chatW'>>,
+    meta?: { source: 'drag' | 'reset' }
+  ) => void
+  onToggleSidebar?: (open: boolean) => void
+  onCollapseChat?: () => void
+  onExpandChat?: () => void
+  onCollapseRightPane?: () => void
+  onExpandRightPane?: () => void
+  onResizeEnd?: () => void
+}
+
+interface DragHandlers {
+  onStart?: (e: PointerEvent) => void
+  onMove?: (e: PointerEvent) => void
+  onEnd?: (e: PointerEvent) => void
+  onReset?: () => void
+}
+
+const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, Math.round(v)))
 
 export function computeLayoutWidths({
   vw,
@@ -35,57 +83,35 @@ export function computeLayoutWidths({
   isChatMode,
   chatOpen = true,
   rightOpen,
-  isWorkActive,
-  corpusVisible,
   sideW,
   chatW,
-  corpusW,
-}) {
+}: LayoutInput): LayoutWidths {
   const showSide = !!sidebarOpen
   const showChat = !!(isChatMode && (chatOpen || !rightOpen))
-  let effSide = showSide ? clamp(sideW || DEFAULT_SIDEBAR, MIN_SIDEBAR, MAX_SIDEBAR) : 0
+  const effSide = showSide ? clamp(sideW || DEFAULT_SIDEBAR, MIN_SIDEBAR, MAX_SIDEBAR) : 0
   let effChat = showChat ? Math.max(MIN_CHAT, Math.round(chatW || DEFAULT_CHAT)) : 0
-  let effCorpus = corpusVisible ? Math.max(MIN_CORPUS, Math.round(corpusW || DEFAULT_CORPUS)) : 0
 
-  if (showChat && rightOpen && isWorkActive) {
-    const totalWanted = effSide + effChat + effCorpus + MIN_STUDIO
-    if (totalWanted > vw) {
-      let deficit = totalWanted - vw
-      if (showSide && effSide > MIN_SIDEBAR) {
-        const cut = Math.min(deficit, effSide - MIN_SIDEBAR)
-        effSide -= cut
-        deficit -= cut
-      }
-      if (deficit > 0 && effCorpus > MIN_CORPUS) {
-        const cut = Math.min(deficit, effCorpus - MIN_CORPUS)
-        effCorpus -= cut
-        deficit -= cut
-      }
-      if (deficit > 0 && effChat > MIN_CHAT) {
-        const cut = Math.min(deficit, effChat - MIN_CHAT)
-        effChat -= cut
-        deficit -= cut
-      }
-    }
-  } else if (showChat && rightOpen) {
+  if (showChat && rightOpen) {
     const maxChat = Math.max(MIN_CHAT, vw - effSide - MIN_STUDIO)
     if (effChat > maxChat) effChat = maxChat
   }
 
-  return { effSide, effChat, effCorpus }
+  return { effSide, effChat }
 }
 
-export function applyLayoutCssVars(appEl, { effSide, effChat, effCorpus }, fallback = {}) {
+export function applyLayoutCssVars(
+  appEl: HTMLElement | null,
+  { effSide, effChat }: LayoutWidths,
+  fallback: Partial<Pick<SplitLayoutState, 'sideW' | 'chatW'>> = {}
+): void {
   if (!appEl) return
   appEl.style.setProperty('--sidebar-w', `${effSide || fallback.sideW || DEFAULT_SIDEBAR}px`)
   appEl.style.setProperty('--chat-w', `${effChat || fallback.chatW || DEFAULT_CHAT}px`)
-  appEl.style.setProperty('--corpus-w', `${effCorpus || fallback.corpusW || DEFAULT_CORPUS}px`)
 }
 
 export function createSplitLayoutController({
   getAppEl,
   getStageEl,
-  getRightBodyEl,
   getResizers,
   getState,
   onCommitWidths,
@@ -94,13 +120,11 @@ export function createSplitLayoutController({
   onExpandChat,
   onCollapseRightPane,
   onExpandRightPane,
-  onCollapseCorpus,
-  onExpandCorpus,
   onResizeEnd,
-}) {
-  const cleanups = []
+}: SplitLayoutOptions): () => void {
+  const cleanups: Array<() => void> = []
 
-  function setPreview(appEl, el, target) {
+  function setPreview(appEl: HTMLElement | null, el: HTMLElement | null, target: string): void {
     if (appEl) {
       if (target) appEl.dataset.collapsePreview = target
       else delete appEl.dataset.collapsePreview
@@ -108,33 +132,46 @@ export function createSplitLayoutController({
     if (el) el.classList.toggle('will-collapse', !!target)
   }
 
-  function clearPreview(appEl, el) {
+  function clearPreview(appEl: HTMLElement | null, el: HTMLElement | null): void {
     setPreview(appEl, el, '')
   }
 
-  function bind(el, handlers) {
+  function bind(el: HTMLElement | null, handlers: DragHandlers): void {
     if (!el) return
     let active = false
-    const onDown = e => {
+    let rafId = 0
+    let latestEvent: PointerEvent | null = null
+    const flushMove = () => {
+      rafId = 0
+      if (!active || !latestEvent) return
+      const ev = latestEvent
+      latestEvent = null
+      handlers.onMove?.(ev)
+    }
+    const onDown = (e: PointerEvent) => {
       if (e.button !== 0) return
       e.preventDefault()
       active = true
+      stopAllColumnSprings()
       document.body.classList.add('nf-resizing')
       el.classList.add('sliding')
       try { el.setPointerCapture(e.pointerId) } catch {}
       handlers.onStart?.(e)
     }
-    const onMove = e => {
+    const onMove = (e: PointerEvent) => {
       if (!active) return
-      handlers.onMove?.(e)
+      latestEvent = e
+      if (!rafId) rafId = requestAnimationFrame(flushMove)
     }
-    const finish = e => {
+    const finish = (e: PointerEvent) => {
       if (!active) return
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0 }
+      if (latestEvent) { const ev = latestEvent; latestEvent = null; handlers.onMove?.(ev) }
       active = false
       el.classList.remove('sliding')
-      document.body.classList.remove('nf-resizing')
       clearPreview(getAppEl(), el)
       handlers.onEnd?.(e)
+      document.body.classList.remove('nf-resizing')
       onResizeEnd?.()
     }
     const onDbl = () => {
@@ -157,12 +194,12 @@ export function createSplitLayoutController({
     })
   }
 
-  const { sideResizer, chatResizer, corpusResizer } = getResizers()
+  const { sideResizer, chatResizer } = getResizers()
 
   // 1. Sidebar resizer (bidirectional: drag left to collapse, drag from left edge to expand)
   {
-    let pendingSide = null
-    let intent = null // 'collapse' | 'expand' | null
+    let pendingSide: number | null = null
+    let intent: 'collapse' | 'expand' | null = null
     let startedClosed = false
     let expandedLive = false
     bind(sideResizer, {
@@ -187,9 +224,7 @@ export function createSplitLayoutController({
             }
             const nextSide = clamp(e.clientX, MIN_SIDEBAR, maxAllowed)
             pendingSide = nextSide
-            if (appEl) {
-              appEl.style.setProperty('--sidebar-w', `${nextSide}px`)
-            }
+            if (appEl) appEl.style.setProperty('--sidebar-w', `${nextSide}px`)
           }
           return
         }
@@ -214,7 +249,7 @@ export function createSplitLayoutController({
         if (intent === 'collapse') {
           onToggleSidebar?.(false)
         } else if (pendingSide != null) {
-          onCommitWidths({ sideW: pendingSide })
+          onCommitWidths({ sideW: pendingSide }, { source: 'drag' })
         }
         pendingSide = null
         intent = null
@@ -224,23 +259,21 @@ export function createSplitLayoutController({
       onReset() {
         const st = getState()
         if (!st.sidebarOpen) onToggleSidebar?.(true)
-        onCommitWidths({ sideW: DEFAULT_SIDEBAR })
+        onCommitWidths({ sideW: DEFAULT_SIDEBAR }, { source: 'reset' })
       },
     })
   }
 
-  // 2. Chat <-> Right Canvas resizer (bidirectional, independent of Sidebar, works with Corpus open!)
+  // 2. Chat <-> Right Stage resizer (bidirectional, independent of Sidebar)
   {
-    let pendingChat = null
-    let pendingCorpus = null
-    let collapseIntent = null // 'chat' | 'right' | null
-    let mode = 'split' // 'split' | 'expand-chat' | 'expand-right'
+    let pendingChat: number | null = null
+    let collapseIntent: 'chat' | 'right' | null = null
+    let mode: 'split' | 'expand-chat' | 'expand-right' = 'split'
     let expandedLive = false
     bind(chatResizer, {
       onStart() {
         const st = getState()
         pendingChat = null
-        pendingCorpus = null
         collapseIntent = null
         expandedLive = false
         if (!st.chatOpen && st.rightOpen) mode = 'expand-chat'
@@ -251,7 +284,6 @@ export function createSplitLayoutController({
         const stage = getStageEl()?.getBoundingClientRect()
         const appEl = getAppEl()
         if (!stage || !appEl) return
-        const st = getState()
         const x = e.clientX - stage.left
 
         if (mode === 'expand-chat') {
@@ -260,8 +292,7 @@ export function createSplitLayoutController({
               expandedLive = true
               onExpandChat?.()
             }
-            const minRight = st.corpusVisible ? (MIN_STUDIO + MIN_CORPUS) : MIN_STUDIO
-            const maxChat = Math.max(MIN_CHAT, Math.round(stage.width - minRight))
+            const maxChat = Math.max(MIN_CHAT, Math.round(stage.width - MIN_STUDIO))
             const nextChat = clamp(x, MIN_CHAT, maxChat)
             pendingChat = nextChat
             appEl.style.setProperty('--chat-w', `${nextChat}px`)
@@ -284,14 +315,11 @@ export function createSplitLayoutController({
           return
         }
 
-        const minRight = st.corpusVisible ? (MIN_STUDIO + MIN_CORPUS) : MIN_STUDIO
-        const maxChat = Math.max(MIN_CHAT, Math.round(stage.width - minRight))
+        const maxChat = Math.max(MIN_CHAT, Math.round(stage.width - MIN_STUDIO))
 
-        // Live snap-collapse preview on both edges (even when Corpus drawer is open!)
         if (x < SNAP_CHAT) {
           collapseIntent = 'chat'
           pendingChat = null
-          pendingCorpus = null
           setPreview(appEl, chatResizer, 'chat')
           appEl.style.setProperty('--chat-w', `${MIN_CHAT}px`)
           return
@@ -299,7 +327,6 @@ export function createSplitLayoutController({
         if (stage.width - x < SNAP_RIGHT) {
           collapseIntent = 'right'
           pendingChat = null
-          pendingCorpus = null
           setPreview(appEl, chatResizer, 'right')
           appEl.style.setProperty('--chat-w', `${maxChat}px`)
           return
@@ -308,37 +335,19 @@ export function createSplitLayoutController({
         collapseIntent = null
         clearPreview(appEl, chatResizer)
 
-        let nextCorpus = st.corpusW
-        let nextChat = Math.round(x)
-
-        // When Corpus drawer is open and dragging right into tight space, gently flex Corpus down first
-        if (st.corpusVisible) {
-          const neededRight = stage.width - Math.max(MIN_CHAT, nextChat)
-          if (neededRight < MIN_STUDIO + st.corpusW) {
-            nextCorpus = Math.max(MIN_CORPUS, Math.round(neededRight - MIN_STUDIO))
-          }
-        }
-
-        nextChat = clamp(nextChat, MIN_CHAT, maxChat)
+        const nextChat = clamp(Math.round(x), MIN_CHAT, maxChat)
         pendingChat = nextChat
-        pendingCorpus = st.corpusVisible ? nextCorpus : null
-
         appEl.style.setProperty('--chat-w', `${nextChat}px`)
-        if (st.corpusVisible) appEl.style.setProperty('--corpus-w', `${nextCorpus}px`)
       },
       onEnd() {
         if (collapseIntent === 'chat') {
           onCollapseChat?.()
         } else if (collapseIntent === 'right') {
           onCollapseRightPane?.()
-        } else {
-          const patch = {}
-          if (pendingChat != null) patch.chatW = pendingChat
-          if (pendingCorpus != null) patch.corpusW = pendingCorpus
-          if (Object.keys(patch).length) onCommitWidths(patch)
+        } else if (pendingChat != null) {
+          onCommitWidths({ chatW: pendingChat }, { source: 'drag' })
         }
         pendingChat = null
-        pendingCorpus = null
         collapseIntent = null
         mode = 'split'
         expandedLive = false
@@ -347,69 +356,7 @@ export function createSplitLayoutController({
         const st = getState()
         if (!st.chatOpen) onExpandChat?.()
         if (!st.rightOpen) onExpandRightPane?.()
-        onCommitWidths({ chatW: DEFAULT_CHAT })
-      },
-    })
-  }
-
-  // 3. Editor <-> Corpus drawer resizer (bidirectional!)
-  {
-    let pendingCorpus = null
-    let collapseCorpus = false
-    let startedClosed = false
-    let expandedLive = false
-    bind(corpusResizer, {
-      onStart() {
-        const st = getState()
-        pendingCorpus = null
-        collapseCorpus = false
-        startedClosed = !st.corpusVisible
-        expandedLive = false
-      },
-      onMove(e) {
-        const ra = getRightBodyEl()?.getBoundingClientRect()
-        const appEl = getAppEl()
-        if (!ra || !appEl) return
-        const w = ra.right - e.clientX
-        const maxCorpus = Math.max(MIN_CORPUS, Math.round(ra.width - MIN_STUDIO))
-
-        if (startedClosed) {
-          if (w >= 36) {
-            if (!expandedLive) {
-              expandedLive = true
-              onExpandCorpus?.()
-            }
-            const nextCorpus = clamp(w, MIN_CORPUS, maxCorpus)
-            pendingCorpus = nextCorpus
-            appEl.style.setProperty('--corpus-w', `${nextCorpus}px`)
-          }
-          return
-        }
-
-        if (w < SNAP_CORPUS) {
-          collapseCorpus = true
-          pendingCorpus = null
-          setPreview(appEl, corpusResizer, 'corpus')
-          appEl.style.setProperty('--corpus-w', `${MIN_CORPUS}px`)
-          return
-        }
-        collapseCorpus = false
-        clearPreview(appEl, corpusResizer)
-        const nextCorpus = clamp(w, MIN_CORPUS, maxCorpus)
-        pendingCorpus = nextCorpus
-        appEl.style.setProperty('--corpus-w', `${nextCorpus}px`)
-      },
-      onEnd() {
-        if (collapseCorpus) onCollapseCorpus?.()
-        else if (pendingCorpus != null) onCommitWidths({ corpusW: pendingCorpus })
-        pendingCorpus = null
-        collapseCorpus = false
-        startedClosed = false
-        expandedLive = false
-      },
-      onReset() {
-        onExpandCorpus?.()
-        onCommitWidths({ corpusW: DEFAULT_CORPUS })
+        onCommitWidths({ chatW: DEFAULT_CHAT }, { source: 'reset' })
       },
     })
   }

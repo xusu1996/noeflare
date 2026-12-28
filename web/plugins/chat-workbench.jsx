@@ -7,11 +7,11 @@ import { registerUIPlugin } from '../workbench/registry.js'
 registerUIPlugin({
   id: 'ui-plugin-chat-workbench',
   name: '对话协作工作台',
-  description: '注册「新会话」主导航入口及可插拔工作轨迹卡片（技能徽章、研究子智能体、MCP 工具与网页调用）。',
+  description: '注册「新会话」主导航入口及可插拔工作轨迹行（技能、研究子智能体、MCP 工具与网页调用）。',
   slots: ['sidebar.nav', 'chat.trace'],
   kernelPlugins: ['plugin-core-runtime', 'plugin-subagent-mcp'],
   nav: [
-    { id: 'new-chat', label: '新会话', order: 10, icon: IconNewChat, shortcut: fmtShortcut('⌘N'), action: 'home' },
+    { id: 'new-work', label: '新创作', order: 10, icon: IconNewChat, shortcut: fmtShortcut('⌘N'), action: 'new-work' },
   ],
   traceRenderers: [
     {
@@ -20,9 +20,13 @@ registerUIPlugin({
       render: (s, idx) => {
         const skillName = s.result?.name || s.args?.name || s.summary || '技能'
         return (
-          <div key={idx} className={'nf-trace-item nf-trace-skill' + (s.ok ? '' : ' err')}>
-            <Zap size={12} />
-            <span>{s.ok ? `已加载技能：${skillName}` : `技能加载失败：${skillName}`}</span>
+          <div key={idx} className={'nf-trow' + (s.ok ? '' : ' is-soft-err')}>
+            <span className="nf-trow-ico"><Zap size={13} /></span>
+            <span className="nf-trow-main">
+              <span className="nf-trow-kind">写作技能</span>
+              <span className="nf-trow-sep">·</span>
+              <span className="nf-trow-desc">{s.ok ? skillName : `${skillName}（加载失败）`}</span>
+            </span>
           </div>
         )
       },
@@ -30,20 +34,31 @@ registerUIPlugin({
     {
       id: 'trace-subagent',
       match: s => s.name === 'subagent.research' || s.name === 'subagent_research',
-      render: (s, idx) => (
-        <div key={idx} className={'nf-trace-item nf-trace-skill' + (s.ok ? '' : ' err')}>
-          <IconSubagent size={12} />
-          <span>{s.summary || '研究子智能体已完成独立调研'}</span>
-        </div>
-      ),
+      render: (s, idx) => {
+        const clean = String(s.summary || '已完成独立调研').replace(/^(?:派发|续聊)子智能体/, '')
+        return (
+          <div key={idx} className={'nf-trow' + (s.ok ? '' : ' is-soft-err')}>
+            <span className="nf-trow-ico"><IconSubagent size={13} /></span>
+            <span className="nf-trow-main">
+              <span className="nf-trow-kind">子智能体</span>
+              <span className="nf-trow-sep">·</span>
+              <span className="nf-trow-desc">{clean}</span>
+            </span>
+          </div>
+        )
+      },
     },
     {
       id: 'trace-mcp',
       match: s => String(s.name || '').startsWith('mcp.'),
       render: (s, idx) => (
-        <div key={idx} className={'nf-trace-item nf-trace-skill' + (s.ok ? '' : ' err')}>
-          <Plug size={12} />
-          <span>{s.summary || s.name}</span>
+        <div key={idx} className={'nf-trow' + (s.ok ? '' : ' is-soft-err')}>
+          <span className="nf-trow-ico"><Plug size={13} /></span>
+          <span className="nf-trow-main">
+            <span className="nf-trow-kind">扩展工具</span>
+            <span className="nf-trow-sep">·</span>
+            <span className="nf-trow-desc">{s.summary || s.name}</span>
+          </span>
         </div>
       ),
     },
@@ -51,14 +66,18 @@ registerUIPlugin({
       id: 'trace-web',
       match: s => s.name === 'web.fetch' || s.name === 'web_fetch',
       render: (s, idx) => (
-        <div key={idx} className={'nf-trace-item' + (s.ok ? '' : ' err')}>
-          <Globe size={12} />
-          <span className="nf-trace-sum">{s.summary || s.args?.url || '抓取网页'}</span>
+        <div key={idx} className={'nf-trow' + (s.ok ? '' : ' is-soft-err')}>
+          <span className="nf-trow-ico"><Globe size={13} /></span>
+          <span className="nf-trow-main">
+            <span className="nf-trow-kind">抓取网页</span>
+            <span className="nf-trow-sep">·</span>
+            <span className="nf-trow-desc">{String(s.summary || s.args?.url || '').replace(/^抓取网页\s*/, '')}</span>
+          </span>
         </div>
       ),
     },
   ],
   commands: [
-    { id: 'chat.new', label: '新建会话', shortcut: fmtShortcut('⌘N') },
+    { id: 'chat.new', label: '新建会话', shortcut: fmtShortcut('⌘N'), onRun: wb => wb.createNewSession?.() },
   ],
 })

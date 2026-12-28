@@ -269,6 +269,10 @@
 .nf-corpus-pane .ledger-body { min-width: 0; }
 .nf-corpus-pane .ledger-text { font-size: 14.5px; line-height: 1.62; }
 .nf-corpus-pane .ledger-body .ledger-origin-line { margin-top: 5px; }
+.nf-corpus-pane .nf-collapse-shell:has(> .ledger-inline-drawer) {
+  min-width: 0;
+  grid-column: 2 / -1;
+}
 .nf-corpus-pane .ledger-inline-drawer {
   min-width: 0;
   grid-column: 2 / -1;
@@ -578,6 +582,7 @@ body.nf-carrying, body.nf-carrying * { cursor: grabbing !important; user-select:
 }
 @container noeflare-library (max-width: 450px) {
   .nf-corpus-pane .ledger-row { padding-inline: 5px; gap: 0 7px; }
+  .nf-corpus-pane .nf-collapse-shell:has(> .ledger-inline-drawer),
   .nf-corpus-pane .ledger-inline-drawer { grid-column: 1 / -1; }
 }
 @container noeflare-library (max-width: 380px) {

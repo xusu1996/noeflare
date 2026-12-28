@@ -1,38 +1,47 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import {
-  Library, Search, Folder, FileText, LayoutGrid, List,
+  Library, Search, FileText, LayoutGrid, List, Folder,
   Plus, ChevronDown, ArrowDownWideNarrow, Ellipsis,
-  Copy, PanelLeft, ArrowRight
+  Copy, PanelLeft, ArrowRight, Upload,
+  Image as ImageIcon, File, Music, Video
 } from 'lucide-react'
 import { IconNoeSpark, IconCapture, IconCorpus, IconNotePen } from './AppIcon.jsx'
-import { desk as d } from './main.js'
+import { desk as d } from './services/desk.js'
+import { noe } from './hearth.js'
 import { plainText } from './markdown.js'
 import { used } from './editor.js'
-import { openMenu, dialog, el, button, run, toast } from './ui.js'
-import { fmtShortcut } from './platform.js'
+import { openMenu, dialog, closeDialog, el, button, run, toast } from './ui.js'
+import { fileManagerName, fmtShortcut } from './platform.js'
 import { SegmentedControl } from './Primitives.jsx'
+import { buildLocalPreviewUrl } from './ArtifactPane.jsx'
+import { openAssignTopicDialog } from './work-dialogs.js'
+import { formatCorpusOriginLabel } from './corpus-utils.js'
+import { useWorkbenchVersion } from './workbench/store.js'
 
-export const stateName = { draft: '草稿', final: '已定稿', published: '已发布', archived: '已归档', trash: '回收站' }
-const titleOf = x => x.title || x.text || '未命名文章'
-const stamp = x => x.updatedAt || x.createdAt || Date.now()
+const titleOf = x => x.title || x.name || x.text || '未命名文稿'
+const stamp = x => x.updatedAt || x.mtimeMs || x.createdAt || Date.now()
 
 function relTime(t) {
+  if (!t) return ''
   const n = Math.floor((Date.now() - t) / 60000)
   return n < 1 ? '刚刚' : n < 60 ? n + ' 分钟前' : n < 1440 ? Math.floor(n / 60) + ' 小时前' : Math.floor(n / 1440) + ' 天前'
 }
 
-const originLabel = q => {
-  if (q.source === '屏幕摘录' || q.source === '燃料捕捉' || q.source === '语料捕捉') return '屏幕捕捉'
-  return q.source || q.originApp || ({ web: '网页', ai: 'AI 对话', image: '图片识字', screen: '屏幕捕捉', manual: '手动录入' }[q.sourceType]) || '本地'
+function fmtSize(bytes) {
+  if (!bytes) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
+
+const originLabel = formatCorpusOriginLabel
 const unique = xs => [...new Set(xs.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
 const optionsOf = xs => xs.map(t => [t, t])
-const active = x => x.status !== 'trash'
 
 function Preview({ x }) {
   const content = x.doc?.content || []
   return (
-    <div className={'cover paper ' + (x.status === 'final' ? 'oat' : '')}>
+    <div className="cover paper">
       <article>
         <h3>{titleOf(x)}</h3>
         {content.slice(0, 4).map((node, i) => <p key={i}>{plainText(node)}</p>)}
@@ -41,41 +50,12 @@ function Preview({ x }) {
   )
 }
 
-async function assignTopicDialog(x, groups) {
-  const current = x.topic || ''
-  const form = el('div', null, 'topicForm')
-  form.append(el('div', titleOf(x), 'topicSummary'))
-  const field = el('input')
-  field.value = current
-  field.type = 'text'
-  field.maxLength = 48
-  field.placeholder = '输入新选题，或选择已有选题'
-  field.onkeydown = e => {
-    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
-      e.preventDefault()
-      document.querySelector('#dialog')?.close('ok')
-    }
-  }
-  form.append(field)
-  const choices = el('div', null, 'topicChoices')
-  function choose(t, label) {
-    const b = button(label, () => { field.value = t; paint(); field.focus() })
-    b.dataset.value = t
-    choices.append(b)
-  }
-  const paint = () => { for (const b of choices.children) b.setAttribute('aria-pressed', String(b.dataset.value === field.value.trim())) }
-  if (current) choose('', '移出选题')
-  for (const t of groups) choose(t, t)
-  field.oninput = paint
-  paint()
-  if (choices.childElementCount) form.append(choices)
-  form.append(el('small', '每条可归入一个选题，移出不会删除原稿或语料。'))
-  const done = dialog('设置选题', form, '保存')
-  field.focus(); field.select()
-  if (!await done) return
-  const next = field.value.trim()
-  if (next === current) return
-  if (await d.assignTopic(x, next) !== false) toast(next ? `已归入「${next}」` : '已移出选题')
+function MaterialIcon({ kind, size = 22 }) {
+  if (kind === 'image') return <ImageIcon size={size} />
+  if (kind === 'audio') return <Music size={size} />
+  if (kind === 'video') return <Video size={size} />
+  if (kind === 'pdf') return <FileText size={size} />
+  return <File size={size} />
 }
 
 function Filter({ label, value, set, options }) {
@@ -91,43 +71,26 @@ function Filter({ label, value, set, options }) {
   )
 }
 
-function TopicBtn({ x, groups }) {
-  return (
-    <button
-      aria-label={'设置选题 · ' + titleOf(x)}
-      title={x.topic ? '更改选题 · ' + x.topic : '设置选题'}
-      className="gTopic"
-      data-assigned={!!x.topic}
-      onClick={e => { e.stopPropagation(); run(() => assignTopicDialog(x, groups)) }}
-    >
-      <Folder size={14} />
-    </button>
-  )
-}
-
-function WorkCard({ x, groups, view, recent, onOpenWork }) {
-  const parent = x.parent && d.db.works.find(y => y.id === x.parent && y.status !== 'trash')
+function WorkCard({ x, groups, view, onOpenWork, showSpaceBadge }) {
   const refs = x.doc ? used(x.doc).size : 0
-  function show() {
-    onOpenWork(x)
-  }
   return (
     <div className="gItem">
-      <button className="gOpen" onClick={show} title={titleOf(x)} aria-label={'打开' + titleOf(x)}>
+      <button className="gOpen" onClick={() => onOpenWork(x)} title={titleOf(x)} aria-label={'打开' + titleOf(x)}>
         {view === 'grid' && <Preview x={x} />}
-        <div className="gLine"><FileText size={15} /><strong>{titleOf(x)}</strong></div>
+        <div className="gLine">
+          {view === 'list' && <FileText size={15} />}
+          <strong>{titleOf(x)}</strong>
+        </div>
         <div className="gMeta">
-          <span className={'status ' + x.status}>{stateName[x.status] || '草稿'}</span>
-          {x.folder && <span>{x.folder}</span>}
-          {x === recent && <span className="gContinue">继续写</span>}
+          {showSpaceBadge && x.spaceName && <span className="status">{x.spaceName}</span>}
+          {x.kind === 'script' && <span className="gContinue">口播</span>}
+          {x.topic && <span className="gTopicTag">#{x.topic}</span>}
           <time>{relTime(stamp(x))}</time>
-          {parent && <span>来自《{titleOf(parent)}》</span>}
-          {!parent && !!refs && <span>引用 {refs}</span>}
+          {!!refs && <span>引用 {refs}</span>}
         </div>
       </button>
       <div className="gActions">
-        {active(x) && <TopicBtn x={x} groups={groups} />}
-        <button aria-label="更多操作" className="dotMenu" onClick={e => d.workMenu(x, e.currentTarget)}>
+        <button aria-label="更多操作" className="dotMenu" onClick={e => { e.stopPropagation(); d.openWorkMenu(x, e.currentTarget, { groups }) }}>
           <Ellipsis size={17} />
         </button>
       </div>
@@ -135,7 +98,59 @@ function WorkCard({ x, groups, view, recent, onOpenWork }) {
   )
 }
 
-async function inspectClip(q, refs, onLeaveGallery) {
+function MaterialCard({ item, view, showSpaceBadge, onOpenMaterial }) {
+  const openMenuForMaterial = e => {
+    e.stopPropagation()
+    openMenu(e.currentTarget, [
+      { label: '在右侧预览', icon: 'file-text', onClick: () => onOpenMaterial(item) },
+      { label: `在 ${fileManagerName} 中显示`, icon: 'folder-open', onClick: () => d.call('revealPath', { path: item.absPath }) },
+      null,
+      {
+        label: '删除资料',
+        icon: 'trash',
+        cls: 'danger',
+        onClick: async () => {
+          if (!await dialog('删除资料？', `确定删除「${item.name}」吗？文件将移入系统废纸篓。`, '删除')) return
+          await d.call('trashLocalFile', { absPath: item.absPath })
+          await noe.refresh?.()
+          toast('已删除并移入系统废纸篓')
+        }
+      }
+    ], true)
+  }
+
+  return (
+    <div className="gItem">
+      <button className="gOpen" onClick={() => onOpenMaterial(item)} title={item.name} aria-label={'预览' + item.name}>
+        {view === 'grid' && (
+          <div className="cover nf-mat-cover">
+            {item.kind === 'image' ? (
+              <img src={buildLocalPreviewUrl(item.absPath)} alt={item.name} loading="lazy" />
+            ) : (
+              <div className={'nf-mat-icon kind-' + item.kind}>
+                <MaterialIcon kind={item.kind} size={30} />
+                <span>{(item.ext || '').replace(/^\./, '').toUpperCase() || 'FILE'}</span>
+              </div>
+            )}
+          </div>
+        )}
+        <div className="gLine"><MaterialIcon kind={item.kind} size={14} /><strong>{item.name}</strong></div>
+        <div className="gMeta">
+          {showSpaceBadge && item.spaceName && <span className="status">{item.spaceName}</span>}
+          {item.size > 0 && <span>{fmtSize(item.size)}</span>}
+          <time>{relTime(item.mtimeMs)}</time>
+        </div>
+      </button>
+      <div className="gActions">
+        <button aria-label="更多操作" className="dotMenu" onClick={openMenuForMaterial}>
+          <Ellipsis size={17} />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+async function inspectClip(q, refs) {
   if (!await d.flush()) return
   q = d.corpus.find(item => item.id === q.id)
   if (!q) { toast('这条语料已移除'); return }
@@ -186,8 +201,7 @@ async function inspectClip(q, refs, onLeaveGallery) {
   const quick = el('div')
   quick.style.cssText = 'display:flex;gap:8px;margin-top:12px;'
   quick.append(
-    button('问 Noe', () => { document.querySelector('#dialog')?.close('cancel'); onLeaveGallery(); d.toChat(q) }, 'soft'),
-    button('用于起稿', () => { document.querySelector('#dialog')?.close('cancel'); onLeaveGallery(); d.startWith(q) }, 'soft')
+    button('问 Noe', () => { closeDialog('cancel'); d.toChat(q) }, 'soft')
   )
   box.append(quick)
 
@@ -200,28 +214,22 @@ async function inspectClip(q, refs, onLeaveGallery) {
   }
 }
 
-function CorpusCard({ q, groups, refs, view, onLeaveGallery }) {
+function CorpusCard({ q, refs, view, hasActiveWork = false }) {
   const srcLabel = originLabel(q)
   const openActions = e => {
     e.stopPropagation()
     openMenu(e.currentTarget, [
-      ['问 Noe', () => { onLeaveGallery(); return d.toChat(q) }],
-      ['用于起稿', () => { onLeaveGallery(); return d.startWith(q) }],
-      ['加入当前稿件', () => { onLeaveGallery(); return d.addMaterial(q) }],
+      ['问 Noe', () => d.toChat(q)],
+      ...(hasActiveWork ? [['插入当前稿件', () => d.addMaterial(q)]] : []),
       ...(q.originUrl ? [['在内置浏览器打开出处', () => d.origin(q)]] : []),
       null,
-      ['编辑详情与备注', () => inspectClip(q, refs, onLeaveGallery)],
+      ['编辑详情与备注', () => inspectClip(q, refs)],
       ['复制原文', () => d.copy(q.text)],
       ...(q.note ? [['连同备注复制', () => d.copy(q.text + '\n\n备注　' + q.note)]] : []),
       null,
       ['删除语料', async () => {
         if (!await dialog('删除这条语料？', q.text.slice(0, 80), '删除')) return
-        const ok = await d.call('remove', { id: q.id }).then(() => true).catch(() => false)
-        if (ok) {
-          d.corpus.splice(d.corpus.findIndex(x => x.id === q.id), 1)
-          d.notify()
-          toast('已删除')
-        }
+        if (await d.removeCorpusItem(q)) toast('已删除')
       }, null, 'danger']
     ], true)
   }
@@ -229,7 +237,7 @@ function CorpusCard({ q, groups, refs, view, onLeaveGallery }) {
   return (
     <article
       className={'nf-corpus-card' + (view === 'list' ? ' is-list' : '')}
-      onClick={() => run(() => inspectClip(q, refs, onLeaveGallery))}
+      onClick={() => run(() => inspectClip(q, refs))}
       title="点击查看详情与编辑备注"
     >
       <div className="nf-cc-body">
@@ -246,7 +254,7 @@ function CorpusCard({ q, groups, refs, view, onLeaveGallery }) {
           {refs.length > 0 && <span className="nf-cc-cited">被 {refs.length} 篇引用</span>}
         </div>
         <div className="nf-cc-actions" onClick={e => e.stopPropagation()}>
-          <button type="button" title="问 Noe" aria-label="问 Noe" onClick={() => { onLeaveGallery(); d.toChat(q) }}>
+          <button type="button" title="问 Noe" aria-label="问 Noe" onClick={() => d.toChat(q)}>
             <IconNoeSpark size={13} />
           </button>
           <button type="button" title="复制原文" aria-label="复制原文" onClick={() => d.copy(q.text)}>
@@ -264,37 +272,50 @@ function CorpusCard({ q, groups, refs, view, onLeaveGallery }) {
 export function GalleryView({
   mode = 'works',
   onOpenWork,
+  onPreviewWork,
   onCreateWork,
   onLeaveGallery,
   sidebarOpen = true,
   onToggleSidebar,
   openSpaceCount = 0,
-  onResumeSpaceEditor
+  onResumeSpaceEditor,
+  externalSpaceFilter = '',
 }) {
+  useWorkbenchVersion()
   const isCorpus = mode === 'corpus'
   const works = d.gallery()
+  const materials = useMemo(() => (noe.connected ? (noe.allMaterials || []) : []), [noe.connected, noe.allMaterials])
   const quotes = d.corpus
   const [view, setView] = useState('grid')
   const [order, setOrder] = useState(true)
-  const [status, setStatus] = useState('')
-  const [folder, setFolder] = useState('')
+  const [category, setCategory] = useState('all') // 'all' | 'work' | 'file'
+  const [spaceFilter, setSpaceFilter] = useState('')
   const [clipFilter, setClipFilter] = useState('all') // 'all' | 'noted' | 'cited' | 'uncited'
   const [source, setSource] = useState('')
   const [query, setQuery] = useState('')
   const [topic, setTopic] = useState('')
 
-  const groups = unique([...works.filter(active), ...quotes].map(x => x.topic))
+  const spaceOptions = useMemo(() => {
+    const map = new Map()
+    for (const s of (noe.spaces || [])) {
+      if (s.available !== false) map.set(s.id, s.name)
+    }
+    for (const w of works) if (w.spaceId && w.spaceName) map.set(w.spaceId, w.spaceName)
+    return [...map.entries()]
+  }, [noe.spaces, works])
+
+  const groups = unique([...works, ...quotes].map(x => x.topic))
   const topics = unique((isCorpus ? quotes : works).map(x => x.topic))
-  const folders = unique(works.filter(active).map(x => x.folder))
   const sources = unique(quotes.map(originLabel))
+  const showSpaceBadge = spaceOptions.length > 1 && !spaceFilter
 
   useEffect(() => {
-    setQuery(''); setTopic(''); setStatus(''); setFolder(''); setClipFilter('all'); setSource('')
-  }, [mode])
+    setQuery(''); setTopic(''); setCategory('all'); setSpaceFilter(externalSpaceFilter || ''); setClipFilter('all'); setSource('')
+  }, [mode, externalSpaceFilter])
 
   const references = new Map()
   if (isCorpus) {
-    for (const w of works.filter(active)) {
+    for (const w of works) {
       if (!w.doc) continue
       for (const id of used(w.doc)) {
         if (!references.has(id)) references.set(id, [])
@@ -303,24 +324,132 @@ export function GalleryView({
     }
   }
 
-  const recent = works.reduce((last, x) => x.status === 'draft' && (!last || stamp(x) > stamp(last)) ? x : last, null)
   const needle = query.toLowerCase().trim()
-  const matchesText = x => !needle || [titleOf(x), x.topic, x.folder, x.note, x.source, x.originTitle, x.originApp, x.context, x.doc && plainText(x.doc)].join(' ').toLowerCase().includes(needle)
-  const matchesWork = x => (status ? x.status === status : active(x)) && (!folder || x.folder === folder)
-  const matchesClip = x => {
-    if (source && source !== originLabel(x)) return false
-    const citedCount = (references.get(x.id) || []).length
-    if (clipFilter === 'noted') return !!x.note?.trim()
-    if (clipFilter === 'cited') return citedCount > 0
-    if (clipFilter === 'uncited') return citedCount === 0
-    return true
+  const matchesText = x => !needle || [titleOf(x), x.spaceName, x.topic, x.folder, x.note, x.source, x.originTitle, x.originApp, x.context, x.doc && plainText(x.doc)].join(' ').toLowerCase().includes(needle)
+
+  const filteredRows = useMemo(() => {
+    if (isCorpus) {
+      const list = quotes.filter(x => {
+        if (topic && x.topic !== topic) return false
+        if (source && source !== originLabel(x)) return false
+        const citedCount = (references.get(x.id) || []).length
+        if (clipFilter === 'noted' && !x.note?.trim()) return false
+        if (clipFilter === 'cited' && citedCount === 0) return false
+        if (clipFilter === 'uncited' && citedCount > 0) return false
+        return matchesText(x)
+      })
+      return list.sort((a, b) => stamp(b) - stamp(a))
+    }
+    const workItems = (category === 'file' ? [] : works)
+      .filter(w => {
+        if (spaceFilter && w.spaceId !== spaceFilter) return false
+        if (topic && w.topic !== topic) return false
+        return matchesText(w)
+      })
+      .map(w => ({ _itemType: 'work', key: `w:${w.spaceId || 'local'}:${w.hlink?.id || w.id}`, data: w }))
+
+    const matItems = (category === 'work' || topic ? [] : materials)
+      .filter(m => {
+        if (spaceFilter && m.spaceId !== spaceFilter) return false
+        return matchesText(m)
+      })
+      .map(m => ({ _itemType: 'file', key: `f:${m.absPath}`, data: m }))
+
+    const combined = [...workItems, ...matItems]
+    combined.sort((a, b) => order
+      ? stamp(b.data) - stamp(a.data)
+      : titleOf(a.data).localeCompare(titleOf(b.data), 'zh-CN'))
+    return combined
+  }, [isCorpus, quotes, works, materials, category, spaceFilter, topic, source, clipFilter, needle, order])
+
+  const hasFilters = !!(query || topic || (isCorpus ? (source || clipFilter !== 'all') : (category !== 'all' || spaceFilter)))
+  const heading = isCorpus ? '语料库' : '作品库'
+
+  const resolveTargetSpace = () => {
+    if (spaceFilter) return (noe.spaces || []).find(s => s.id === spaceFilter && s.available !== false) || noe.getDefaultSpace?.() || noe.space
+    return noe.getDefaultSpace?.() || noe.space
   }
 
-  const rows = (isCorpus ? quotes : works).filter(x => (!topic || x.topic === topic) && (isCorpus ? matchesClip(x) : matchesWork(x)) && matchesText(x))
-  rows.sort((a, b) => (isCorpus || order) ? stamp(b) - stamp(a) : titleOf(a).localeCompare(titleOf(b), 'zh-CN'))
+  const openMaterial = item => {
+    window.dispatchEvent(new CustomEvent('open-artifact-tab', {
+      detail: {
+        localPath: item.absPath,
+        url: buildLocalPreviewUrl(item.absPath),
+        title: item.name,
+      }
+    }))
+  }
 
-  const hasFilters = !!(query || topic || (isCorpus ? (source || clipFilter !== 'all') : (status || folder)))
-  const heading = isCorpus ? '语料库' : '文章库'
+  const handleImportMaterial = () => run(async () => {
+    const sp = resolveTargetSpace()
+    if (!sp?.path) { toast('请先添加一个文件夹'); return }
+    const res = await d.call('importWorkspaceFiles', { spaceRoot: sp.path, folder: '' })
+    if (res?.count > 0) {
+      const skipped = res.skipped?.length ? `（已跳过 ${res.skipped.length} 个不支持的格式）` : ''
+      toast(`已导入 ${res.count} 份资料至「${sp.name}」${skipped}`)
+      await noe.refresh?.()
+    } else if (res?.skipped?.length) {
+      toast(`所选文件格式暂不支持内置预览，未导入`)
+    }
+  })
+
+  const handleManageFolders = e => {
+    const anchor = e.currentTarget
+    const allSpaces = noe.connected ? (noe.spaces || []) : []
+    const defId = noe.getDefaultSpace?.()?.id || ''
+    const items = [
+      '作品库文件夹',
+      {
+        label: '全部文件夹',
+        icon: 'layers',
+        checked: !spaceFilter,
+        onClick: () => setSpaceFilter(''),
+      },
+      ...allSpaces.map(sp => ({
+        label: `${sp.name}${sp.id === defId ? '（默认交付）' : ''}${sp.available === false ? '（离线）' : ''}`,
+        icon: 'folder',
+        checked: spaceFilter === sp.id,
+        onClick: () => setSpaceFilter(sp.id),
+        children: [
+          { label: '仅筛选此文件夹', icon: 'search', onClick: () => setSpaceFilter(sp.id) },
+          ...(sp.available !== false && sp.id !== defId ? [{
+            label: '设为默认交付文件夹',
+            icon: 'check',
+            onClick: () => { noe.setDefaultSpace?.(sp.id); toast(`已设「${sp.name}」为默认交付文件夹`) },
+          }] : []),
+          {
+            label: '重命名…',
+            icon: 'pencil',
+            onClick: async () => {
+              const next = await dialog('重命名文件夹', null, '保存', sp.name)
+              if (next?.trim()) { await noe.request('space.rename', { spaceId: sp.id, name: next.trim() }); await noe.refresh() }
+            },
+          },
+          ...(sp.path ? [{ label: `在 ${fileManagerName} 中显示`, icon: 'folder-open', onClick: () => d.call('revealPath', { path: sp.path }) }] : []),
+          null,
+          {
+            label: '移除挂载（不删磁盘文件）',
+            icon: 'trash',
+            cls: 'danger',
+            onClick: async () => {
+              if (!await dialog('移除文件夹？', `将把「${sp.name}」从作品库列表中移除，磁盘文件完好保留。`, '移除')) return
+              await noe.request('space.unmount', { spaceId: sp.id })
+              if (spaceFilter === sp.id) setSpaceFilter('')
+              await noe.refresh()
+              toast('已移除文件夹')
+            },
+          },
+        ],
+      })),
+      null,
+      { label: '添加或新建本地文件夹…', icon: 'folder-plus', onClick: () => run(() => noe.mountSpace?.()) },
+    ]
+    openMenu(anchor, items, true)
+  }
+
+  const selectedFolderName = spaceFilter
+    ? (spaceOptions.find(([id]) => id === spaceFilter)?.[1] || '文件夹')
+    : '全部文件夹'
 
   const captureMenu = e => openMenu(e.currentTarget, [
     ['全屏语料捕捉', () => d.call('scan'), fmtShortcut('⌥⇧S')],
@@ -333,7 +462,7 @@ export function GalleryView({
   return (
     <div className="gWrap">
       {!sidebarOpen && (
-        <header className="nf-pane-head nf-gallery-head" aria-label="资料空间顶栏">
+        <header className="nf-pane-head nf-gallery-head" aria-label="作品库顶栏">
           <button type="button" className="nf-icon-btn" title={`展开侧边栏 (${fmtShortcut('⌘\\')})`} onClick={onToggleSidebar}>
             <PanelLeft size={16} />
           </button>
@@ -344,11 +473,11 @@ export function GalleryView({
         <div className="max">
           <header className="gh">
             <h1>{heading}</h1>
-            <em>{rows.length} {isCorpus ? '条' : '篇'}</em>
+            <em>{filteredRows.length} {isCorpus ? '条' : '项'}</em>
             <label className="find">
               <Search size={15} />
               <input
-                placeholder={isCorpus ? '搜索原文、来源、备注或标签…' : '搜索标题、正文、文件夹或备注…'}
+                placeholder={isCorpus ? '搜索原文、来源、备注或标签…' : '搜索标题、正文、文件夹或资料…'}
                 type="search"
                 value={query}
                 onChange={e => setQuery(e.target.value)}
@@ -365,8 +494,11 @@ export function GalleryView({
                       <span>返回编辑中 ({openSpaceCount})</span><ArrowRight size={13} />
                     </button>
                   )}
-                  <button className="soft add" onClick={() => onCreateWork ? onCreateWork('article') : d.create('article')}>
-                    <Plus size={15} />新建文章
+                  <button className="soft add" onClick={handleManageFolders} title="筛选或管理作品库文件夹">
+                    <Folder size={14} />{selectedFolderName}<ChevronDown size={13} />
+                  </button>
+                  <button className="soft add" onClick={handleImportMaterial} title={`导入资料至「${resolveTargetSpace()?.name || '默认文件夹'}」`}>
+                    <Upload size={14} />导入资料
                   </button>
                 </>
             }
@@ -378,16 +510,13 @@ export function GalleryView({
                 ? [['all', '全部'], ['noted', '有备注'], ['cited', '已被引用'], ['uncited', '未引用']].map(([k, lbl]) => (
                     <button key={k} className="tab" aria-pressed={clipFilter === k} onClick={() => setClipFilter(k)}>{lbl}</button>
                   ))
-                : [['', '全部'], ['draft', '草稿'], ['final', '已定稿']].map(([k, lbl]) => (
-                    <button key={k} className="tab" aria-pressed={status === k} onClick={() => setStatus(k)}>{lbl}</button>
+                : [['all', '全部'], ['work', '成品文章'], ['file', '参考资料']].map(([k, lbl]) => (
+                    <button key={k} className="tab" aria-pressed={category === k} onClick={() => setCategory(k)}>{lbl}</button>
                   ))
               }
             </div>
             <div className="gControls">
-              {isCorpus
-                ? (sources.length > 1 && <Filter label="来源" value={source} options={optionsOf(sources)} set={setSource} />)
-                : (folders.length > 0 && <Filter label="文件夹" value={folder} options={optionsOf(folders)} set={setFolder} />)
-              }
+              {isCorpus && sources.length > 1 && <Filter label="来源" value={source} options={optionsOf(sources)} set={setSource} />}
               {!!topics.length && <Filter label="选题" value={topic} options={optionsOf(topics)} set={setTopic} />}
               {!isCorpus && (
                 <button className="sort" onClick={() => setOrder(!order)}>
@@ -408,17 +537,22 @@ export function GalleryView({
           </div>
 
           {isCorpus
-            ? <div className={'nf-corpus-grid ' + view}>{rows.map(q => <CorpusCard key={q.id} q={q} groups={groups} refs={references.get(q.id) || []} view={view} onLeaveGallery={onLeaveGallery} />)}</div>
-            : <div className={'collection ' + view}>{rows.map(x => <WorkCard key={x.id} x={x} groups={groups} view={view} recent={recent} onOpenWork={onOpenWork} />)}</div>
+            ? <div className={'nf-corpus-grid ' + view}>{filteredRows.map(q => <CorpusCard key={q.id} q={q} refs={references.get(q.id) || []} view={view} hasActiveWork={openSpaceCount > 0} />)}</div>
+            : <div className={'collection ' + view}>
+                {filteredRows.map(entry => entry._itemType === 'file'
+                  ? <MaterialCard key={entry.key} item={entry.data} view={view} showSpaceBadge={showSpaceBadge} onOpenMaterial={openMaterial} />
+                  : <WorkCard key={entry.key} x={entry.data} groups={groups} view={view} onOpenWork={onPreviewWork || onOpenWork} showSpaceBadge={showSpaceBadge} />
+                )}
+              </div>
           }
 
-          {!rows.length && (
+          {!filteredRows.length && (
             <div className="zero">
               {isCorpus ? <IconCorpus size={28} /> : <Library size={28} />}
-              <h2>{hasFilters ? `没有符合条件的${heading}` : isCorpus ? '还没有语料' : '还没有文章'}</h2>
+              <h2>{hasFilters ? `没有符合条件的${heading}` : isCorpus ? '还没有语料' : '作品库还是空的'}</h2>
               {hasFilters
-                ? <button className="soft" onClick={() => { setQuery(''); setTopic(''); setStatus(''); setFolder(''); setClipFilter('all'); setSource('') }}>清空筛选</button>
-                : <p>{isCorpus ? `按 ${fmtShortcut('⌥⇧S')} 捕捉屏幕金句，或在内置浏览器划选文字即可收录。` : '点击右上角「新建文章」开始你的第一篇创作。'}</p>
+                ? <button className="soft" onClick={() => { setQuery(''); setTopic(''); setCategory('all'); setSpaceFilter(''); setClipFilter('all'); setSource('') }}>清空筛选</button>
+                : <p>{isCorpus ? `按 ${fmtShortcut('⌥⇧S')} 捕捉屏幕金句，或在内置浏览器划选文字即可收录。` : '点击右上角「新创作」开启闭环创作任务，定稿成品会自动归入作品库；也可以「导入资料」沉淀参考文件。'}</p>
               }
             </div>
           )}

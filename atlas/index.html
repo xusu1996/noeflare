@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="ink">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NoefLare · 系统图鉴</title>
+<script>
+  try {
+    var _t = localStorage.getItem('noeflare.atlas.theme') || localStorage.getItem('noeflare.appTheme.v1');
+    if (_t === 'night') document.documentElement.dataset.theme = 'night';
+  } catch (e) {}
+</script>
+<!--CSS-->
+<style>
+  html, body, #root {
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--paper);
+    color: var(--ink);
+  }
+  #root {
+    display: flex;
+    flex-direction: column;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<!--SCRIPT-->
+</body>
+</html>

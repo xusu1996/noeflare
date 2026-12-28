@@ -1,24 +1,23 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
-import { createPortal } from 'react-dom'
-import { Plugin, PluginKey } from '@tiptap/pm/state'
-import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import MarkdownIt from 'markdown-it'
 import { diffChars } from 'diff'
 import {
-  ChevronDown, ChevronRight, GitFork, X, ArrowUpRight, Copy,
+  ChevronDown, ChevronRight, GitFork, X, Copy,
   FilePlus2, Shield, Brain, FolderOpen, Layers,
   Check, Undo2, TriangleAlert, Plug
 } from 'lucide-react'
 import { IconNoeSpark, IconCorpus } from './AppIcon.jsx'
-import { desk as d } from './main.js'
+import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { toast, report, dialog, openMenu } from './ui.js'
 import {
-  store, update, signal, rpc, routeFor, modelProfileFor,
-  checkRouteReady, prepare, ensureSelection, fork, decide, reply,
-  saveProposal, describeError, assertSpace
+  store, update, signal, rpc, settings, routeFor, modelProfileFor,
+  fork, decide, reply, describeError, assertSpace
 } from './noe-store.js'
 import { getTraceRenderer } from './workbench/registry.js'
+import { M, animateEnter, animateExit } from './motion.js'
+import { WorkTrace, DeliverableBar, extractDeliverables } from './TraceWidgets.jsx'
+export { WorkTrace } from './TraceWidgets.jsx'
 
 export const EFFORT_LABELS = { off: '不思考', low: '轻度', medium: '标准', high: '深度' }
 export const POLICY_LABELS = { suggest: '建议模式', draft: '协作模式', managed: '自主模式' }
@@ -81,26 +80,44 @@ export function Btn({ icon: I, label, text, cls = '', on, disabled, children, ..
   )
 }
 
-export function WorkspacePicker({ disabled }) {
+export function WorkspacePicker({ disabled, compact = false }) {
+  const defId = noe.getDefaultSpace?.()?.id
+  const sorted = [...(noe.spaces || [])].sort((a, b) => {
+    if (a.id === defId) return -1
+    if (b.id === defId) return 1
+    return 0
+  })
   function choose(e) {
     if (!noe.connected) return
     openMenu(e.currentTarget, [
-      '选择会话工作区',
-      ...noe.spaces.map(s => [
-        (s.id === noe.space?.id ? '✓ ' : '') + s.name,
-        async () => {
-          await noe.selectSpace(s.id)
-        },
-        s.available ? `${s.stats?.total || 0} 篇` : '离线'
-      ]),
+      '新会话保存到',
+      ...sorted.map(s => {
+        const isDef = s.id === defId
+        const active = s.id === noe.space?.id
+        const meta = !s.available ? '离线' : isDef ? `默认 · ${s.stats?.total || 0} 篇` : `${s.stats?.total || 0} 篇`
+        return {
+          label: s.name,
+          icon: 'folder',
+          checked: active,
+          detail: active ? '' : meta,
+          onClick: s.available !== false ? async () => { await noe.selectSpace(s.id) } : null,
+        }
+      }),
       null,
-      ['添加工作区文件夹…', () => noe.mountSpace()]
+      { label: '添加工作区…', icon: 'plus', onClick: () => noe.mountSpace() }
     ], false)
   }
+  const activeName = noe.space?.name || '默认空间'
   return (
-    <button type="button" className="nf-ws-chip" disabled={disabled} onClick={choose} title="选择本次会话的工作区">
-      <FolderOpen size={13} />
-      <span>{noe.space?.name || '选择工作区'}</span>
+    <button
+      type="button"
+      className={'nf-ws-chip' + (compact ? ' is-compact' : '')}
+      disabled={disabled}
+      onClick={choose}
+      title="选择新会话保存到的工作区"
+    >
+      <FolderOpen size={compact ? 12 : 13} />
+      <span>{activeName}</span>
       <ChevronDown size={11} />
     </button>
   )
@@ -114,7 +131,11 @@ export function ModelPicker({ draft, disabled, onSelect, compact = false }) {
     if (onSelect) onSelect(p, m)
     else { draft.provider = p; draft.model = m; update() }
   }
-  function choose(e) {
+  async function choose(e) {
+    const anchor = e.currentTarget
+    if (!store.providers.length && noe.connected) {
+      await settings().catch(() => {})
+    }
     const rows = []
     const detailFor = (provId, mId) => {
       const win = fmtContextBadge(modelProfileFor(provId, mId)?.contextWindow)
@@ -150,8 +171,11 @@ export function ModelPicker({ draft, disabled, onSelect, compact = false }) {
         }
       }
     }
+    if (!store.providers.length) {
+      rows.push(['重新连接并加载模型…', () => (noe.reconnect?.() || Promise.resolve()).then(() => settings()).catch(report)])
+    }
     rows.push(null, ['模型与上下文设置…', () => signal('open-settings', 'ai')])
-    openMenu(e.currentTarget, rows, true)
+    openMenu(anchor, rows, true)
   }
   return (
     <button
@@ -319,12 +343,25 @@ export function InteractionDialog({ item: x }) {
   const question = x.kind === 'question', approval = x.kind === 'approval'
   const title = question ? 'Noe 想确认一件事' : '确认执行此操作'
 
-  useLayoutEffect(() => { const el = box.current; el.showModal(); return () => el.close() }, [])
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    el.showModal()
+    animateEnter(el, { opacity: [0, 1], scale: [0.96, 1], y: [8, 0] }, {
+      type: M?.spring || 'spring',
+      bounce: 0.08,
+      visualDuration: 0.18,
+    })
+    return () => { if (el.open) el.close() }
+  }, [])
   useEffect(() => { wait(false); fail(''); change('') }, [x.id])
   async function answer(data) {
     if (pending) return
     wait(true)
-    try { await reply(x.id, data) } catch (e) { fail(describeError(e)); wait(false) }
+    try {
+      await animateExit(box.current, { opacity: 0, scale: 0.97, y: 4 }, { duration: 0.12 })
+      await reply(x.id, data)
+    } catch (e) { fail(describeError(e)); wait(false) }
   }
   const dismiss = () => answer(approval ? 'deny' : null)
 
@@ -344,6 +381,9 @@ export function InteractionDialog({ item: x }) {
       <div className="noe-row">
         <small>待处理 {store.pending.length} 项</small><i />
         <Btn text={approval ? '拒绝' : '跳过'} on={dismiss} disabled={pending} />
+        {approval && x.sessionId && x.allowSession !== false && (
+          <Btn text="本会话始终允许" on={() => answer('allow_session')} disabled={pending} />
+        )}
         <Btn cls="noe-solid" disabled={pending || (!approval && !value.trim())} text={approval ? '允许执行' : '回答'} on={() => answer(approval ? 'allow' : value.trim())} />
       </div>
     </dialog>
@@ -369,101 +409,6 @@ function CreateFromAnswer({ g, r, text }) {
  * by UI plugins in `web/plugins/*.jsx` via `registerUIPlugin({ traceRenderers })`).
  */
 export const TOOL_TRACE_RENDERERS = new Map()
-
-export function WorkTrace({ steps, durationMs, live = false, startedAt = 0, activity = '', reasoningLive = '', r }) {
-  const displayMode = store.settings.stepDisplay || 'compact'
-  const collapseRule = store.settings.stepCollapse || 'after_done'
-  const [open, setOpen] = useState(collapseRule === 'always_expand')
-  const [nowTs, setNowTs] = useState(() => Date.now())
-
-  useEffect(() => {
-    if (!live && collapseRule === 'after_done') setOpen(false)
-    if (collapseRule === 'always_expand') setOpen(true)
-    if (collapseRule === 'always_collapse') setOpen(false)
-  }, [live, collapseRule])
-
-  useEffect(() => {
-    if (!live) return
-    setNowTs(Date.now())
-    const timer = setInterval(() => setNowTs(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [live, startedAt])
-
-  const toolSteps = steps.filter(s => s.type === 'tool')
-  const reasonSteps = steps.filter(s => s.reasoning)
-  const totalCount = toolSteps.length
-  const failed = toolSteps.some(s => !s.ok)
-  if (!live && !totalCount && !reasonSteps.length && !steps.some(s => s.type === 'approval')) return null
-
-  const liveElapsedMs = live && startedAt ? Math.max(1000, nowTs - startedAt) : 0
-  const cleanActivity = (activity || '思考中').replace(/[…\.]+$/, '')
-  const label = live
-    ? `${cleanActivity}${liveElapsedMs ? ` · ${formatDuration(liveElapsedMs)}` : '…'}`
-    : `用时 ${formatDuration(durationMs)}${totalCount ? ` · ${totalCount} 步` : ''}${failed ? '（含异常）' : ''}`
-
-  return (
-    <div className={'nf-trace' + (live ? ' live' : '') + (failed ? ' has-err' : '')}>
-      <button type="button" className="nf-trace-head" onClick={() => setOpen(v => !v)} aria-expanded={open}>
-        <Layers size={13} className="nf-trace-ico" />
-        <span>{label}</span>
-        <ChevronRight size={13} className={'nf-trace-caret' + (open ? ' open' : '')} />
-      </button>
-      {open && (
-        <div className="nf-trace-body">
-          {steps.map((s, idx) => {
-            if (s.type === 'approval') {
-              return <div key={idx} className="nf-trace-item">{s.tool} · {s.decision === 'allow' ? '已允许' : '已拒绝'}</div>
-            }
-            if (s.reasoning) {
-              return (
-                <div key={idx} className="nf-trace-reason">
-                  <small>思考过程</small>
-                  <div>{s.reasoning}</div>
-                </div>
-              )
-            }
-            if (s.type === 'tool') {
-              const pluginRenderer = getTraceRenderer(s)
-              const pluginRendered = pluginRenderer?.(s, idx, r)
-              if (pluginRendered) return pluginRendered
-              const normName = String(s.name || '').replace(/_/g, '.')
-              const customRenderer = TOOL_TRACE_RENDERERS.get(s.name) || TOOL_TRACE_RENDERERS.get(normName)
-              const rendered = customRenderer?.(s, idx, r)
-              if (rendered) return rendered
-              if (String(s.name || '').startsWith('mcp.')) {
-                return (
-                  <div key={idx} className={'nf-trace-item nf-trace-skill' + (s.ok ? '' : ' err')}>
-                    <Plug size={12} />
-                    <span>{s.summary || s.name}</span>
-                  </div>
-                )
-              }
-              return (
-                <div key={idx} className={'nf-trace-item' + (s.ok ? '' : ' err')}>
-                  <span className="nf-trace-dot" />
-                  <span className="nf-trace-sum">{s.summary || s.name}</span>
-                  {(displayMode === 'detailed' || !s.ok) && (
-                    <pre>{s.ok ? JSON.stringify(s.result, null, 2) : s.error}</pre>
-                  )}
-                </div>
-              )
-            }
-            if (displayMode !== 'compact' && s.type === 'assistant' && s.text) {
-              return <div key={idx} className="nf-trace-item">{s.text}</div>
-            }
-            return null
-          })}
-          {live && reasoningLive && (
-            <div className="nf-trace-reason">
-              <small>实时思考</small>
-              <div>{reasoningLive}</div>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
 
 /**
  * Codex-style Conversation Turn Minimap / Outline Rail.
@@ -517,9 +462,51 @@ export function TurnMinimap({ turns = [], activeKey = '', onJump }) {
   )
 }
 
+const OLD_MENTION_RE = /(?:旧版|原有|此前|原先|老版|同名|原来的|之前的)[\s的]*$/
+
+function linkifyWorkMentions(rawHtml, deliverables) {
+  const works = deliverables.filter(item => item.kind === 'work' && item.title)
+  if (!works.length || !rawHtml) return rawHtml
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+  const linked = new Set()
+  const parts = rawHtml.split(/(<[^>]+>)/g)
+  for (let i = 0; i < parts.length; i += 2) {
+    let seg = parts[i]
+    if (!seg) continue
+    for (const w of works) {
+      if (linked.has(w.workId)) continue
+      const target = `《${w.title}》`
+      const escTarget = esc(target)
+      let from = 0
+      while (true) {
+        const idx = seg.indexOf(escTarget, from)
+        if (idx < 0) break
+        const before = seg.slice(Math.max(0, idx - 14), idx)
+        if (OLD_MENTION_RE.test(before)) {
+          from = idx + escTarget.length
+          continue
+        }
+        const pill = `<button type="button" class="nf-inline-work-pill" data-open-work="${esc(w.workId)}">${escTarget}</button>`
+        seg = seg.slice(0, idx) + pill + seg.slice(idx + escTarget.length)
+        linked.add(w.workId)
+        break
+      }
+    }
+    parts[i] = seg
+  }
+  return parts.join('')
+}
+
 export function AnswerTurn({ r, e, traceSteps, durationMs }) {
-  const html = useMemo(() => mdText(e.text), [e.text])
+  const deliverables = useMemo(() => extractDeliverables(traceSteps || []), [traceSteps])
+  const html = useMemo(() => linkifyWorkMentions(mdText(e.text), deliverables), [e.text, deliverables])
   const modelLabel = shortModelLabel('', e.model)
+  const onMdClick = ev => {
+    const btn = ev.target.closest?.('[data-open-work]')
+    if (!btn) return
+    const wid = btn.getAttribute('data-open-work')
+    if (wid) noe.openWork(wid).catch(err => toast(err?.message || '打开文稿失败'))
+  }
   return (
     <div className="noe-answer">
       {traceSteps && traceSteps.length > 0 && (
@@ -531,7 +518,8 @@ export function AnswerTurn({ r, e, traceSteps, durationMs }) {
             <IconNoeSpark /><b>Noe</b>
             <small>{modelLabel}</small>
           </div>
-          <div className="noe-md" dangerouslySetInnerHTML={{ __html: html }} />
+          <div className="noe-md" onClick={onMdClick} dangerouslySetInnerHTML={{ __html: html }} />
+          <DeliverableBar deliverables={deliverables} autoOpenedIds={r?.autoOpenedWorkIds} />
           <div className="noe-actions">
             <Btn icon={Copy} label="复制" on={() => d.copy(e.text)} />
             <Btn icon={IconCorpus} label="存为语料" on={async () => {
@@ -576,7 +564,7 @@ export function groupTurnEvents(events) {
       if (ev.phase === 'start' && !traceStartTs) traceStartTs = ev.ts || 0
       if (ev.phase === 'end') {
         traceEndTs = ev.ts || traceEndTs
-        if (ev.reason === 'cancelled' || ev.reason === 'error' || ev.reason === 'limit') {
+        if (ev.reason === 'cancelled' || ev.reason === 'error' || ev.reason === 'limit' || ev.reason === 'truncated') {
           flushTraceAsStandalone()
           blocks.push({ kind: 'status', key: 'st-' + ev.seq, reason: ev.reason })
         }
@@ -600,7 +588,7 @@ export function groupTurnEvents(events) {
         curTrace.push({ type: 'reasoning', reasoning: ev.reasoning, ts: ev.ts, seq: ev.seq })
       }
       if (ev.toolCalls?.length) {
-        if (ev.text?.trim()) curTrace.push(ev)
+        if (ev.text?.trim()) curTrace.push({ type: 'assistant', text: ev.text, ts: ev.ts, seq: ev.seq })
         continue
       }
       if (ev.text?.trim()) {
@@ -615,99 +603,4 @@ export function groupTurnEvents(events) {
   }
   flushTraceAsStandalone()
   return blocks
-}
-
-export function InlineMicro({ a, drop, promote }) {
-  const [instruction, setInstruction] = useState('改成干净的短句，保留原话')
-  const [working, setWorking] = useState(false)
-  const [failure, setFailure] = useState('')
-  const [proposal, setProposal] = useState(null)
-  const [host] = useState(() => {
-    const node = document.createElement('div')
-    node.className = 'noe-inline-host'
-    node.contentEditable = 'false'
-    return node
-  })
-  const alive = useRef(true), field = useRef(), pending = useRef(null)
-
-  function clear() {
-    const p = pending.current
-    pending.current = null
-    if (p && store.proposals.get(p.id)?.status === 'pending') {
-      rpc('proposal.reject', { spaceId: p.spaceId, proposalId: p.id }).catch(() => {})
-    }
-  }
-  function close() { clear(); drop() }
-
-  useLayoutEffect(() => {
-    const ed = a.editor, key = new PluginKey('noe-micro')
-    if (ed.isDestroyed) { drop(); return }
-    const end = a.end
-    alive.current = true
-    const plugin = new Plugin({
-      key,
-      props: {
-        decorations(state) {
-          if (!state.doc.eq(a.doc) || end > state.doc.content.size) return null
-          return DecorationSet.create(state.doc, [Decoration.widget(end, () => host, { key: 'micro', side: 1, stopEvent: () => true, ignoreSelection: true })])
-        }
-      }
-    })
-    ed.registerPlugin(plugin)
-    const onUpdate = () => { if (!ed.isDestroyed && !ed.state.doc.eq(a.doc)) close() }
-    ed.on('update', onUpdate)
-    const onEsc = e => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) { e.preventDefault(); e.stopPropagation(); close() } }
-    window.addEventListener('keydown', onEsc, true)
-    const raf = requestAnimationFrame(() => { field.current?.focus({ preventScroll: true }); field.current?.select() })
-    return () => {
-      alive.current = false; clear(); cancelAnimationFrame(raf)
-      ed.off('update', onUpdate)
-      if (!ed.isDestroyed) ed.unregisterPlugin(key)
-      window.removeEventListener('keydown', onEsc, true)
-    }
-  }, [a])
-
-  async function runMicro(text) {
-    if (working || !text.trim()) return
-    setWorking(true); setFailure(''); setInstruction(text)
-    try {
-      const route = routeFor(a)
-      await checkRouteReady(route)
-      const latest = await prepare()
-      if (latest.g !== a.g) throw Error('原稿已切换，请重新选择。')
-      ensureSelection(a.mark, latest.work)
-      const p = await rpc('agent.micro', { spaceId: a.spaceId, workId: a.workId, blockIds: a.mark.blockIds, instruction: text, route })
-      saveProposal(p); pending.current = p
-      if (!alive.current) { clear(); return }
-      setProposal(p)
-    } catch (e) {
-      if (e.code !== 'E_CANCELLED') setFailure(describeError(e))
-    } finally {
-      if (alive.current) setWorking(false)
-    }
-  }
-
-  return createPortal(
-    <section className="noe-ui noe-inline" aria-label="原位微改">
-      <div className="noe-row">
-        <IconNoeSpark /><strong>原位微改</strong><small>{a.mark.blockIds.length} 段</small><i />
-        <Btn icon={X} label="关闭" on={close} />
-      </div>
-      {proposal ? <ProposalCard data={proposal} done={() => { pending.current = null; drop() }} /> : <>
-        <div className="noe-presets">
-          {['改成短句', '删去铺垫', '换个开头'].map(t => <Btn key={t} text={t} disabled={working} on={() => runMicro(t)} />)}
-        </div>
-        <div className="noe-inline-command">
-          <input ref={field} value={instruction} readOnly={working} onChange={e => setInstruction(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); runMicro(instruction) } }} />
-          <Btn text={working ? '生成中…' : '生成对照'} cls="noe-solid" on={() => runMicro(instruction)} disabled={!instruction.trim() || working || !store.providers.length} />
-        </div>
-      </>}
-      {failure && <div className="noe-warn" role="alert">{failure}</div>}
-      <div className="noe-row">
-        {!proposal && <ModelPicker draft={a} disabled={working} />}<i />
-        <Btn icon={ArrowUpRight} text="转到对话深聊" disabled={working} on={() => { close(); promote(a, instruction) }} />
-      </div>
-    </section>,
-    host
-  )
 }

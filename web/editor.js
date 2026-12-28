@@ -8,7 +8,9 @@ import {Decoration,DecorationSet} from '@tiptap/pm/view'
 import {closeHistory} from '@tiptap/pm/history'
 import { fmtShortcut } from './platform.js'
 import {toMarkdown,fromMarkdown,plainText} from './markdown.js'
-import {$,all,el,button,action,toast,report,openMenu,closeMenu,dialog} from './ui.js'
+import {$,all,el,button,action,toast,report,openMenu,closeMenu,getMenuMode,handleSuggestKey,dialog} from './ui.js'
+import {updateEditorBubble,hideEditorBubble} from './components/EditorSelectionBubble.tsx'
+import {openEditorFindBar,closeEditorFindBar,isEditorFindBarOpen,rescanEditorFindBar} from './components/EditorFindBar.tsx'
 
 const fmtTimecode = sec => {
  const s = Math.max(0, Math.floor(sec || 0))
@@ -220,10 +222,10 @@ function readBlobAsDataUrl(file){
 }
 
 export function createStudio(api){
- const canvas=$('#canvas'),body=$('#body'),title=$('#title'),raw=$('#raw'),bubble=$('#bubble'),menu=$('#menu')
+ const canvas=$('#canvas'),body=$('#body'),title=$('#title'),raw=$('#raw')
  const grip=$('#grip'),caret=$('#caret'),tail=$('#tail')
  let editor,editingMD=false,mdBase,dragging=null,block=null,flash,suggestion=null,sourceTimer
- let peek=false,showTime=false,count=0,fromBlock=null,hitIndex=0,matches=[],inlinePluginKey=null,typingTimer=null
+ let peek=false,count=0,fromBlock=null,inlinePluginKey=null,typingTimer=null,editorLoadGen=0
  const work=()=>api.current()
  const setHeight=t=>{t.style.height='auto';t.style.height=(t.scrollHeight+2)+'px'}
  const markTyping=()=>{
@@ -238,13 +240,7 @@ export function createStudio(api){
   const totalSec=(count*60)/rate
   $('#studio')?.classList.toggle('is-script',isScript)
   $('#stats').textContent=count+' 字'
-  $('#stats').title='按 '+rate+' 字/分钟约 '+fmtTimecode(totalSec)+'（右侧可切至口播计时模式）'
-  const kindBtn=$('#kindToggle')
-  if(kindBtn){
-   kindBtn.textContent=isScript?'口播':'文章'
-   kindBtn.classList.toggle('on',isScript)
-   kindBtn.title=isScript?'当前为口播计时模式，点击切回文章模式':'当前为文章模式，点击开启口播计时与分段时间码'
-  }
+  $('#stats').title='点击查看字数与预计时长'
   const timeBtn=$('#speakTime')
   if(timeBtn){
    timeBtn.hidden=!isScript
@@ -261,7 +257,11 @@ export function createStudio(api){
  function sync(changed=false){
   const draft=work()
   const ids=used(draft.doc)
-  $('#refs').textContent='引用 '+ids.size
+  const refsBtn=$('#refs')
+  if(refsBtn){
+   refsBtn.hidden=ids.size===0
+   refsBtn.textContent='引用 '+ids.size
+  }
   count=Array.from(plainText(draft.doc).replace(/\s/g,'')).length
   updateStats()
   if(changed)api.changed(ids)
@@ -279,7 +279,7 @@ export function createStudio(api){
  }
  function source(on){
   if(on===editingMD)return
-  closeMenu();suggestion=null;bubble.hidden=true;grip.hidden=true;hideSearch();closeInlineAI()
+  closeMenu();suggestion=null;hideEditorBubble();grip.hidden=true;hideSearch();closeInlineAI()
   if(on){
    mdBase=work().doc
    raw.value=toMarkdown(mdBase)
@@ -297,38 +297,68 @@ export function createStudio(api){
  }
 
  async function saveAndInsertImageFile(file){
+  const targetEditor=editor
+  const targetWorkId=work()?.id
+  const targetGen=editorLoadGen
   try{
    const dataUrl=await readBlobAsDataUrl(file)
    const spaceRoot=api.spaceRoot?.()||''
    const saved=await api.call('saveArticleAsset',{dataUrl,name:file.name||'image.png',spaceRoot})
    if(saved?.fileUrl){
+    if(targetGen!==editorLoadGen||editor!==targetEditor||!targetEditor||targetEditor.isDestroyed||work()?.id!==targetWorkId){
+     toast('已切换稿件，图片未插入当前稿件')
+     return
+    }
     source(false)
     editor.chain().focus().insertContent({type:'image',attrs:{src:saved.fileUrl,alt:saved.name||''}}).run()
     toast('已插入图片')
    }
-  }catch(e){report(e)}
+  }catch(e){
+   if(targetGen!==editorLoadGen||editor!==targetEditor||!targetEditor||targetEditor.isDestroyed)return
+   report(e)
+  }
  }
 
  async function insertImageMenu(anchor){
   openMenu(anchor,[
    ['选择本地图片…',async()=>{
+    const targetEditor=editor
+    const targetWorkId=work()?.id
+    const targetGen=editorLoadGen
     try{
      const spaceRoot=api.spaceRoot?.()||''
      const saved=await api.call('pickArticleImage',{spaceRoot})
      if(!saved?.fileUrl)return
+     if(targetGen!==editorLoadGen||editor!==targetEditor||!targetEditor||targetEditor.isDestroyed||work()?.id!==targetWorkId){
+      toast('已切换稿件，图片未插入当前稿件')
+      return
+     }
      source(false)
      editor.chain().focus().insertContent({type:'image',attrs:{src:saved.fileUrl,alt:saved.name||''}}).run()
-    }catch(e){report(e)}
+    }catch(e){
+     if(targetGen!==editorLoadGen||editor!==targetEditor||!targetEditor||targetEditor.isDestroyed)return
+     report(e)
+    }
    }],
    ['从图片链接插入…',async()=>{
+    const targetEditor=editor
+    const targetWorkId=work()?.id
+    const targetGen=editorLoadGen
     const url=await dialog('插入图片链接','粘贴 https:// 开头的图片地址。','插入','')
     if(!url?.trim())return
     try{
      const parsed=new URL(url.trim())
      if(!/^https?:$/.test(parsed.protocol))throw Error()
+     if(targetGen!==editorLoadGen||editor!==targetEditor||!targetEditor||targetEditor.isDestroyed||work()?.id!==targetWorkId){
+      toast('已切换稿件，图片未插入当前稿件')
+      return
+     }
      source(false)
      editor.chain().focus().insertContent({type:'image',attrs:{src:parsed.href,alt:''}}).run()
-    }catch{toast('请填写有效的网页图片链接')}
+    }catch{
+     if(targetGen!==editorLoadGen||editor!==targetEditor||!targetEditor||targetEditor.isDestroyed)return
+     toast('请填写有效的网页图片链接')
+    }
    }]
   ],false)
  }
@@ -396,21 +426,29 @@ export function createStudio(api){
   const runGen=async()=>{
    const prompt=input.value.trim()
    if(!prompt||running)return
+   const targetEditor=editor
+   const targetWorkId=work()?.id
+   const targetGen=editorLoadGen
    running=true;send.textContent='…';send.disabled=true;input.disabled=true
    try{
     if(!api.inlineAI)throw Error('AI 内核尚未就绪，请稍后再试')
     const before=doc.textBetween(Math.max(0,safePos-1200),safePos,'\n')
     const after=doc.textBetween(safePos,Math.min(doc.content.size,safePos+600),'\n')
     const res=await api.inlineAI({title:work().title||'',before,after,instruction:prompt})
+    if(targetGen!==editorLoadGen||editor!==targetEditor||!targetEditor||targetEditor.isDestroyed||work()?.id!==targetWorkId){
+     toast('已切换稿件，行内 AI 生成结果未插入当前稿件')
+     return
+    }
     if(!res?.text)throw Error('没有生成内容')
     const parsed=fromMarkdown(res.text)
-    const frag=editor.schema.nodeFromJSON(parsed).content
+    const frag=targetEditor.schema.nodeFromJSON(parsed).content
     closeInlineAI()
-    const posNow=Math.min(safePos,editor.state.doc.content.size)
-    editor.view.dispatch(closeHistory(editor.state.tr).insert(posNow,frag).scrollIntoView())
-    editor.view.focus()
-    toast('已原地插入生成内容')
+    const posNow=Math.min(safePos,targetEditor.state.doc.content.size)
+    targetEditor.view.dispatch(closeHistory(targetEditor.state.tr).insert(posNow,frag).scrollIntoView())
+    targetEditor.view.focus()
+    toast(res.truncated?'已原地插入生成内容（注意：达到单次长度上限，内容可能不完整）':'已原地插入生成内容')
    }catch(e){
+    if(targetGen!==editorLoadGen||editor!==targetEditor||!targetEditor||targetEditor.isDestroyed)return
     report(e)
     running=false;send.textContent='↑';send.disabled=false;input.disabled=false;input.focus()
    }
@@ -437,11 +475,12 @@ export function createStudio(api){
  }
 
  function load(){
+  editorLoadGen++
   if(editor)editor.destroy()
   editingMD=false;body.hidden=false;raw.hidden=true;inlinePluginKey=null
   $('#md').classList.remove('on');hideSearch();closeMenu()
   bubble.hidden=true;grip.hidden=true;block=null;suggestion=null
-  const d=work();title.value=d.title;showTime=false
+  const d=work();title.value=d.title
   editor=new Editor({
    element:body,content:d.doc,enableContentCheck:true,injectCSS:false,
    extensions:[
@@ -467,20 +506,7 @@ export function createStudio(api){
     },
     handleKeyDown(_v,e){
      if(e.isComposing||e.keyCode===229)return false
-     if(menu.dataset.mode==='suggest'&&!menu.hidden){
-      const items=[...menu.querySelectorAll('button:not(:disabled)')]
-      if(items.length&&['ArrowDown','ArrowUp','Enter','Tab'].includes(e.key)){
-       e.preventDefault()
-       if(['Tab','Enter'].includes(e.key))items.find(i=>i.classList.contains('hot'))?.click()
-       else {
-        let i=items.findIndex(i=>i.classList.contains('hot'))
-        items.forEach(x=>x.classList.remove('hot'))
-        const item=items[(i+(e.key==='ArrowDown'?1:-1)+items.length)%items.length]
-        item.classList.add('hot');item.scrollIntoView({block:'nearest'})
-       }
-       return true
-      }
-     }
+     if(handleSuggestKey(e))return true
      if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();link();return true}
      return false
     },
@@ -492,13 +518,13 @@ export function createStudio(api){
    onUpdate:({editor:ed})=>{
     if(ed!==editor)return
     block=null;grip.hidden=true
-    if(menu.dataset.mode==='block')closeMenu()
+    if(getMenuMode()==='block')closeMenu()
     work().doc=ed.getJSON();sync(true);markTyping()
-    if(!$('#findbar').hidden)scanHits()
+    if(isEditorFindBarOpen())rescanEditorFindBar(ed)
     if(!ed.view.composing)queueMicrotask(suggest)
    },
-   onSelectionUpdate:()=>{if(menu.dataset.mode==='suggest')closeMenu();requestAnimationFrame(showBubble)},
-   onBlur:()=>{bubble.hidden=true}
+   onSelectionUpdate:()=>{if(getMenuMode()==='suggest')closeMenu();requestAnimationFrame(showBubble)},
+   onBlur:()=>{hideEditorBubble()}
   })
   editor.registerPlugin(makeScriptTimecodePlugin(work, () => api.rate?.() || 240))
   editor.view.dom.addEventListener('compositionend',()=>setTimeout(suggest,10))
@@ -506,6 +532,12 @@ export function createStudio(api){
   canvas.scrollTop=0;resize()
  }
  function resize(){requestAnimationFrame(()=>{setHeight(title);if(editingMD)setHeight(raw);grip.hidden=true})}
+ title.addEventListener('compositionstart',()=>{title.dataset.composing='1'})
+ title.addEventListener('compositionend',()=>{delete title.dataset.composing})
+ title.addEventListener('blur',()=>{
+  if(title.dataset.composing)return
+  api.onTitleBlur?.()
+ })
  title.oninput=()=>{
   setHeight(title)
   work().title=title.value
@@ -522,14 +554,26 @@ export function createStudio(api){
    editor.view.dispatch(editor.state.tr.setMeta(scriptTimecodeKey,Date.now()))
   }
  }
- action($('#stats'),()=>{showTime=!showTime;updateStats()})
- action($('#kindToggle'),()=>{
+ const toggleKind=()=>{
   const w=work()
   w.kind=w.kind==='script'?'article':'script'
   updateStats()
   refreshTimecodes()
   sync(true)
   toast(w.kind==='script'?`已开启口播计时模式（按 ${api.rate?.()||240} 字/分钟实时估算）`:'已切回文章模式')
+ }
+ action($('#stats'),()=>{
+  const rate=Math.max(120,Number(api.rate?.())||240)
+  const paras=editor?editor.state.doc.childCount:0
+  const readMin=Math.max(1,Math.ceil(count/400))
+  const speakTime=fmtTimecode((count*60)/rate)
+  openMenu($('#stats'),[
+   '文稿统计',
+   {label:`总字数`,detail:`${count} 字`,onClick:null},
+   {label:`段落数`,detail:`${paras} 段`,onClick:null},
+   {label:`预计阅读`,detail:`约 ${readMin} 分钟`,onClick:null},
+   {label:`预计口播 (${rate}字/分)`,detail:speakTime,onClick:null}
+  ],true)
  })
  action($('#speakTime'),()=>{
   const currentRate=Math.max(120,Number(api.rate?.())||240)
@@ -552,26 +596,29 @@ export function createStudio(api){
    const q=api.lookup(id)
    return [q?.text||'已移除的摘录',()=>reveal(id,'click'),q?.source||'定位']
   })
-  openMenu($('#refs'),[[(peek?'✓ ':'')+'在正文中标出引用',()=>{peek=!peek;body.classList.toggle('peek',peek)}],null,...(cols.length?cols:['还没有引用'])],true)
+  const w=work()
+  const rows=[
+   [(peek?'✓ ':'')+'在正文中标出引用',()=>{peek=!peek;body.classList.toggle('peek',peek)}],
+   ...(api.checkCites && w?.hlink?.id && !w?.unmaterialized ? [{label:'核对全文引用',icon:'check-circle',onClick:()=>api.checkCites(w)}] : []),
+   null,
+   ...(cols.length?cols:['还没有引用'])
+  ]
+  openMenu($('#refs'),rows,true)
  })
 
- // Top-left Codex-style floating capsule buttons
+ // Orthogonal left capsule: T (paragraph typography only) | + (insert blocks & AI only)
+ const insertBlocks=[
+  ['AI 原地生成内容…',()=>openInlineAI(),'✨'],
+  ['引用语料…',()=>{source(false);editor.chain().focus().insertContent('@').run();suggest()},'@'],
+  null,
+  ['插入图片…',()=>insertImageMenu($('#edAdd')),'图'],
+  ['插入表格 (3×3)',()=>insertTable(3,3),'表'],
+  ['提示框 (Callout)',()=>insertCallout(),'块'],
+  ['代码块',()=>{source(false);editor.chain().focus().toggleCodeBlock().run()},'{}'],
+  ['分隔线',()=>{source(false);editor.chain().focus().setHorizontalRule().run()},'—']
+ ]
  $('#edFmt')?.addEventListener('click',e=>{e.stopPropagation();formatMenu(e.currentTarget)})
- $('#edImg')?.addEventListener('click',e=>{e.stopPropagation();insertImageMenu(e.currentTarget)})
- $('#edTable')?.addEventListener('click',e=>{e.stopPropagation();insertTable(3,3)})
- $('#edAdd')?.addEventListener('click',e=>{
-  e.stopPropagation()
-  openMenu(e.currentTarget,[
-   ['AI 原地生成内容…',()=>openInlineAI(),'✨'],
-   ['引用语料…',()=>{source(false);editor.chain().focus().insertContent('@').run();suggest()},'@'],
-   null,
-   ['插入图片…',()=>insertImageMenu($('#edImg'))],
-   ['插入表格 (3×3)',()=>insertTable(3,3)],
-   ['插入提示框 (Callout)',()=>insertCallout()],
-   ['代码块',()=>{source(false);editor.chain().focus().toggleCodeBlock().run()}],
-   ['分隔线',()=>{source(false);editor.chain().focus().setHorizontalRule().run()}]
-  ],false)
- })
+ $('#edAdd')?.addEventListener('click',e=>{e.stopPropagation();openMenu(e.currentTarget,insertBlocks,false)})
 
  function reveal(id,mode){
   clearTimeout(flash)
@@ -718,7 +765,7 @@ export function createStudio(api){
    ['复制一段',()=>dispatch(editor.state.tr.insert(b.pos,b.node),b.pos+1)],
    ['删除段落',()=>dispatch(editor.state.tr.delete(b.pos,b.pos+b.node.nodeSize),b.pos),null,'danger']],false,'block')
  })
- canvas.addEventListener('scroll',()=>{bubble.hidden=true;grip.hidden=true;closeMenu()})
+ canvas.addEventListener('scroll',()=>{hideEditorBubble();grip.hidden=true;closeMenu()})
  tail.onclick=()=>{editor.view.focus();editor.commands.setTextSelection(editor.state.doc.content.size-1);editor.commands.scrollIntoView()}
  async function link(){
   const existing=editor.getAttributes('link').href||''
@@ -733,8 +780,7 @@ export function createStudio(api){
  }
  const formats=[
   ['正文',c=>c.setParagraph(),fmtShortcut('⌥⌘0')],['一级标题',c=>c.setHeading({level:1}),'H1'],['二级标题',c=>c.setHeading({level:2}),'H2'],['三级标题',c=>c.setHeading({level:3}),'H3'],
-  ['项目列表',c=>c.toggleBulletList(),'•'],['编号列表',c=>c.toggleOrderedList(),'1.'],['任务清单',c=>c.toggleTaskList(),'☑'],['引用段落',c=>c.toggleBlockquote(),'“ ”'],
-  ['代码块',c=>c.toggleCodeBlock(),'{}'],['分隔线',c=>c.setHorizontalRule(),'—']
+  ['项目列表',c=>c.toggleBulletList(),'•'],['编号列表',c=>c.toggleOrderedList(),'1.'],['任务清单',c=>c.toggleTaskList(),'☑'],['引用段落',c=>c.toggleBlockquote(),'“ ”']
  ]
  function formatMenu(anchor=$('#edFmt')||$('#editOptions')){
   source(false)
@@ -746,7 +792,7 @@ export function createStudio(api){
   const pre=$from.parent.textBetween(0,$from.parentOffset,'',' ')
   const m=pre.match(/(?:^|\s)(\/)([^/\s]{0,14})$/)||pre.match(/(@)([^@\s]{0,30})$/)
   if(!empty||!m||$from.parent.type.spec.code){
-   if(menu.dataset.mode==='suggest')closeMenu()
+   if(getMenuMode()==='suggest')closeMenu()
    return
   }
   const key=m[2].toLowerCase(),end=$from.pos,start=end-key.length-1
@@ -754,9 +800,11 @@ export function createStudio(api){
   const remove=()=>editor.chain().focus().deleteRange({from:start,to:end})
   const slashExtras=[
    ['AI 原地生成内容',()=>{remove().run();openInlineAI()},'✨'],
-   ['插入图片',()=>{remove().run();insertImageMenu($('#edImg'))},'图'],
+   ['插入图片',()=>{remove().run();insertImageMenu($('#edAdd'))},'图'],
    ['插入表格',()=>{remove().run();insertTable(3,3)},'表'],
    ['提示框',()=>{remove().run();insertCallout()},'块'],
+   ['代码块',()=>remove().toggleCodeBlock().run(),'{}'],
+   ['分隔线',()=>remove().setHorizontalRule().run(),'—'],
    ['引用语料',()=>remove().insertContent('@').run(),'@']
   ]
   const items=m[1]==='@'?api.quotes().filter(q=>[q.text,q.note,q.source].join(' ').toLowerCase().includes(key)).slice(0,15)
@@ -764,30 +812,43 @@ export function createStudio(api){
    [...slashExtras,...formats.map(([s,f,k])=>[s,()=>f(remove()).run(),k])].filter(([s,,k])=>(s+k).toLowerCase().includes(key))
   if(!items.length){closeMenu();return}
   openMenu(editor.view.coordsAtPos(end),items,false,'suggest')
-  menu.querySelector('button')?.classList.add('hot')
  }
  function showBubble(){
-  bubble.hidden=true
-  if(!editor?.isFocused||editor.state.selection.empty||editingMD||!$('#findbar').hidden)return
+  if(!editor?.isFocused||editor.state.selection.empty||editingMD||isEditorFindBarOpen()){hideEditorBubble();return}
   const sel=window.getSelection()
-  if(!sel?.rangeCount)return
+  if(!sel?.rangeCount){hideEditorBubble();return}
   const rect=sel.getRangeAt(0).getBoundingClientRect()
-  if(!rect.width)return
-  bubble.replaceChildren()
-  for(const [label,fn,tag] of [['B',c=>c.toggleBold(),'bold'],['I',c=>c.toggleItalic(),'italic'],['U',c=>c.toggleUnderline(),'underline'],['S',c=>c.toggleStrike(),'strike'],['高亮',c=>c.toggleHighlight(),'highlight'],['H2',c=>c.toggleHeading({level:2}),'heading'],['链接',null,'link'],['清格式',c=>c.unsetBold().unsetItalic().unsetUnderline().unsetStrike().unsetHighlight().unsetLink().unsetCode()]]){
-   const b=button(label,()=>{if(fn){fn(editor.chain().focus()).run();showBubble()}else link()},tag&&editor.isActive(tag)?'selected':'')
-   b.onmousedown=e=>e.preventDefault();bubble.append(b)
-  }
-  if(api.connected?.()){
-   const micro=button('原位微改',()=>{bubble.hidden=true;window.dispatchEvent(new Event('noe-micro'))},'askAI')
-   micro.onmousedown=e=>e.preventDefault();bubble.append(micro)
-  }
-  const ask=button(api.connected?.()?'问 Noe':'问 AI',()=>window.dispatchEvent(new Event('ask-selection')),'askAI')
-  ask.onmousedown=e=>e.preventDefault()
-  bubble.append(ask)
-  bubble.hidden=false
-  bubble.style.top=Math.max(4,rect.top>canvas.getBoundingClientRect().top+48?rect.top-43:rect.bottom+6)+'px'
-  bubble.style.left=Math.max(4,Math.min(innerWidth-bubble.offsetWidth-5,rect.left+rect.width/2-bubble.offsetWidth/2))+'px'
+  if(!rect.width){hideEditorBubble();return}
+  const estW=320
+  const top=Math.max(4,rect.top>canvas.getBoundingClientRect().top+48?rect.top-43:rect.bottom+6)
+  const left=Math.max(4,Math.min(innerWidth-estW-5,rect.left+rect.width/2-estW/2))
+  updateEditorBubble({
+   top,
+   left,
+   connected:!!api.connected?.(),
+   marks:{
+    bold:editor.isActive('bold'),
+    italic:editor.isActive('italic'),
+    underline:editor.isActive('underline'),
+    strike:editor.isActive('strike'),
+    highlight:editor.isActive('highlight'),
+    heading:editor.isActive('heading'),
+    link:editor.isActive('link'),
+   },
+   onFormat:key=>{
+    const chain=editor.chain().focus()
+    if(key==='bold')chain.toggleBold().run()
+    else if(key==='italic')chain.toggleItalic().run()
+    else if(key==='underline')chain.toggleUnderline().run()
+    else if(key==='strike')chain.toggleStrike().run()
+    else if(key==='highlight')chain.toggleHighlight().run()
+    else if(key==='heading')chain.toggleHeading({level:2}).run()
+    else if(key==='clear')chain.unsetBold().unsetItalic().unsetUnderline().unsetStrike().unsetHighlight().unsetLink().unsetCode().run()
+    showBubble()
+   },
+   onLink:()=>link(),
+   onAsk:()=>window.dispatchEvent(new Event('ask-selection')),
+  })
  }
  document.addEventListener('mouseup',()=>requestAnimationFrame(showBubble))
  function outline(){
@@ -796,40 +857,8 @@ export function createStudio(api){
   editor.state.doc.descendants((n,p)=>{if(n.type.name==='heading')rows.push([n.textContent||'无标题',()=>editor.chain().focus().setTextSelection(p+1).scrollIntoView().run(),'H'+n.attrs.level])})
   openMenu($('#editOptions'),rows.length?rows:['使用 / 添加标题后，这里会显示大纲'],true)
  }
- function scanHits(){
-  const q=$('#needle').value
-  matches=[]
-  if(q)editor.state.doc.descendants((n,p)=>{
-   if(!n.isTextblock)return
-   const s=n.textBetween(0,n.content.size,'','\ufffc')
-   for(let i=0;(i=s.indexOf(q,i))>=0;i+=q.length)matches.push({from:p+1+i,to:p+1+i+q.length})
-  })
-  if(hitIndex>=matches.length)hitIndex=0
-  $('#found').textContent=(matches.length?hitIndex+1:0)+'/'+matches.length
- }
- function locate(delta=0){
-  scanHits()
-  if(!matches.length)return
-  hitIndex=(hitIndex+delta+matches.length)%matches.length
-  $('#found').textContent=(hitIndex+1)+'/'+matches.length
-  editor.commands.setTextSelection(matches[hitIndex])
-  editor.view.domAtPos(matches[hitIndex].from).node.parentElement?.scrollIntoView({block:'nearest'})
-  editor.commands.scrollIntoView()
- }
- function replace(every){
-  scanHits();if(!matches.length)return
-  const tr=editor.state.tr
-  for(const m of (every?[...matches].reverse():[matches[hitIndex]])){
-   tr.insertText($('#replacement').value,m.from,m.to)
-  }
-  editor.view.dispatch(closeHistory(tr));locate()
- }
- function hideSearch(){$('#findbar').hidden=true}
- function find(){source(false);$('#findbar').hidden=false;$('#needle').focus();$('#needle').select();locate()}
- $('#needle').oninput=()=>{hitIndex=0;locate()}
- $('#findbar').onkeydown=e=>{if(e.key==='Escape'){hideSearch();editor.commands.focus()}if(e.key==='Enter'&&!e.isComposing)locate(e.shiftKey?-1:1)}
- action($('#prevHit'),()=>locate(-1));action($('#nextHit'),()=>locate(1))
- action($('#replace'),()=>replace(false));action($('#allHits'),()=>replace(true));action($('#hideFind'),hideSearch)
+ function hideSearch(){closeEditorFindBar(false)}
+ function find(){source(false);openEditorFindBar(editor)}
  window.addEventListener('editor-insert-image',e=>{
   const {fileUrl,name}=e.detail||{}
   if(!fileUrl||!editor||editor.isDestroyed)return
@@ -837,7 +866,7 @@ export function createStudio(api){
   editor.chain().focus().insertContent({type:'image',attrs:{src:fileUrl,alt:name||''}}).run()
   toast('已插入图片到当前文章')
  })
- return {load,insert,reveal,resize,find,formatMenu,outline,flushRaw,source,updateStats,openInlineAI,insertTable,
+ return {load,insert,reveal,resize,find,formatMenu,outline,flushRaw,source,updateStats,openInlineAI,insertTable,toggleKind,
   locate(event,commit=false){
    const {clientX:x,clientY:y}=event
    if(!dragging||!canvas.contains(document.elementFromPoint(x,y))){caret.hidden=true;return}

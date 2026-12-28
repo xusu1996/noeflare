@@ -1,79 +1,90 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react'
-import { createPortal } from 'react-dom'
-import { desk as d } from './main.js'
+import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
-import { $, run, dialog, toast } from './ui.js'
+import { $, dialog, run, toast } from './ui.js'
 import './plugins/index.js'
 import { ErrorBoundary } from './Primitives.jsx'
+import { EditorStudioPane } from './EditorStudioPane.jsx'
 import { Sidebar } from './Sidebar.jsx'
-import { CanvasHeader } from './CanvasHeader.jsx'
 import { NoeCenter } from './NoeCenter.jsx'
 import { SpaceFloatComposer } from './SpaceFloatComposer.jsx'
 import { SettingsView } from './SettingsModal.jsx'
-import { BrowserPane } from './BrowserPane.jsx'
-import { NewTabPanel } from './NewTabPanel.jsx'
 import { OnboardingGate, getActiveAccount } from './OnboardingGate.jsx'
-import { getFullView } from './workbench/registry.js'
+import { CommandPalette } from './CommandPalette.jsx'
+import { ImageLightbox } from './ImageLightbox.jsx'
+import { OverlayHost } from './components/OverlayHost.tsx'
+import { WorkSessionSheet } from './components/WorkSessionSheet.tsx'
+import { PartnerRightDock } from './components/PartnerRightDock.tsx'
+import { WorkPreviewPane } from './components/WorkPreviewPane.tsx'
+import { NewCreationModal } from './components/NewCreationModal.tsx'
+import { WORKBENCH_SPACE_ID } from './hearth-tasks.js'
+import {
+  getFullView, getUIPlugins, getCanvasTabType, getCanvasDrawers
+} from './workbench/registry.js'
+import {
+  useWorkbenchSelector, setActiveWorkId
+} from './workbench/store.js'
+import { animateColumnSpring } from './motion.js'
 import {
   DEFAULT_SIDEBAR,
   DEFAULT_CHAT,
-  DEFAULT_CORPUS,
   computeLayoutWidths,
   applyLayoutCssVars,
   createSplitLayoutController
 } from './workbench/layout-engine.js'
-import { fork as forkSession, group, create as createSession, record, send as sendChat, update as updateHub } from './noe-store.js'
 import {
-  loadPinned,
-  savePinned,
-  readWorkspaceWorkbench,
-  saveWorkspaceWorkbench,
-  buildArticleTabMenu,
-  buildSessionHeaderMenu
-} from './workbench-state.js'
+  group, create as createSession, record, send as sendChat, update as updateHub, busy, purgeWorkSessions
+} from './noe-store.js'
+import { loadPinned, savePinned } from './workbench-state.js'
+import { useWorkbenchShortcuts } from './useWorkbenchShortcuts.js'
 
-const useForceTick = () => {
-  const [, setTick] = useState(0)
-  useEffect(() => {
-    const bump = () => setTick(t => t + 1)
-    window.addEventListener('workspace', bump)
-    return () => window.removeEventListener('workspace', bump)
-  }, [])
-}
+const DEFAULT_PARTNER_TABS = []
 
 export function AppShell() {
-  useForceTick()
+  const hasRealSpace = useWorkbenchSelector(() => !!(noe.connected && noe.space?.id))
+  const currentSpaceId = useWorkbenchSelector(() => noe.space?.id || 'local')
+  const spaceCount = useWorkbenchSelector(() => noe.spaces?.length || 0)
+  const activeAccount = useWorkbenchSelector(() => getActiveAccount(d.prefs))
+  const activeAccountId = activeAccount?.id || ''
+
   const [sidebarOpen, setSidebarOpen] = useState(d.layout?.sidebarOpen !== false)
-  const [mode, setMode] = useState('chat') // 'chat' | 'works' | 'corpus' | 'atlas' | 'settings'
+  // Cold boot lands directly on Partner `Noe` full-screen view
+  const [mode, setMode] = useState('partner') // 'partner' | 'work' | 'works' | 'corpus' | 'automation' | 'browser' | 'artifact' | 'settings'
+  const [activePartnerId, setActivePartnerId] = useState('noe')
   const [settingsTab, setSettingsTab] = useState('general')
+  const [cmdOpen, setCmdOpen] = useState(false)
   const [pinnedKeys, setPinnedKeys] = useState(loadPinned)
 
   const [sideW, setSideW] = useState(d.layout?.sideW || DEFAULT_SIDEBAR)
   const [chatW, setChatW] = useState(d.layout?.chatW || DEFAULT_CHAT)
-  const [corpusW, setCorpusW] = useState(d.layout?.corpusW || DEFAULT_CORPUS)
   const [vw, setVw] = useState(typeof window !== 'undefined' ? window.innerWidth : 1360)
 
-  // Unified Per-Workspace Workbench Surface (4 independent columns: Sidebar | Chat | Right Canvas | Corpus)
-  const [tabs, setTabs] = useState([])
-  const [activeKey, setActiveKey] = useState('')
-  const [rightPaneOpen, setRightPaneOpen] = useState(false)
-  const [chatOpen, setChatOpen] = useState(true)
+  // Single active Creation Page state (inside managed `workbench:default` sandbox)
+  const [activeWork, setActiveWork] = useState({ spaceId: WORKBENCH_SPACE_ID, workId: '', title: '未命名文稿' })
+  const [activeBoundSessionId, setActiveBoundSessionId] = useState(null)
+  const [sessionSheetOpen, setSessionSheetOpen] = useState(false)
+  const [floatBarHidden, setFloatBarHidden] = useState(false)
   const [corpusOpen, setCorpusOpen] = useState(false)
-  const [floatMode, setFloatMode] = useState('floating')
-  const [lastWorkId, setLastWorkId] = useState('')
+  const [worksSpaceFilter, setWorksSpaceFilter] = useState('')
+  const [newCreationOpen, setNewCreationOpen] = useState(false)
 
-  const [activeThreadTitle, setActiveThreadTitle] = useState('新会话')
-  const [activeSessionObj, setActiveSessionObj] = useState(null)
+  // Read-only Works Library preview target
+  const [previewTarget, setPreviewTarget] = useState(null) // { spaceId, workId, title, spaceName } | null
 
-  const currentSpaceId = noe.space?.id || 'local'
-  const hydratedSpaceRef = useRef('')
-  const isColdBootRef = useRef(true)
-  const prevNonSettingsModeRef = useRef('chat')
+  // Partner 3-column right multi-tab dock (pure browser + artifact)
+  const [partnerPanelOpen, setPartnerPanelOpen] = useState(false)
+  const [partnerPanelExpanded, setPartnerPanelExpanded] = useState(false)
+  const [partnerTabs, setPartnerTabs] = useState(DEFAULT_PARTNER_TABS)
+  const [activePartnerTabKey, setActivePartnerTabKey] = useState('')
+
+  const prevNonSettingsModeRef = useRef('partner')
   const modeRef = useRef(mode)
   modeRef.current = mode
-
-  const wbStateRef = useRef({})
-  wbStateRef.current = { tabs, activeKey, rightOpen: rightPaneOpen, chatOpen, corpusOpen, floatMode, lastWorkId }
+  const activeWorkRef = useRef(activeWork)
+  activeWorkRef.current = activeWork
+  const completingWorksRef = useRef(new Set())
+  const prevLayoutRef = useRef(null)
+  const dragCommitRef = useRef(false)
 
   const openSettings = useCallback((tab = 'general') => {
     if (modeRef.current !== 'settings') prevNonSettingsModeRef.current = modeRef.current
@@ -82,7 +93,7 @@ export function AppShell() {
   }, [])
 
   const closeSettings = useCallback(() => {
-    setMode(prevNonSettingsModeRef.current || 'chat')
+    setMode(prevNonSettingsModeRef.current || 'partner')
   }, [])
 
   const togglePin = useCallback((sid, sessionId) => {
@@ -94,27 +105,31 @@ export function AppShell() {
     })
   }, [])
 
-  const isChatMode = mode === 'chat'
-  const activeTab = tabs.find(t => t.key === activeKey) || null
-  const isWorkActive = activeTab?.type === 'work'
-  const rightOpen = isChatMode && rightPaneOpen && tabs.length > 0
-  // At least one of Chat or Right Canvas stays visible in chat mode
-  const effectiveChatOpen = chatOpen || !rightOpen
-  const corpusVisible = rightOpen && corpusOpen && isWorkActive
-  const rightView = activeTab?.type || 'none'
-  const articleTabs = useMemo(() => tabs.filter(t => t.type === 'work'), [tabs])
-  const browserTabs = useMemo(() => tabs.filter(t => t.type === 'web').map(t => ({ id: t.key, url: t.url, title: t.title })), [tabs])
-  const activeBrowserId = activeTab?.type === 'web' ? activeTab.key : null
-  const openWorkIds = useMemo(() => articleTabs.map(t => t.workId).filter(Boolean), [articleTabs])
+  const corpusDrawerSpec = getCanvasDrawers().find(dr => dr.id === 'corpus') || null
+  const CorpusDrawerComp = corpusDrawerSpec?.component
 
-  const targetArticleTab = useMemo(() => {
-    if (isWorkActive) return activeTab
-    if (lastWorkId) {
-      const hit = articleTabs.find(t => t.workId === lastWorkId)
-      if (hit) return hit
-    }
-    return articleTabs[0] || null
-  }, [isWorkActive, activeTab, lastWorkId, articleTabs])
+  // Live bound session count & running state for the active Creation Page
+  const boundSessionCount = useWorkbenchSelector(() => {
+    const sid = activeWork.spaceId || currentSpaceId
+    const wid = activeWork.workId
+    if (!sid || !wid || String(wid).startsWith('local:')) return 0
+    return (noe.sessionsBySpace?.[sid] || []).filter(s => s?.workId === wid).length
+  })
+
+  const boundSessionRunning = useWorkbenchSelector(() => {
+    const sid = activeWork.spaceId || currentSpaceId
+    const wid = activeWork.workId
+    if (!sid || !wid || String(wid).startsWith('local:') || !noe.connected) return false
+    const grp = group(sid, wid)
+    return grp.items.some(it => busy(it))
+  })
+
+  const isRevisionTask = useWorkbenchSelector(() => {
+    const wid = activeWork.workId
+    if (!wid || String(wid).startsWith('local:')) return false
+    const found = (noe.workbenchTasks || []).find(w => w.id === wid)
+    return !!found?.checkoutRef
+  })
 
   useEffect(() => {
     const onResize = () => setVw(window.innerWidth || 1360)
@@ -122,84 +137,32 @@ export function AppShell() {
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
-  const hasRealSpace = !!(noe.connected && noe.space?.id)
-
-  // Hydrate unified workspace workbench once per REAL mounted space.
-  // Guarding with hasRealSpace prevents Render 1 ('local' placeholder before Hearth connects)
-  // from prematurely consuming isColdBootRef. On cold boot, always land on centered Home while preserving saved tabs.
   useEffect(() => {
-    if (!hasRealSpace) return
-    if (hydratedSpaceRef.current === currentSpaceId) return
-    hydratedSpaceRef.current = currentSpaceId
-    const saved = readWorkspaceWorkbench(currentSpaceId)
-    setTabs(saved.tabs || [])
-    setActiveKey(saved.activeKey || '')
-    if (isColdBootRef.current) {
-      isColdBootRef.current = false
-      setRightPaneOpen(false)
-      setChatOpen(true)
-    } else {
-      setRightPaneOpen(!!saved.rightOpen && (saved.tabs || []).length > 0)
-      setChatOpen(saved.chatOpen !== false)
-    }
-    setCorpusOpen(!!saved.corpusOpen)
-    setFloatMode(saved.floatMode === 'bubble' ? 'bubble' : 'floating')
-    setLastWorkId(saved.lastWorkId || '')
-  }, [hasRealSpace, currentSpaceId])
+    setActiveWorkId(mode === 'work' && activeWork.workId && !String(activeWork.workId).startsWith('local:') ? activeWork.workId : null)
+  }, [mode, activeWork.workId])
 
-  useEffect(() => {
-    if (!hasRealSpace || hydratedSpaceRef.current !== currentSpaceId) return
-    saveWorkspaceWorkbench(currentSpaceId, {
-      tabs, activeKey, rightOpen: rightPaneOpen, chatOpen, corpusOpen, floatMode, lastWorkId
-    })
-  }, [hasRealSpace, currentSpaceId, tabs, activeKey, rightPaneOpen, chatOpen, corpusOpen, floatMode, lastWorkId])
-
-  useEffect(() => {
-    noe.activeArticleId = targetArticleTab?.workId || null
-  }, [targetArticleTab])
-
-  const lastLoadedWorkRef = useRef('')
-  useEffect(() => {
-    if (!rightOpen || !isWorkActive || !activeTab?.workId) return
-    const sig = `${activeTab.spaceId || currentSpaceId}:${activeTab.workId}`
-    if (lastLoadedWorkRef.current === sig && d.current?.hlink?.id === activeTab.workId) return
-    lastLoadedWorkRef.current = sig
-    if (noe.connected && !String(activeTab.workId).startsWith('local:')) {
-      if (d.current?.hlink?.id !== activeTab.workId) {
-        noe.openWork(activeTab.workId, activeTab.spaceId || currentSpaceId).catch(() => {})
-      }
-    } else {
-      const localWork = d.db?.works?.find(w => w.id === activeTab.workId || w.hlink?.id === activeTab.workId)
-      if (localWork && d.current !== localWork) d.openBound(localWork)
-    }
-  }, [rightOpen, isWorkActive, activeTab?.workId, activeTab?.spaceId, currentSpaceId])
-
-  useEffect(() => {
-    if (isWorkActive && activeTab?.workId && activeTab.workId !== lastWorkId) {
-      setLastWorkId(activeTab.workId)
-    }
-  }, [isWorkActive, activeTab?.workId, lastWorkId])
-
-  useEffect(() => {
-    d.remember({ sidebarOpen, sideW, chatW, corpusW })
-  }, [sidebarOpen, sideW, chatW, corpusW])
+  useEffect(() => { d.remember({ sidebarOpen, sideW, chatW }) }, [sidebarOpen, sideW, chatW])
 
   const layoutStateRef = useRef({})
   layoutStateRef.current = {
     sidebarOpen,
-    isChatMode,
-    chatOpen: effectiveChatOpen,
-    rightOpen,
-    isWorkActive,
-    corpusVisible,
+    isChatMode: mode === 'partner',
+    chatOpen: mode === 'partner' && !(partnerPanelOpen && partnerPanelExpanded),
+    rightOpen: mode === 'work' || (mode === 'partner' && partnerPanelOpen),
     sideW,
     chatW,
-    corpusW,
   }
 
   useLayoutEffect(() => {
-    const isGallery = mode === 'works' || mode === 'corpus' || mode === 'atlas'
+    const isPartner = mode === 'partner'
+    const isGallery = mode === 'works' || mode === 'corpus' || mode === 'automation'
     const isSettings = mode === 'settings'
+    const isWork = mode === 'work'
+    const showSidebar = sidebarOpen && !isSettings
+    const showPartnerRight = isPartner && partnerPanelOpen
+    const showChatPane = isPartner && !(partnerPanelOpen && partnerPanelExpanded)
+    const showRightPane = isWork || showPartnerRight
+
     document.body.classList.toggle('sidebar-closed', !sidebarOpen)
     document.body.classList.toggle('sidebar-collapsed', !sidebarOpen && !isSettings)
     const platform = window.noeflareElectron?.platform || 'darwin'
@@ -207,562 +170,657 @@ export function AppShell() {
     document.body.classList.toggle('platform-win32', platform === 'win32')
     document.body.classList.toggle('mode-gallery', isGallery)
     document.body.classList.toggle('mode-settings', isSettings)
-    document.body.classList.toggle('mode-chat', isChatMode)
-    document.body.classList.toggle('chat-collapsed', isChatMode && rightOpen && !effectiveChatOpen)
-    document.body.classList.toggle('right-collapsed', isChatMode && !rightOpen)
-    document.body.classList.toggle('corpus-open', corpusVisible)
-    document.body.dataset.right = rightView
+    document.body.classList.toggle('mode-chat', isPartner)
+    document.body.classList.toggle('mode-partner', isPartner)
+    document.body.classList.toggle('chat-collapsed', !showChatPane)
+    document.body.classList.toggle('right-collapsed', !showRightPane)
+    document.body.dataset.right = isWork ? 'work' : showPartnerRight ? 'partner-dock' : 'none'
 
     const widths = computeLayoutWidths({
-      vw,
-      sidebarOpen: sidebarOpen && !isSettings,
-      isChatMode,
-      chatOpen: effectiveChatOpen,
-      rightOpen,
-      isWorkActive,
-      corpusVisible,
-      sideW,
-      chatW,
-      corpusW,
+      vw, sidebarOpen: showSidebar, isChatMode: isPartner, chatOpen: showChatPane, rightOpen: showRightPane, sideW, chatW,
     })
-    applyLayoutCssVars($('#app'), widths, { sideW, chatW, corpusW })
-    requestAnimationFrame(() => d.studio?.resize())
-  }, [sidebarOpen, mode, isChatMode, effectiveChatOpen, rightOpen, corpusVisible, rightView, isWorkActive, sideW, chatW, corpusW, vw])
+
+    const appEl = $('#app')
+    const prev = prevLayoutRef.current
+    const dragging = document.body.classList.contains('nf-resizing')
+    const fromDragCommit = dragCommitRef.current
+    dragCommitRef.current = false
+    const notifyResize = () => requestAnimationFrame(() => d.studio?.resize())
+
+    if (dragging) {
+      prevLayoutRef.current = { vw, isSettings, showSidebar, widths }
+      return
+    }
+
+    const canSpring = !!(prev && appEl && !fromDragCommit && prev.vw === vw && prev.isSettings === isSettings && !isSettings)
+    if (!canSpring) {
+      applyLayoutCssVars(appEl, widths, { sideW, chatW })
+      notifyResize()
+    } else {
+      const paneEl = $('#sidebarHost')
+      const liveDomW = paneEl ? Math.round(paneEl.getBoundingClientRect().width) : 0
+      const togglingClose = !showSidebar && prev.showSidebar && liveDomW > 2
+      const togglingOpen = showSidebar && !prev.showSidebar
+      const resizingOpen = showSidebar && prev.showSidebar && liveDomW > 0 && Math.abs(widths.effSide - liveDomW) >= 3
+      if (togglingClose || togglingOpen || resizingOpen) {
+        animateColumnSpring({
+          key: 'side',
+          appEl,
+          paneEl,
+          cssVar: '--sidebar-w',
+          fromPx: togglingOpen ? 0 : liveDomW,
+          toPx: togglingClose ? 0 : widths.effSide,
+          targetContentPx: togglingClose ? liveDomW : widths.effSide,
+          collapsing: togglingClose,
+          expanding: togglingOpen,
+          onFinish: () => {
+            if (!showSidebar) appEl.style.setProperty('--sidebar-w', `${widths.effSide || sideW}px`)
+            notifyResize()
+          },
+        })
+      } else {
+        applyLayoutCssVars(appEl, widths, { sideW, chatW })
+        notifyResize()
+      }
+    }
+
+    prevLayoutRef.current = { vw, isSettings, showSidebar, widths }
+  }, [sidebarOpen, mode, sideW, chatW, vw, partnerPanelOpen, partnerPanelExpanded])
 
   useEffect(() => {
     return createSplitLayoutController({
       getAppEl: () => $('#app'),
       getStageEl: () => $('#stageBody'),
-      getRightBodyEl: () => $('#rightBody'),
-      getResizers: () => ({
-        sideResizer: $('#sideResizer'),
-        chatResizer: $('#chatResizer'),
-        corpusResizer: $('#corpusResizer'),
-      }),
+      getResizers: () => ({ sideResizer: $('#sideResizer'), chatResizer: $('#chatResizer') }),
       getState: () => layoutStateRef.current,
-      onCommitWidths(patch) {
+      onCommitWidths(patch, meta) {
+        if (meta?.source === 'drag') dragCommitRef.current = true
         if (patch.sideW != null) setSideW(patch.sideW)
         if (patch.chatW != null) setChatW(patch.chatW)
-        if (patch.corpusW != null) setCorpusW(patch.corpusW)
       },
       onToggleSidebar: open => setSidebarOpen(!!open),
-      onCollapseChat: () => setChatOpen(false),
-      onExpandChat: () => setChatOpen(true),
-      onCollapseRightPane: () => setRightPaneOpen(false),
-      onExpandRightPane: () => {
-        if (wbStateRef.current.tabs.length > 0) setRightPaneOpen(true)
-        else {
-          const key = 'newtab'
-          setTabs([{ key, type: 'newtab', title: '新标签页', tool: '' }])
-          setActiveKey(key)
-          setRightPaneOpen(true)
-        }
-      },
-      onCollapseCorpus: () => setCorpusOpen(false),
-      onExpandCorpus: () => setCorpusOpen(true),
+      onCollapseChat: () => setPartnerPanelExpanded(true),
+      onExpandChat: () => setPartnerPanelExpanded(false),
+      onCollapseRightPane: () => { setPartnerPanelOpen(false); setPartnerPanelExpanded(false) },
+      onExpandRightPane: () => setPartnerPanelOpen(true),
       onResizeEnd: () => requestAnimationFrame(() => d.studio?.resize()),
     })
   }, [])
 
-  const openArticleTab = useCallback((workId, title = '未命名文章', spaceId = noe.space?.id, opts = {}) => {
-    if (!workId) return
-    const key = 'work:' + workId
-    setTabs(prev => {
-      const exists = prev.find(t => t.key === key)
-      if (exists) return prev.map(t => t.key === key ? { ...t, title: title || t.title } : t)
-      return [...prev.filter(t => t.type !== 'newtab'), { key, type: 'work', workId, spaceId, title: title || '未命名文章' }]
-    })
-    setActiveKey(key)
-    setRightPaneOpen(true)
-    setLastWorkId(workId)
-    if (opts.openCorpus !== undefined) setCorpusOpen(opts.openCorpus)
-    if (opts.chatOpen !== undefined) setChatOpen(opts.chatOpen)
-    setMode('chat')
-    lastLoadedWorkRef.current = `${spaceId}:${workId}`
-    if (opts.skipOpenWork !== true && noe.connected && !String(workId).startsWith('local:')) {
-      noe.openWork(workId, spaceId).catch(() => {})
-    }
+  const openPartner = useCallback((pid = 'noe') => {
+    setActivePartnerId(pid || 'noe')
+    setMode('partner')
   }, [])
 
-  const createArticleTab = useCallback(async (kind = 'article', opts = {}) => {
+  const openWorkPage = useCallback((spaceId, workId, title = '未命名文稿', opts = {}) => {
+    if (!workId) return
+    const targetSid = spaceId || noe.space?.id || currentSpaceId
+    setActiveWork({ spaceId: targetSid, workId, title: title || '未命名文稿' })
+    setSessionSheetOpen(!!opts.openSessionSheet)
+    setFloatBarHidden(!!opts.hideFloatBar)
+    if (opts.openCorpus !== undefined) setCorpusOpen(!!opts.openCorpus)
+    else setCorpusOpen(false)
+    if (opts.sessionId !== undefined) setActiveBoundSessionId(opts.sessionId)
+    else setActiveBoundSessionId(null)
+    setMode('work')
+    if (opts.skipOpenWork !== true && noe.connected && !String(workId).startsWith('local:')) {
+      noe.openWork(workId, targetSid).catch(() => {})
+    } else if (String(workId).startsWith('local:')) {
+      const localWork = d.findDraft?.(workId)
+      if (localWork && d.current !== localWork) d.openBound(localWork)
+    }
+  }, [currentSpaceId])
+
+  const openWorkSession = useCallback(async (spaceId, workId, sessionId) => {
+    const targetSid = spaceId || noe.space?.id || currentSpaceId
+    const workMeta = (noe.allWorks || []).find(w => w.id === workId && w.spaceId === targetSid)
+    const title = workMeta?.title || '未命名文稿'
+    if (sessionId === '__new__') {
+      if (noe.connected && !String(workId).startsWith('local:')) {
+        if (targetSid !== noe.space?.id) await noe.selectSpace(targetSid).catch(() => {})
+        const grp = group(targetSid, workId)
+        const created = await createSession(grp, '新临时会话')
+        await noe.refreshSessions?.(targetSid)
+        openWorkPage(targetSid, workId, title, { openSessionSheet: true, sessionId: created.id })
+        return
+      }
+      openWorkPage(targetSid, workId, title, { openSessionSheet: true, sessionId: null })
+      return
+    }
+    openWorkPage(targetSid, workId, title, { openSessionSheet: true, sessionId })
+  }, [currentSpaceId, openWorkPage])
+
+  const openPreviewWork = useCallback((spaceId, workId, title = '未命名作品', spaceName = '') => {
+    if (!workId) return
+    const sid = spaceId || noe.getDefaultSpace?.()?.id || noe.space?.id || ''
+    setPreviewTarget({ spaceId: sid, workId, title, spaceName })
+  }, [])
+
+  const createWorkPage = useCallback(async (kind = 'article', _opts = {}) => {
+    const targetSpaceId = noe.connected ? WORKBENCH_SPACE_ID : 'local'
     if (noe.connected) {
-      const w = await noe.createWork('', '', kind)
-      if (w?.hlink?.id) {
-        openArticleTab(w.hlink.id, w.title || (kind === 'script' ? '未命名脚本' : '未命名文章'), w.hlink.spaceId, { skipOpenWork: true, ...opts })
+      const w = d.openBlankDraft(kind, WORKBENCH_SPACE_ID, '')
+      if (w?.id) {
+        openWorkPage(WORKBENCH_SPACE_ID, 'local:' + w.id, kind === 'script' ? '未命名脚本' : '未命名文稿', {
+          skipOpenWork: true,
+          openSessionSheet: false,
+          hideFloatBar: false,
+          openCorpus: false,
+        })
       }
       return w
     }
     d.create(kind)
     const localDoc = d.current
     if (localDoc?.id) {
-      openArticleTab(localDoc.id, localDoc.title || '未命名文章', noe.space?.id || 'local', { skipOpenWork: true, ...opts })
+      openWorkPage(targetSpaceId, 'local:' + localDoc.id, localDoc.title || '未命名文稿', {
+        skipOpenWork: true,
+        openSessionSheet: false,
+        hideFloatBar: false,
+      })
     }
     return localDoc
-  }, [openArticleTab])
-
-  const openNewTabLauncher = useCallback((tool = '') => {
-    const key = 'newtab'
-    setTabs(prev => {
-      const has = prev.some(t => t.key === key)
-      if (has) return prev.map(t => t.key === key ? { ...t, tool } : t)
-      return [...prev, { key, type: 'newtab', title: '新标签页', tool }]
-    })
-    setActiveKey(key)
-    setRightPaneOpen(true)
-    setMode('chat')
-  }, [])
+  }, [openWorkPage])
 
   const openNewBrowserTab = useCallback((url = 'https://www.bing.com', title = '') => {
-    const id = 'web:' + Math.random().toString(36).slice(2, 8)
-    let label = title
-    if (!label) { try { label = new URL(url).hostname.replace(/^www\./, '') } catch { label = '网页' } }
-    setTabs(prev => [
-      ...prev.filter(t => t.type !== 'newtab'),
-      { key: id, type: 'web', url, title: label }
-    ])
-    setActiveKey(id)
-    setRightPaneOpen(true)
-    setMode('chat')
+    const normUrl = u => { try { return new URL(u).href } catch { return String(u || '').trim() } }
+    const target = normUrl(url)
+    setPartnerTabs(prev => {
+      const existing = prev.find(t => t.type === 'web' && normUrl(t.url) === target)
+      if (existing) { setActivePartnerTabKey(existing.key); return prev }
+      const id = 'web:' + Math.random().toString(36).slice(2, 8)
+      let label = title
+      if (!label) { try { label = new URL(url).hostname.replace(/^www\./, '') } catch { label = '网页' } }
+      setActivePartnerTabKey(id)
+      return [...prev, { key: id, type: 'web', url, title: label }]
+    })
+    setPartnerPanelOpen(true)
+    setMode('partner')
   }, [])
 
-  const closeTab = useCallback(key => {
-    setTabs(prev => {
+  const closePartnerTab = useCallback(key => {
+    setPartnerTabs(prev => {
       const next = prev.filter(t => t.key !== key)
-      if (wbStateRef.current.activeKey === key) {
-        const last = next[next.length - 1]
-        setActiveKey(last?.key || '')
-        if (!last) {
-          setRightPaneOpen(false)
-          setCorpusOpen(false)
-          setChatOpen(true)
-        }
+      setActivePartnerTabKey(cur => (cur === key ? (next[next.length - 1]?.key || '') : cur))
+      if (!next.length) {
+        setPartnerPanelOpen(false)
+        setPartnerPanelExpanded(false)
       }
       return next
     })
   }, [])
 
-  const updateBrowserTab = useCallback((id, patch) => {
-    setTabs(prev => prev.map(t => t.key === id ? { ...t, ...patch } : t))
+  const updatePartnerTab = useCallback((key, patch) => {
+    setPartnerTabs(prev => prev.map(t => (t.key === key ? { ...t, ...patch } : t)))
   }, [])
 
-  const goHome = useCallback(() => {
-    setMode('chat')
-    setChatOpen(true)
-    setRightPaneOpen(false)
-    noe.goHome()
-    window.dispatchEvent(new CustomEvent('focus-composer', { detail: { pulse: true } }))
+  const openArtifactTab = useCallback((localPath, url = '', title = '') => {
+    if (!localPath) return
+    const key = 'art:' + localPath
+    const label = title || String(localPath).split(/[\\/]/).pop() || '文件预览'
+    const rev = Date.now()
+    setPartnerTabs(prev => (prev.some(t => t.key === key)
+      ? prev.map(t => (t.key === key ? { ...t, url: url || t.url, title: label, rev } : t))
+      : [...prev, { key, type: 'artifact', localPath, url, title: label, rev }]))
+    setActivePartnerTabKey(key)
+    setPartnerPanelOpen(true)
+    setMode('partner')
   }, [])
 
-  const createNewSession = useCallback(async (targetSpaceId) => {
-    const sid = targetSpaceId || noe.space?.id || noe.spaces?.[0]?.id
-    if (!noe.connected || !sid) {
-      goHome()
-      return null
-    }
-    if (sid !== noe.space?.id) {
-      await noe.selectSpace(sid)
-    }
-    window.dispatchEvent(new CustomEvent('expand-workspace', { detail: { spaceId: sid } }))
-    const g = group(sid, null)
-    const r = await createSession(g, '新会话')
-    noe.idea = r.id
-    await noe.refreshSessions(sid)
-    setMode('chat')
-    setChatOpen(true)
-    setRightPaneOpen(false)
-    window.dispatchEvent(new CustomEvent('focus-composer', { detail: { pulse: true } }))
-    return r
-  }, [goHome])
+  const openWorksGallery = useCallback((spaceFilterId = '') => {
+    setWorksSpaceFilter(spaceFilterId || '')
+    setMode('works')
+  }, [])
 
-  const openSession = useCallback((sid, sessionId) => run(async () => {
-    setMode('chat')
-    setChatOpen(true)
-    if (noe.connected && sid && sid !== noe.space?.id) {
-      await noe.selectSpace(sid)
+  const openNewCreation = useCallback(() => {
+    setNewCreationOpen(true)
+  }, [])
+
+  const handleCheckoutRevision = useCallback(async (spaceId, workId, title = '未命名作品') => {
+    if (!noe.connected) {
+      toast('内核尚未连接，暂时无法签出修订')
+      return
     }
-    await noe.openIdea(sessionId)
-  }), [])
+    const res = await noe.checkoutWork(spaceId, workId)
+    if (res?.draft?.id) {
+      setPreviewTarget(null)
+      openWorkPage(WORKBENCH_SPACE_ID, res.draft.id, res.draft.title || title, {
+        openSessionSheet: false,
+        hideFloatBar: false,
+        openCorpus: false,
+      })
+      toast(res.existing ? `已回到《${title}》的进行中修订任务` : `已将《${title}》移入创作区 · 进行中`)
+    }
+  }, [openWorkPage])
 
-  const newChatInSpace = useCallback(sid => run(() => createNewSession(sid)), [createNewSession])
+  const handleCompleteWork = useCallback(async (spaceIdArg, workIdArg, titleArg) => {
+    const sid = spaceIdArg || activeWorkRef.current.spaceId || WORKBENCH_SPACE_ID
+    let wid = workIdArg || activeWorkRef.current.workId
+    const title = titleArg || activeWorkRef.current.title || '未命名文稿'
+    if (!noe.connected) {
+      toast('内核尚未连接，暂时无法交付')
+      return
+    }
+    if (!wid) {
+      toast('当前没有可交付的创作任务')
+      return
+    }
+    const lockKey = `${sid}:${wid}`
+    if (completingWorksRef.current.has(lockKey)) return
+    const findLocalWork = (wId) => {
+      if (d.current && (d.current.hlink?.id === wId || `local:${d.current.id}` === wId)) return d.current
+      return (d.db?.works || []).find(x => x.hlink?.id === wId && (x.hspace || x.hlink?.spaceId) === sid) || null
+    }
+    const localBefore = findLocalWork(wid)
+    if (localBefore?.herror) {
+      toast('当前文稿存在同步冲突，已中止交付以保护未保存内容；请先点击顶部状态栏「待同步」处理')
+      return
+    }
+    const isRev = !!(noe.workbenchTasks || []).find(w => w.id === wid)?.checkoutRef
+    const destId = noe.getDefaultSpace?.()?.id
+    const destName = noe.getDefaultSpace?.()?.name || noe.space?.name || '作品库'
+    const ok = await dialog(
+      isRev ? '完成这次修订？' : '完成这次创作？',
+      isRev
+        ? `《${title}》的新版本将覆盖更新作品库中的原成品。\n\n本次修订产生的过程对话、改稿建议与中间快照将被永久销毁（已收入语料库的素材不受影响）。`
+        : `《${title}》将作为成品交付至「${destName}」（作品库）。\n\n本次创作产生的所有过程对话、改稿建议与草稿将被永久销毁（已收入语料库的素材不受影响）。`,
+      isRev ? '更新成品并清理' : '交付入库'
+    )
+    if (!ok) return
+    if (completingWorksRef.current.has(lockKey)) return
+    completingWorksRef.current.add(lockKey)
+    try {
+      if (String(wid).startsWith('local:')) {
+        if (!d.current) return
+        if (d.current.herror) {
+          toast('当前文稿存在同步冲突，已中止交付以保护未保存内容；请先处理冲突')
+          return
+        }
+        const mat = await noe.materializeWork(d.current)
+        if (!mat?.id) {
+          toast('请先写下内容再完成创作')
+          return
+        }
+        if (d.current.herror || d.current.hpending) {
+          toast(d.current.herror ? `保存冲突（${d.current.herror}），已中止交付以保护最新修改` : '最新修改尚未同步完成，已中止交付，请稍后重试')
+          return
+        }
+        wid = mat.id
+      } else {
+        const local = findLocalWork(wid)
+        if (local && d.current === local) {
+          const flushed = await d.flush()
+          if (!flushed || local.herror || local.hpending) {
+            toast(local.herror ? `保存冲突（${local.herror}），已中止交付以保护最新修改，请先处理冲突` : '最新修改尚未同步完成，已中止交付以防丢失内容，请稍后重试')
+            return
+          }
+        } else if (local && (local.hpending || local.herror)) {
+          if (!local.herror) await noe.sync()
+          if (local.herror || local.hpending) {
+            toast(local.herror ? `文稿存在未解决的同步冲突（${local.herror}），已中止交付以保护内容` : '文稿仍在同步中，请稍候完成后再交付')
+            return
+          }
+        }
+      }
+      let res
+      try {
+        res = await noe.completeWork(sid, wid, destId)
+      } catch (e) {
+        const reason = e?.data?.detail?.reason || e?.data?.reason
+        if (e?.code === 'E_CONFLICT' && reason === 'checkout_conflict') {
+          const forceOk = await dialog(
+            '原成品已被外部修改',
+            `作品库中的《${title}》在签出后发生过外部修改。\n\n选择「强制覆盖原成品」将用当前修订稿替换（原成品会自动保留历史快照）；选择「取消」则保留当前草稿不动。`,
+            '强制覆盖原成品'
+          )
+          if (!forceOk) return
+          res = await noe.completeWork(sid, wid, destId, { forceOverwrite: true })
+        } else if (e?.code === 'E_NOT_FOUND' && reason === 'checkout_target_missing') {
+          const saveNewOk = await dialog(
+            '找不到原成品文件',
+            `作品库中的《${title}》可能已被移动、删除或所属作品库已移除，无法原位覆盖。\n\n是否改为作为新成品交付到当前作品库「${destName}」？取消则保留草稿不动。`,
+            '作为新成品交付'
+          )
+          if (!saveNewOk) return
+          res = await noe.completeWork(sid, wid, destId, { saveAsNew: true })
+        } else {
+          report(e)
+          return
+        }
+      }
+      purgeWorkSessions(sid, wid)
+      if (activeWorkRef.current.workId === wid || String(activeWorkRef.current.workId).startsWith('local:')) {
+        setActiveWork({ spaceId: WORKBENCH_SPACE_ID, workId: '', title: '未命名文稿' })
+        setSessionSheetOpen(false)
+        setActiveBoundSessionId(null)
+        setCorpusOpen(false)
+        openWorksGallery('')
+      }
+      const nSess = res?.removedSessions || 0
+      toast(nSess > 0 ? `已交付《${title}》至作品库，并销毁 ${nSess} 条过程对话` : `已交付《${title}》至作品库`)
+    } finally {
+      completingWorksRef.current.delete(lockKey)
+    }
+  }, [openWorksGallery])
 
-  // Submitting from the floating bar inside a collapsed-chat canvas opens Chat in-place without cloning tabs!
+  const handleReopenWork = useCallback(async (spaceIdArg, workIdArg, titleArg) => {
+    const sid = spaceIdArg || activeWorkRef.current.spaceId || noe.space?.id
+    const wid = workIdArg || activeWorkRef.current.workId
+    const title = titleArg || activeWorkRef.current.title || '未命名文稿'
+    if (!sid || !wid || String(wid).startsWith('local:')) return
+    await noe.reopenWork(sid, wid)
+    toast(`已将《${title}》重新开启为修订任务`)
+  }, [])
+
+  // Submit from bottom floating bar -> materialize if needed, bind to `workId`, open left `对话匣` to stream!
   const handleFloatSubmit = useCallback(async payload => {
-    if (!noe.connected || !noe.space?.id) throw Error('Hearth 内核未就绪')
-    const sid = noe.space.id
-    const g = group(sid, null)
-    const isExisting = noe.idea && noe.idea !== '__home__'
-    const r = isExisting ? record(g, noe.idea) : await createSession(g)
-
-    r.draft.text = payload.text || ''
-    r.draft.clips = payload.clips || []
-    r.draft.images = payload.images || []
-    r.draft.selection = payload.selection || null
-    r.draft.provider = payload.provider || ''
-    r.draft.model = payload.model || ''
-    r.draft.reasoningEffort = payload.reasoningEffort || ''
-
-    noe.idea = r.id
-    setMode('chat')
-    setChatOpen(true)
-    updateHub()
-    noe.refresh().catch(() => {})
-    await sendChat(g, r)
-  }, [])
-
-  const openArticleTabMenu = useCallback((e, tab) => {
-    e.stopPropagation()
-    buildArticleTabMenu(e.currentTarget, tab, { createArticleTab, closeTab })
-  }, [createArticleTab, closeTab])
-
-  const openSessionHeaderMenu = useCallback((e, rObj) => {
-    buildSessionHeaderMenu(e.currentTarget, rObj || activeSessionObj, {
-      activeThreadTitle,
-      pinnedKeys,
-      togglePin,
-      goHome,
-      setMode,
-      createArticleTab,
-      openNewTabLauncher
+    if (!noe.connected) throw Error('Hearth 内核未就绪')
+    let targetSpaceId = activeWorkRef.current.spaceId || noe.space?.id
+    let targetWorkId = activeWorkRef.current.workId
+    if (!targetWorkId || String(targetWorkId).startsWith('local:')) {
+      if (!d.current) throw Error('请先打开一篇创作页')
+      const mat = await noe.materializeWork(d.current)
+      if (!mat?.id) throw Error('文稿尚未保存成功')
+      targetWorkId = mat.id
+      targetSpaceId = mat.spaceId || targetSpaceId
+      setActiveWork(prev => ({ ...prev, spaceId: targetSpaceId, workId: targetWorkId }))
+    }
+    const g = group(targetSpaceId, targetWorkId)
+    const firstTitle = String(payload.text || '新会话').replace(/\s+/g, ' ').trim().slice(0, 22)
+    const existingRec = activeBoundSessionId ? record(g, activeBoundSessionId) : null
+    const r = existingRec || await createSession(g, firstTitle, true)
+    Object.assign(r.draft, {
+      text: payload.text || '',
+      clips: payload.clips || [],
+      images: payload.images || [],
+      selection: payload.selection || null,
+      provider: payload.provider || '',
+      model: payload.model || '',
+      reasoningEffort: payload.reasoningEffort || '',
     })
-  }, [activeSessionObj, activeThreadTitle, pinnedKeys, togglePin, goHome, createArticleTab, openNewTabLauncher])
+    setActiveBoundSessionId(r.id)
+    setSessionSheetOpen(true)
+    setFloatBarHidden(false)
+    updateHub()
+    await sendChat(g, r)
+    noe.refreshSessions?.(targetSpaceId).catch(() => {})
+  }, [activeBoundSessionId])
 
-  useEffect(() => {
-    const onOpenSettings = e => openSettings(typeof e.detail === 'string' ? e.detail : 'general')
-    const onOpenBrowserTab = e => {
-      const { url, title } = e.detail || {}
-      if (url) openNewBrowserTab(url, title)
-    }
-    const onArticleOpened = e => {
-      const { workId, title, spaceId } = e.detail || {}
-      if (!workId) return
-      const key = 'work:' + workId
-      setTabs(prev => {
-        if (prev.some(t => t.key === key)) return prev.map(t => t.key === key ? { ...t, title: title || t.title } : t)
-        return [...prev.filter(t => t.type !== 'newtab'), { key, type: 'work', workId, spaceId, title: title || '未命名文章' }]
+  useWorkbenchShortcuts({
+    modeRef,
+    activeWorkRef,
+    currentSpaceId,
+    setMode,
+    setActiveWork,
+    setActiveBoundSessionId,
+    setSessionSheetOpen,
+    setFloatBarHidden,
+    setCorpusOpen,
+    setSidebarOpen,
+    setCmdOpen,
+    openSettings,
+    closeSettings,
+    openWorkPage,
+    createWorkPage,
+    openNewBrowserTab,
+    openArtifactTab,
+    openWorksGallery,
+    openPartner,
+    openNewCreation,
+  })
+
+  const handleExecuteCommand = useCallback(item => {
+    if (!item) return
+    if (typeof item.onRun === 'function') {
+      item.onRun({
+        createNewSession: () => openPartner('noe'),
+        createArticleTab: createWorkPage,
+        openNewCreation,
+        openNewBrowserTab,
+        focusCorpusSearch: () => {
+          if (modeRef.current === 'work') {
+            setCorpusOpen(true)
+            requestAnimationFrame(() => window.dispatchEvent(new Event('focus-corpus-search')))
+          } else setMode('corpus')
+        },
+        searchSessions: () => {
+          setSidebarOpen(true)
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }))
+        },
+        setMode,
+        openSettings,
       })
-      setActiveKey(key)
-      setRightPaneOpen(true)
-      setLastWorkId(workId)
+      return
     }
-    const onTitleChanged = e => {
-      const { workId, localId, title } = e.detail || {}
-      const label = (title || '').trim() || '未命名文章'
-      const match = t => t.type === 'work' && (t.workId === workId || (localId && t.workId === localId))
-      setTabs(prev => prev.some(match) ? prev.map(t => match(t) ? { ...t, title: label } : t) : prev)
-    }
-    const onArticleDeleted = e => {
-      const { workId, localId } = e.detail || {}
-      setTabs(prev => {
-        const next = prev.filter(t => !(t.type === 'work' && ((workId && t.workId === workId) || (localId && t.workId === localId))))
-        if (next.length !== prev.length && !next.some(t => t.key === wbStateRef.current.activeKey)) {
-          const last = next[next.length - 1]
-          setActiveKey(last?.key || '')
-          if (!last) {
-            setRightPaneOpen(false)
-            setCorpusOpen(false)
-            setChatOpen(true)
-          }
-        }
-        return next
-      })
-    }
-    const onRevealCitation = () => {
-      setMode('chat')
-      setRightPaneOpen(true)
-      setCorpusOpen(true)
-    }
-    const onFocusCorpus = () => {
-      const wb = wbStateRef.current
-      const hasWorkTab = wb.rightOpen && wb.tabs.some(t => t.key === wb.activeKey && t.type === 'work')
-      if (hasWorkTab) {
-        setCorpusOpen(true)
-        setTimeout(() => window.noeflareApp?.focusLibrarySearch?.(), 80)
-      } else {
-        setMode('corpus')
-      }
-    }
-    const onSwitchToEditor = e => {
-      const curWid = d.current?.hlink?.id || d.current?.id
-      if (e.detail?.openCorpus && isWorkActive) {
-        setRightPaneOpen(true)
-        setCorpusOpen(true)
-      } else if (curWid) {
-        openArticleTab(curWid, d.current.title || '未命名文章', d.current.hlink?.spaceId || currentSpaceId, { openCorpus: !!e.detail?.openCorpus })
-      } else {
-        setMode('works')
-      }
-    }
-    const onEnsureChatOpen = () => {
-      setMode('chat')
-      setChatOpen(true)
-    }
-    const onKey = e => {
-      if (e.isComposing) return
-      if (e.key === 'Escape' && modeRef.current === 'settings') { closeSettings(); return }
-      if (e.key === 'Escape' && !wbStateRef.current.chatOpen && wbStateRef.current.rightOpen) setChatOpen(true)
-      if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); setSidebarOpen(v => !v) }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && !e.shiftKey) { e.preventDefault(); run(() => createNewSession()) }
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'n') {
-        e.preventDefault()
-        run(() => createArticleTab('article'))
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 't') { e.preventDefault(); openNewTabLauncher('') }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'p') { e.preventDefault(); openNewTabLauncher('files') }
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'b') {
-        e.preventDefault()
-        if (modeRef.current === 'chat') {
-          if (wbStateRef.current.tabs.length > 0) setRightPaneOpen(v => !v)
-          else openNewTabLauncher('')
-        }
-      }
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
-        e.preventDefault()
-        if (modeRef.current === 'chat' && wbStateRef.current.rightOpen) {
-          setChatOpen(v => !v)
-        }
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === ',') { e.preventDefault(); openSettings('general') }
-      if ((e.metaKey || e.ctrlKey) && e.altKey && e.key.toLowerCase() === 'g' && activeSessionObj) {
-        e.preventDefault()
-        run(async () => {
-          const next = await dialog('重命名会话', null, '确定', activeSessionObj.summary?.title || activeThreadTitle)
-          if (next?.trim()) {
-            await noe.request('session.rename', { spaceId: activeSessionObj.g.spaceId, sessionId: activeSessionObj.id, title: next.trim() })
-            await noe.refresh()
-          }
-        })
-      }
-      if ((e.metaKey || e.ctrlKey) && e.altKey && e.key.toLowerCase() === 'f' && activeSessionObj) {
-        e.preventDefault()
-        run(() => forkSession(activeSessionObj))
-      }
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'a' && activeSessionObj && !e.target.closest?.('.ProseMirror,input,textarea')) {
-        e.preventDefault()
-        run(async () => {
-          if (!await dialog('归档此会话？', `「${activeThreadTitle}」将移入已归档，随时可恢复。`, '归档')) return
-          await noe.request('session.archive', { spaceId: activeSessionObj.g.spaceId, sessionId: activeSessionObj.id })
-          goHome()
-          await noe.refresh()
-          toast('已归档会话')
-        })
-      }
-    }
-    window.addEventListener('open-settings', onOpenSettings)
-    window.addEventListener('open-browser-tab', onOpenBrowserTab)
-    window.addEventListener('article-opened', onArticleOpened)
-    window.addEventListener('article-title-changed', onTitleChanged)
-    window.addEventListener('article-deleted', onArticleDeleted)
-    window.addEventListener('workbench-reveal-citation', onRevealCitation)
-    window.addEventListener('focus-corpus-search', onFocusCorpus)
-    window.addEventListener('switch-to-editor', onSwitchToEditor)
-    window.addEventListener('ensure-chat-open', onEnsureChatOpen)
-    window.addEventListener('keydown', onKey)
-    return () => {
-      window.removeEventListener('open-settings', onOpenSettings)
-      window.removeEventListener('open-browser-tab', onOpenBrowserTab)
-      window.removeEventListener('article-opened', onArticleOpened)
-      window.removeEventListener('article-title-changed', onTitleChanged)
-      window.removeEventListener('article-deleted', onArticleDeleted)
-      window.removeEventListener('workbench-reveal-citation', onRevealCitation)
-      window.removeEventListener('focus-corpus-search', onFocusCorpus)
-      window.removeEventListener('switch-to-editor', onSwitchToEditor)
-      window.removeEventListener('ensure-chat-open', onEnsureChatOpen)
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [goHome, createNewSession, isWorkActive, activeSessionObj, activeThreadTitle, openArticleTab, createArticleTab, openNewTabLauncher, openNewBrowserTab, openSettings, closeSettings, currentSpaceId])
+    if (item.action === 'new-work') { openNewCreation(); return }
+    if (item.mode) { setMode(item.mode); return }
+    if (item.id === 'drawer:corpus') { setMode('work'); setCorpusOpen(v => !v); return }
+    if (item.id === 'layout.toggleSidebar') { setSidebarOpen(v => !v); return }
+    if (item.id === 'theme.toggle') { const next = (d.db.theme === 'night' ? 'ink' : 'night'); d.db.theme = next; d.theme(next); d.dirty(); return }
+    if (item.id === 'settings.open') { openSettings('general'); return }
+    if (getUIPlugins().length >= 0) toast(`已触发命令：${item.label}`)
+  }, [openPartner, createWorkPage, openNewCreation, openNewBrowserTab, openSettings])
 
-  const handleToggleRightPane = useCallback(() => {
-    if (wbStateRef.current.tabs.length > 0) setRightPaneOpen(v => !v)
-    else openNewTabLauncher('')
-  }, [openNewTabLauncher])
+  const needAccount = !activeAccountId
+  const needWorkspace = !needAccount && hasRealSpace === false && noe.connected && spaceCount === 0
+  const showFloatComposer = mode === 'work' && !sessionSheetOpen && !floatBarHidden
 
-  const canvasHeadEl = typeof document !== 'undefined' ? document.getElementById('canvasHead') : null
-  const showCanvasHead = rightOpen && !!canvasHeadEl
-  const showFloatComposer = isChatMode && rightOpen && !effectiveChatOpen && isWorkActive
+  const galleryContent = (() => {
+    const fv = getFullView(mode)
+    if (!fv) return null
+    const ViewComp = fv.component
+    if (mode === 'works' || mode === 'corpus') {
+      return (
+        <ErrorBoundary name="创作空间与语料库">
+          <ViewComp
+            mode={mode}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen(v => !v)}
+            externalSpaceFilter={mode === 'works' ? worksSpaceFilter : ''}
+            openSpaceCount={activeWork.workId ? 1 : 0}
+            onResumeSpaceEditor={() => { if (activeWork.workId) setMode('work') }}
+            onCreateWork={(kind, opts) => run(() => createWorkPage(kind, opts || {}))}
+            onLeaveGallery={() => { if (activeWork.workId) setMode('work'); else setMode('partner') }}
+            onOpenWork={x => {
+              const targetSid = x.hlink?.spaceId || x.spaceId || currentSpaceId
+              const wid = x.hlink?.id || x.id
+              openPreviewWork(targetSid, wid, x.title || '未命名作品', x.spaceName || '')
+            }}
+            onPreviewWork={x => {
+              const targetSid = x.hlink?.spaceId || x.spaceId || currentSpaceId
+              const wid = x.hlink?.id || x.id
+              openPreviewWork(targetSid, wid, x.title || '未命名作品', x.spaceName || '')
+            }}
+          />
+        </ErrorBoundary>
+      )
+    }
+    return (
+      <ErrorBoundary name={fv.pluginId || mode}>
+        <ViewComp sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen(v => !v)} />
+      </ErrorBoundary>
+    )
+  })()
 
   return (
     <>
-      {mode !== 'settings' && createPortal(
-        <ErrorBoundary name="侧边栏">
-          <Sidebar
-            mode={mode}
-            onSetMode={setMode}
-            sidebarOpen={sidebarOpen}
-            onToggleSidebar={() => setSidebarOpen(v => !v)}
-            onOpenSettings={openSettings}
-            onGoHome={goHome}
-            onNewSession={() => run(() => createNewSession())}
-            onOpenSession={openSession}
-            onNewChatInSpace={newChatInSpace}
-            pinnedKeys={pinnedKeys}
-            onTogglePin={togglePin}
-          />
-        </ErrorBoundary>,
-        $('#sidebarHost')
-      )}
+      <div id="app">
+        <aside id="sidebarHost" aria-label="导航与创作空间">
+          {mode !== 'settings' && (
+            <ErrorBoundary name="侧边栏">
+              <Sidebar
+                mode={mode}
+                onSetMode={nextMode => setMode(nextMode)}
+                sidebarOpen={sidebarOpen}
+                onToggleSidebar={() => setSidebarOpen(v => !v)}
+                onOpenSettings={openSettings}
+                onNewWork={() => openNewCreation()}
+                onOpenNewCreation={openNewCreation}
+                onCompleteWork={(sid, wid, title) => run(() => handleCompleteWork(sid, wid, title))}
+                onPreviewWork={openPreviewWork}
+                onCheckoutRevision={(sid, wid, title) => run(() => handleCheckoutRevision(sid, wid, title))}
+                activePartnerId={activePartnerId}
+                onOpenPartner={openPartner}
+                activeWorkId={activeWork.workId}
+                activeBoundSessionId={activeBoundSessionId}
+                sessionSheetOpen={sessionSheetOpen}
+                onOpenWork={openWorkPage}
+                onOpenWorkSession={(sid, wid, sessId) => run(() => openWorkSession(sid, wid, sessId))}
+                onOpenWorksGallery={openWorksGallery}
+                onNewWorkInSpace={sid => run(() => createWorkPage('article', { spaceId: sid }))}
+                pinnedKeys={pinnedKeys}
+                onTogglePin={togglePin}
+              />
+            </ErrorBoundary>
+          )}
+        </aside>
+        <div id="sideResizer" className="col-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" tabIndex={0} />
 
-      {showCanvasHead && createPortal(
-        <ErrorBoundary name="画布标签栏">
-          <CanvasHeader
-            sidebarOpen={sidebarOpen}
-            onOpenSidebar={() => setSidebarOpen(true)}
-            onBackToWorks={() => setMode('works')}
-            chatOpen={effectiveChatOpen}
-            onToggleChatOpen={setChatOpen}
-            activeThreadTitle={activeThreadTitle}
-            activeTabs={tabs}
-            activeTabKey={activeKey}
-            onSelectTab={setActiveKey}
-            onCloseTab={closeTab}
-            onOpenArticleTabMenu={openArticleTabMenu}
-            onOpenNewTab={openNewTabLauncher}
-            isWorkActive={isWorkActive}
-            corpusVisible={corpusVisible}
-            onToggleCorpus={() => setCorpusOpen(v => !v)}
-            onCollapseRightPane={() => setRightPaneOpen(false)}
-            currentSpaceId={currentSpaceId}
-          />
-        </ErrorBoundary>,
-        canvasHeadEl
-      )}
+        <div id="mainArea">
+          <div id="stageBody">
+            <section id="gallerySlot" aria-label="创作空间、语料库与自动化">
+              {galleryContent}
+            </section>
 
-      {createPortal(
-        <ErrorBoundary name="Noe 对话区">
-          <NoeCenter
-            sidebarOpen={sidebarOpen}
-            onToggleSidebar={() => setSidebarOpen(v => !v)}
-            rightOpen={rightOpen}
-            onToggleRightPane={handleToggleRightPane}
-            onOpenSessionMenu={openSessionHeaderMenu}
-            activeArticleTab={targetArticleTab}
-            openArticleTabs={articleTabs}
-            onSelectTargetArticle={key => {
-              const tab = articleTabs.find(t => t.key === key)
-              if (tab) {
-                setActiveKey(tab.key)
-                setLastWorkId(tab.workId)
-                if (noe.connected && tab.workId && !String(tab.workId).startsWith('local:')) {
-                  noe.openWork(tab.workId, tab.spaceId || currentSpaceId).catch(() => {})
-                }
-              }
-            }}
-            onActiveTitleChange={setActiveThreadTitle}
-            onActiveSessionChange={setActiveSessionObj}
-            isChatMode={isChatMode && effectiveChatOpen}
-          />
-        </ErrorBoundary>,
-        $('#centerHost')
-      )}
+            {/* Partner Conversation View (2-col full-screen OR 3-col with right multi-tab dock) */}
+            <section id="centerHost" aria-label="伙伴独立交流界面">
+              <ErrorBoundary name="伙伴对话区">
+                <NoeCenter
+                  sidebarOpen={sidebarOpen}
+                  onToggleSidebar={() => setSidebarOpen(v => !v)}
+                  partnerId={activePartnerId}
+                  isActiveView={mode === 'partner'}
+                  partnerPanelOpen={partnerPanelOpen}
+                  partnerTabCount={partnerTabs.length}
+                  onTogglePartnerPanel={() => {
+                    if (partnerPanelOpen) {
+                      setPartnerPanelOpen(false)
+                      setPartnerPanelExpanded(false)
+                    } else if (!partnerTabs.length) {
+                      openNewBrowserTab('https://www.bing.com', '浏览器')
+                    } else {
+                      setPartnerPanelOpen(true)
+                    }
+                  }}
+                />
+              </ErrorBoundary>
+            </section>
+            <div id="chatResizer" className="col-resizer" role="separator" aria-orientation="vertical" aria-label="调整对话区宽度" tabIndex={0} />
+
+            {/* Creation Page / Browser / Artifact Stage */}
+            <section id="rightArea" aria-label="创作与组件舞台">
+              <div id="rightBody">
+                <EditorStudioPane
+                  sidebarOpen={sidebarOpen}
+                  onOpenSidebar={() => setSidebarOpen(true)}
+                  sessionOpen={mode === 'work' && sessionSheetOpen}
+                  sessionCount={boundSessionCount}
+                  sessionRunning={boundSessionRunning}
+                  onToggleSession={() => {
+                    if (sessionSheetOpen) {
+                      setSessionSheetOpen(false)
+                      setFloatBarHidden(false)
+                    } else {
+                      setSessionSheetOpen(true)
+                      setFloatBarHidden(false)
+                    }
+                  }}
+                  SessionSheetComp={
+                    <WorkSessionSheet
+                      spaceId={activeWork.spaceId || currentSpaceId}
+                      workId={activeWork.workId}
+                      workTitle={activeWork.title || '未命名文稿'}
+                      activeSessionId={activeBoundSessionId}
+                      onSelectSessionId={setActiveBoundSessionId}
+                      onMaterialized={(newWid, sid) => setActiveWork(prev => ({ ...prev, workId: newWid, spaceId: sid }))}
+                      onCollapseToFloat={() => { setSessionSheetOpen(false); setFloatBarHidden(false) }}
+                      onCloseAll={() => { setSessionSheetOpen(false); setFloatBarHidden(true) }}
+                    />
+                  }
+                  corpusOpen={corpusOpen && mode === 'work' && !!CorpusDrawerComp}
+                  onToggleCorpus={() => setCorpusOpen(v => !v)}
+                  onCloseCorpus={() => setCorpusOpen(false)}
+                  CorpusDrawerComp={CorpusDrawerComp}
+                  isRevisionTask={isRevisionTask}
+                  onCompleteWork={() => run(() => handleCompleteWork())}
+                />
+
+                <section id="browserSlot" aria-label="伙伴右侧多标签面板">
+                  <ErrorBoundary name="伙伴右侧面板">
+                    <PartnerRightDock
+                      tabs={partnerTabs}
+                      activeTabKey={activePartnerTabKey}
+                      expanded={partnerPanelExpanded}
+                      onSelectTab={setActivePartnerTabKey}
+                      onCloseTab={closePartnerTab}
+                      onAddBrowserTab={openNewBrowserTab}
+                      onUpdateTab={updatePartnerTab}
+                      onToggleExpand={() => setPartnerPanelExpanded(v => !v)}
+                      onClosePanel={() => { setPartnerPanelOpen(false); setPartnerPanelExpanded(false) }}
+                    />
+                  </ErrorBoundary>
+                </section>
+
+                <section id="artifactSlot" aria-label="文件与产物预览" />
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
 
       {showFloatComposer && (
-        <ErrorBoundary name="浮动协作条">
+        <ErrorBoundary name="底部悬浮协作条">
           <SpaceFloatComposer
-            floatMode={floatMode}
-            onSetFloatMode={setFloatMode}
-            activeTitle={activeTab?.title || '未命名文章'}
+            activeTitle={activeWork.title || '未命名文稿'}
+            boundSessionCount={boundSessionCount}
+            onOpenSessionSheet={() => { setSessionSheetOpen(true); setFloatBarHidden(false) }}
+            onHideFloatBar={() => setFloatBarHidden(true)}
             onHandoffToChat={handleFloatSubmit}
           />
         </ErrorBoundary>
       )}
 
-      {createPortal(
-        <ErrorBoundary name="内置浏览器">
-          <BrowserPane
-            tabs={browserTabs}
-            activeTabId={activeBrowserId}
-            onUpdateTab={updateBrowserTab}
-          />
-        </ErrorBoundary>,
-        $('#browserSlot')
-      )}
+      <div id="modalRoot">
+        {mode === 'settings' && (
+          <ErrorBoundary name="设置">
+            <SettingsView initialTab={settingsTab} onClose={closeSettings} />
+          </ErrorBoundary>
+        )}
 
-      {rightOpen && activeTab?.type === 'newtab' && $('#newTabSlot') && createPortal(
-        <ErrorBoundary name="新标签面板">
-          <NewTabPanel
-            initialTool={activeTab.tool || ''}
-            openWorkIds={openWorkIds}
-            onCreateArticle={kind => run(() => createArticleTab(kind))}
-            onOpenArticle={row => {
-              const wid = row.hlink?.id || row.id
-              const title = row.title || '未命名文章'
-              const sid = row.hlink?.spaceId || currentSpaceId
-              openArticleTab(wid, title, sid)
-            }}
-            onOpenUrl={url => openNewBrowserTab(url, '')}
-          />
-        </ErrorBoundary>,
-        $('#newTabSlot')
-      )}
+        <ErrorBoundary name="命令面板">
+          <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} onExecute={handleExecuteCommand} />
+        </ErrorBoundary>
 
-      {(() => {
-        const fv = getFullView(mode)
-        if (!fv) return null
-        const ViewComp = fv.component
-        if (mode === 'works' || mode === 'corpus') {
-          return createPortal(
-            <ErrorBoundary name="作品与语料总库">
-              <ViewComp
-                mode={mode}
-                sidebarOpen={sidebarOpen}
-                onToggleSidebar={() => setSidebarOpen(v => !v)}
-                openSpaceCount={articleTabs.length}
-                onResumeSpaceEditor={() => {
-                  if (tabs.length) setRightPaneOpen(true)
-                  setMode('chat')
-                }}
-                onCreateWork={kind => run(() => createArticleTab(kind))}
-                onLeaveGallery={() => setMode('chat')}
-                onOpenWork={x => {
-                  if (x.remote) {
-                    openArticleTab(x.hlink.id, x.title || '未命名文章', x.hlink.spaceId)
-                  } else {
-                    d.openWork(x)
-                    openArticleTab(x.hlink?.id || x.id, x.title || '未命名文章', x.hlink?.spaceId || currentSpaceId, { skipOpenWork: true })
-                  }
-                }}
-              />
-            </ErrorBoundary>,
-            $('#gallerySlot')
-          )
-        }
-        return createPortal(
-          <ErrorBoundary name={fv.pluginId || mode}>
-            <ViewComp
-              sidebarOpen={sidebarOpen}
-              onToggleSidebar={() => setSidebarOpen(v => !v)}
-            />
-          </ErrorBoundary>,
-          $('#gallerySlot')
-        )
-      })()}
-
-      {mode === 'settings' && createPortal(
-        <ErrorBoundary name="设置">
-          <SettingsView initialTab={settingsTab} onClose={closeSettings} />
-        </ErrorBoundary>,
-        $('#modalRoot')
-      )}
-
-      {(() => {
-        const activeAccount = getActiveAccount(d.prefs)
-        const needAccount = !activeAccount
-        const needWorkspace = !needAccount && noe.connected && noe.spaces.length === 0
-        if (!needAccount && !needWorkspace) return null
-        return createPortal(
+        {(needAccount || needWorkspace) && (
           <ErrorBoundary name="新手引导与登录">
             <OnboardingGate
               step={needAccount ? 'account' : 'workspace'}
               account={activeAccount}
-              onWorkspaceMounted={() => {
-                setMode('chat')
-                setChatOpen(true)
-                setRightPaneOpen(false)
-              }}
+              onWorkspaceMounted={() => openPartner('noe')}
             />
-          </ErrorBoundary>,
-          $('#modalRoot')
-        )
-      })()}
+          </ErrorBoundary>
+        )}
+      </div>
+
+      <ImageLightbox />
+      {previewTarget && (
+        <ErrorBoundary name="作品悬浮预览">
+          <WorkPreviewPane
+            spaceId={previewTarget.spaceId}
+            workId={previewTarget.workId}
+            title={previewTarget.title}
+            spaceName={previewTarget.spaceName}
+            onClose={() => setPreviewTarget(null)}
+            onCheckoutRevision={(sid, wid, title) => run(() => handleCheckoutRevision(sid, wid, title))}
+          />
+        </ErrorBoundary>
+      )}
+      <NewCreationModal
+        open={newCreationOpen}
+        onClose={() => setNewCreationOpen(false)}
+        onSelectArticle={() => run(() => createWorkPage('article'))}
+      />
+      <OverlayHost />
     </>
   )
 }

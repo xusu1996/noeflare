@@ -1,22 +1,15 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { PanelLeft, Search } from 'lucide-react'
+import { PanelLeft, Search, Sun, Moon } from 'lucide-react'
 import { ATLAS as A } from './atlas-data.js'
-import { BrandMark } from './BrandMark.jsx'
-import { desk as d } from './main.js'
-import { noe } from './hearth.js'
-import { toast } from './ui.js'
-import { createSplashCanvasLoop, getSplashPrefs, resolveSplashDark } from './splash-themes.js'
-import * as MotionMod from './vendor/motion.js'
-
-const M = MotionMod?.animate
-  ? MotionMod
-  : (typeof window !== 'undefined' ? window.Motion : null)
+import { BrandMark } from '../web/BrandMark.jsx'
+import { createSplashCanvasLoop, getSplashPrefs, resolveSplashDark } from '../web/splash-themes.js'
 
 /* =========================================================================
    构建统一条目字典与覆盖率校验（启动时计算一次）
    ========================================================================= */
 const KIND = {
   ...Object.fromEntries(Object.entries(A.CATS).map(([k, v]) => [k, v.name])),
+  brick: '业务积木',
   file: '文件',
 }
 const ALL = {}
@@ -33,14 +26,27 @@ put('svc', A.services)
 put('tool', A.tools)
 put('skill', A.skills)
 put('model', A.models)
+put('store', A.stores || [])
 put('shell', A.shells)
+put('brick', (A.verticalBricks || []).map(b => ({
+  ...b,
+  term: b.tag || '全栈业务积木',
+  files: [...new Set([
+    ...(b.uiPlugins || []).map(id => ALL[id]?.file),
+    ...(b.kernelPlugins || []).map(id => ALL[id]?.file),
+    ...(b.services || []).map(id => ALL[id]?.file),
+    ...(b.stores || []).map(id => ALL[id]?.file),
+  ].filter(Boolean))].map(f => [f, '']),
+})))
 
+const hotspotFileOwners = new Set((A.hotspots || []).map(([id]) => id))
 const filesOf = {}
 A.files.forEach(f => {
   const id = 'file:' + f.path
   f.id = id
   f.owners.forEach(o => (filesOf[o] = filesOf[o] || []).push(f))
   const first = ALL[f.owners[0]]
+  const isFlagged = hotspotFileOwners.has(id) || f.owners.some(o => hotspotFileOwners.has(o))
   ALL[id] = {
     kind: 'file',
     id,
@@ -49,7 +55,7 @@ A.files.forEach(f => {
     loc: f.loc,
     owners: f.owners,
     line: first?.line === 'adapt' ? 'adapt' : 'own',
-    health: f.loc >= 1000 ? 'mess' : 'ok',
+    health: isFlagged ? 'mess' : 'ok',
     what: f.owners.length
       ? `${f.loc} 行。归属：${f.owners.map(o => ALL[o]?.name || o).join('、')}。`
       : `${f.loc} 行。尚未归属到任何条目（可在 atlas/curated.mjs 的 fileOwners 中登记）。`,
@@ -57,24 +63,42 @@ A.files.forEach(f => {
 })
 
 const svcByName = Object.fromEntries(A.services.filter(s => !s.anon).map(s => [s.svc, s]))
-const TAB_OF = kind => (kind === 'file' ? 'files' : (A.CATS[kind]?.tab || 'overview'))
+const BRAIN_META = {
+  left:  { label: '左半脑 · 创作数据', short: '左脑', cls: 'left', desc: '炉心左半脑 · 本地创作数据底座（断网可用）' },
+  right: { label: '右半脑 · Noe 智能体', short: '右脑', cls: 'right', desc: '炉心右半脑 · Noe 智能体与扩展引擎' },
+  base:  { label: '通信与安全基座', short: '基座', cls: 'base', desc: '炉心底座 · 通信总线、权限与 OS 沙箱' },
+}
+
+const TAB_OF = item => {
+  if (!item) return 'overview'
+  if (item.kind === 'brick') return 'runtime'
+  if (item.kind === 'file') return 'ledger'
+  if (item.kind === 'shell' && item.role === 'dev') return 'ledger'
+  return A.CATS[item.kind]?.tab || 'overview'
+}
 
 const apiCovered = new Set(A.features.flatMap(f => f.api))
 const uncoveredApis = A.API.filter(a => !apiCovered.has(a))
 const unownedFiles = A.files.filter(f => !f.owners.length || !f.owners.every(o => ALL[o]))
 const transitionMembers = A.motions.filter(m => !m.mk).reduce((n, m) => n + (m.members?.length || 0), 0)
 const keyframeMembers = A.motions.filter(m => m.mk === 'keyframes').reduce((n, m) => n + (m.members?.length || 0), 0)
+const mappedRegionsAll = new Set([
+  ...A.mapStates.flatMap(s => [
+    ...(s.boxes || []).map(b => b[0]),
+    ...(s.canvasModes || []).flatMap(cm => (cm.boxes || []).map(b => b[0])),
+  ]),
+  ...(A.mapOverlays || []).map(ov => ov.id),
+])
+const runtimeShells = A.shells.filter(s => s.role !== 'dev')
+const devShells = A.shells.filter(s => s.role === 'dev')
 
 const TABS = [
-  ['overview', '总览'], '|',
+  ['overview', '架构全景'],
   ['map', '界面地图', A.regions.length],
-  ['comp', '组件', A.comps.length],
-  ['motion', '动效', A.motions.length],
-  ['token', '设计令牌'], '|',
-  ['feature', '功能', A.features.length], '|',
-  ['runtime', '运行层', A.mods.length + (A.uiPlugins?.length || 0) + (A.plugins?.length || 0) + A.services.length + A.tools.length + A.skills.length + A.models.length + A.shells.length], '|',
-  ['source', '来源', A.upstream.length],
-  ['files', '文件', A.files.length],
+  ['visual', '视觉系统'],
+  ['feature', '功能链路', A.features.length],
+  ['runtime', '内核与外壳'],
+  ['ledger', '工程账本'],
 ]
 
 /* =========================================================================
@@ -122,9 +146,9 @@ const traceHtml = (live, open) =>
 const toggleTraceScript = `document.querySelectorAll('.nf-trace-head').forEach(h=>h.onclick=()=>{const c=h.querySelector('.nf-trace-caret');c.classList.toggle('open');const b=h.parentNode.querySelector('.nf-trace-body');if(b)b.hidden=!b.hidden})`
 
 const SPEC = {
-  'c-nav': { h: 155, html: `<div style="width:236px;background:var(--sidebar-bg);padding:8px;border-radius:12px;display:flex;flex-direction:column;gap:2px"><button class="nf-nav-item">${svg('pen', 16)}<span>新对话</span><small>⌘N</small></button><button class="nf-nav-item active">${svg('grid', 16)}<span>文章库</span><span class="nf-nav-count">24</span></button><button class="nf-nav-item">${svg('book', 16)}<span>语料库</span><span class="nf-nav-count">318</span></button></div>` },
+  'c-nav': { h: 155, html: `<div style="width:236px;background:var(--sidebar-bg);padding:8px;border-radius:12px;display:flex;flex-direction:column;gap:2px"><button class="nf-nav-item">${svg('pen', 16)}<span>新对话</span><small>⌘N</small></button><button class="nf-nav-item active">${svg('grid', 16)}<span>资料空间</span><span class="nf-nav-count">24</span></button><button class="nf-nav-item">${svg('book', 16)}<span>语料库</span><span class="nf-nav-count">318</span></button></div>` },
   'c-tab': { h: 96, html: `<div style="display:flex;gap:4px;background:var(--sidebar-bg);padding:7px 8px;border-radius:10px;width:440px;height:44px;align-items:center"><div class="nf-tab active"><button class="nf-tab-main">${svg('msg', 13)}<span class="nf-tab-label">选题讨论</span></button><button class="nf-tab-x">${svg('x', 12)}</button></div><div class="nf-tab"><button class="nf-tab-main">${svg('file', 13)}<span class="nf-tab-label">AI 时代的稀缺</span></button><button class="nf-tab-x">${svg('x', 12)}</button></div><div class="nf-tab"><button class="nf-tab-main">${svg('globe', 13)}<span class="nf-tab-label">少数派</span></button><button class="nf-tab-x">${svg('x', 12)}</button></div></div>` },
-  'c-seg': { h: 120, html: `<div class="colx"><div class="nf-seg" role="group"><button aria-pressed="true">跟随系统</button><button aria-pressed="false">浅色</button><button aria-pressed="false">深色</button></div><div class="lab">SegmentedControl · 设置</div></div><div class="colx"><div class="nf-seg is-icon" role="group"><button aria-pressed="true">${svg('grid', 15)}</button><button aria-pressed="false">${svg('file', 15)}</button></div><div class="lab">.nf-seg.is-icon · 文章库</div></div><div class="colx"><div class="nf-seg" role="group"><button aria-pressed="true">温润胶囊</button><button aria-pressed="false">极简清单</button></div><div class="lab">SegmentedControl · 语料侧栏</div></div>`, script: `document.querySelectorAll('button[aria-pressed]').forEach(b=>b.onclick=()=>{b.parentNode.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x===b))})` },
+  'c-seg': { h: 120, html: `<div class="colx"><div class="nf-seg" role="group"><button aria-pressed="true">跟随系统</button><button aria-pressed="false">浅色</button><button aria-pressed="false">深色</button></div><div class="lab">SegmentedControl · 设置</div></div><div class="colx"><div class="nf-seg is-icon" role="group"><button aria-pressed="true">${svg('grid', 15)}</button><button aria-pressed="false">${svg('file', 15)}</button></div><div class="lab">.nf-seg.is-icon · 资料空间</div></div><div class="colx"><div class="nf-seg" role="group"><button aria-pressed="true">温润胶囊</button><button aria-pressed="false">极简清单</button></div><div class="lab">SegmentedControl · 语料匣</div></div>`, script: `document.querySelectorAll('button[aria-pressed]').forEach(b=>b.onclick=()=>{b.parentNode.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x===b))})` },
   'c-iconbtn': { h: 90, html: `<button class="nf-icon-btn" title="收起侧边栏">${svg('panel', 16)}</button><button class="nf-icon-btn" title="更多操作">${svg('dots', 16)}</button><button class="nf-icon-btn on" title="搜索中">${svg('search', 16)}</button>` },
   'c-composer': { wide: true, h: 170, html: composerHtml() },
   'c-pills': { h: 96, html: `<button class="nf-ws-chip">${svg('folder', 13)}<span>日常散稿</span>${svg('chev', 11)}</button><button class="nf-model-pill">${svg('sparkles', 13)}<span>Gemini 4 Neon</span><em class="nf-ctx-badge">1M</em>${svg('chev', 12)}</button><button class="nf-effort-pill">${svg('brain', 13)}<span>中</span></button><button class="nf-policy-pill">${svg('shield', 13)}<span>建议模式</span>${svg('chev', 11)}</button>` },
@@ -144,6 +168,8 @@ const SPEC = {
   'c-float': { wide: true, h: 185, html: `<div style="position:relative;width:420px;height:145px;border:1px dashed var(--line);border-radius:10px"><div class="nf-float-chat"><div class="nf-float-head"><span class="nf-float-title">${svg('msg', 13)}选题讨论</span><span class="nf-spacer" style="flex:1"></span><button class="nf-float-min">${svg('minus', 13)}</button></div><div class="nf-float-body"><input class="nf-float-input" placeholder="继续问 Noe…"><button class="noe-btn noe-send">${svg('up', 15)}</button></div></div></div><div style="position:relative;width:96px;height:145px;border:1px dashed var(--line);border-radius:10px"><button class="nf-chat-bubble" style="color:var(--point)">${svg('flame', 20)}</button></div><span class="hint">Motion 弹簧形变切换</span>` },
   'c-resizer': { h: 120, html: `<div style="display:flex;width:360px;height:88px;border:1px solid var(--line);border-radius:10px;overflow:hidden"><div style="flex:1;background:var(--sidebar-bg)"></div><div class="col-resizer"></div><div style="flex:2;background:var(--panel)"></div></div><span class="hint">悬停中间分隔线</span>` },
   'c-icons': { h: 90, html: ['pen', 'grid', 'book', 'sparkles', 'brain', 'shield', 'layers', 'flame', 'globe', 'quote', 'clip', 'search', 'copy', 'gear'].map(n => `<span style="color:var(--muted)">${svg(n, 18)}</span>`).join('') },
+  'c-interaction': { wide: true, h: 245, html: `<div class="noe-modal noe-ui" style="position:static;margin:0;width:410px;padding:14px 16px;display:block"><div class="noe-row">${svg('sparkles', 15)}<strong>确认执行此操作</strong><i style="flex:1"></i></div><p style="margin:8px 0 6px;font-size:12.5px">请求在当前工作区运行只读检查脚本</p><small>shell.exec</small><pre style="margin:6px 0 10px;font-size:11px;padding:7px 9px">{ "command": "ls -la" }</pre><div class="noe-row"><small>待处理 1 项</small><i style="flex:1"></i><button class="noe-btn"><span>拒绝</span></button><button class="noe-btn"><span>本会话始终允许</span></button><button class="noe-btn noe-solid"><span>允许执行</span></button></div></div>` },
+  'c-todo': { h: 165, html: `<div class="nf-todo-sec" style="width:320px;margin:0"><button type="button" class="nf-todo-head" aria-expanded="true">${svg('chev', 12, 'nf-trace-caret open')}<span>任务进展</span><span class="nf-ring-wrap"><span style="font-size:11px;color:var(--muted)">2/3 步</span></span></button><div class="nf-todo-list"><div class="nf-todo-row is-done"><span class="nf-todo-ico">${svg('check', 12)}</span><span>检索相关语料与旧稿</span></div><div class="nf-todo-row is-in_progress"><span class="nf-todo-ico"><span class="nf-live-dot"></span></span><span>生成词级差异修改提案</span></div><div class="nf-todo-row is-pending"><span class="nf-todo-ico" style="opacity:.45">○</span><span>核查全文引用出处</span></div></div></div>`, script: `const h=document.querySelector('.nf-todo-head'),l=document.querySelector('.nf-todo-list'),c=h.querySelector('.nf-trace-caret');h.onclick=()=>{const open=!l.hidden;l.hidden=open;h.setAttribute('aria-expanded',String(!open));c.classList.toggle('open',!open)}` },
 }
 
 const MSPEC = {
@@ -172,23 +198,53 @@ const FRAME_RESET_CSS = `html,body{height:100%;overflow:hidden}body{display:flex
 let cachedHostCss = null
 function getHostCss() {
   if (cachedHostCss != null) return cachedHostCss
+  const productStyle = document.getElementById('nf-product-css')
+  if (productStyle) {
+    cachedHostCss = productStyle.textContent || ''
+    return cachedHostCss
+  }
   const styles = [...document.head.querySelectorAll('style')]
+    .filter(s => s.id !== 'nf-atlas-css')
     .map(s => s.textContent || '')
-    .filter(txt => !txt.includes('html.nf-booting'))
+    .filter(txt => !txt.includes('html.nf-booting') && !txt.includes('.nf-atlas'))
   cachedHostCss = styles.join('\n')
   return cachedHostCss
 }
 
+let toastTimer = 0
+function showToast(msg) {
+  const el = document.getElementById('toast')
+  if (!el) return
+  el.textContent = msg
+  el.classList.add('show')
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200)
+}
+
+function legacyCopy(text) {
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.setAttribute('readonly', '')
+  ta.style.position = 'fixed'
+  ta.style.opacity = '0'
+  document.body.appendChild(ta)
+  ta.select()
+  let ok = false
+  try { ok = document.execCommand('copy') } catch {}
+  ta.remove()
+  return ok
+}
+
 function copyText(text, msg = '已复制，粘贴给 AI 即可定位') {
-  try {
-    if (d?.copy) {
-      d.copy(text)
-      toast(msg)
-      return
-    }
-  } catch {}
-  navigator.clipboard?.writeText(text).catch(() => {})
-  toast(msg)
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => showToast(msg))
+      .catch(() => {
+        if (legacyCopy(text)) showToast(msg)
+      })
+    return
+  }
+  if (legacyCopy(text)) showToast(msg)
 }
 
 const cgUrl = s => `https://component.gallery/components/${s}/`
@@ -267,7 +323,7 @@ function SplashPlayer() {
   return (
     <div className="at-splash-wrap" style={{ position: 'relative', background: dark ? '#110f0d' : '#faf9f6', overflow: 'hidden' }}>
       <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }} />
-      <div style={{ position: 'relative', zIndex: 2, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 6, pointerEvents: 'none' }}>
+      <div style={{ position: 'relative', zIndex: 2, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, pointerEvents: 'none' }}>
         <svg viewBox="16 8 88 104" width="66" height="66" aria-hidden="true">
           <defs>
             <linearGradient id="at-sp-fl" x1="30%" y1="8%" x2="70%" y2="96%">
@@ -291,108 +347,11 @@ function SplashPlayer() {
         </svg>
         <div style={{ fontSize: 11, letterSpacing: '0.16em', color: dark ? '#a69a8e' : '#766c62' }}>思维燃烧中...</div>
       </div>
-      <div className="at-splash-bar" style={{ position: 'relative', zIndex: 3 }}>
+      <div className={'at-splash-bar' + (dark ? '' : ' light')} style={{ position: 'relative', zIndex: 3 }}>
         <button type="button" onClick={() => setEye(e => e === 'rest' ? 'wake' : 'rest')}>{eye === 'rest' ? '禅意闭目' : '唤醒睁眼'}</button>
         <button type="button" onClick={() => setDark(v => !v)}>{dark ? '墨夜深色' : '宣纸浅色'}</button>
         <button type="button" onClick={() => window.__replayNoefLareSplash?.({ eye, theme: dark ? 'dark' : 'light' })}>全屏预览</button>
       </div>
-    </div>
-  )
-}
-
-/* =========================================================================
-   Motion 升级对比演示（离线调用 web/vendor/motion.js）
-   ========================================================================= */
-function MotionUpgradeDemo({ kind, title, leftNote, rightNote, code, btnLabel }) {
-  const cssRef = useRef(null)
-  const moRef = useRef(null)
-  const stateRef = useRef({ open: false, idx: 0 })
-
-  const applyMorph = useCallback((el, idx, animate) => {
-    const frame = el?.firstChild
-    const ch = frame?.firstChild
-    if (!frame || !ch) return
-    const w = frame.clientWidth || 300
-    const poses = [
-      ['对话区', 8, 8, 96, 108, 8],
-      ['继续问 Noe…', (w - 200) / 2, 76, 200, 34, 17],
-      ['🔥', w - 44, 76, 34, 34, 17],
-    ]
-    const [text, l, tp, ww, hh, r] = poses[idx]
-    ch.textContent = text
-    if (!animate || !M?.animate) {
-      Object.assign(ch.style, { left: l + 'px', top: tp + 'px', width: ww + 'px', height: hh + 'px', borderRadius: r + 'px' })
-    } else {
-      M.animate(ch, { left: l + 'px', top: tp + 'px', width: ww + 'px', height: hh + 'px', borderRadius: r + 'px' }, { type: M.spring, bounce: .18, visualDuration: .42 })
-    }
-  }, [])
-
-  useEffect(() => {
-    if (kind === 'morph') {
-      applyMorph(cssRef.current, 0, false)
-      applyMorph(moRef.current, 0, false)
-    }
-  }, [kind, applyMorph])
-
-  const runDemo = () => {
-    const css = cssRef.current, mo = moRef.current
-    if (!css || !mo) return
-    if (kind === 'pop') {
-      stateRef.current.open = !stateRef.current.open
-      const open = stateRef.current.open
-      const c = css.firstChild, m = mo.firstChild
-      if (open) {
-        c.style.visibility = 'visible'
-        c.style.animation = 'none'
-        void c.offsetWidth
-        c.style.animation = 'atUpop .15s cubic-bezier(.2,.77,.22,1)'
-        m.style.visibility = 'visible'
-        if (M?.animate) M.animate(m, { opacity: [0, 1], scale: [.94, 1], y: [-6, 0] }, { type: M.spring, bounce: .3, visualDuration: .3 })
-      } else {
-        c.style.visibility = 'hidden'
-        if (M?.animate) M.animate(m, { opacity: 0, scale: .96, y: -4 }, { duration: .14 }).then(() => { if (!stateRef.current.open) m.style.visibility = 'hidden' })
-        else m.style.visibility = 'hidden'
-      }
-    } else if (kind === 'morph') {
-      stateRef.current.idx = (stateRef.current.idx + 1) % 3
-      applyMorph(css, stateRef.current.idx, false)
-      applyMorph(mo, stateRef.current.idx, true)
-    } else if (kind === 'list') {
-      const a = [...css.querySelectorAll('.at-ulist div')]
-      const b = [...mo.querySelectorAll('.at-ulist div')]
-      a.forEach(d2 => { d2.style.opacity = 0 })
-      b.forEach(d2 => { d2.style.opacity = 0 })
-      setTimeout(() => {
-        a.forEach(d2 => { d2.style.opacity = 1 })
-        if (M?.animate) M.animate(b, { opacity: [0, 1], y: [10, 0] }, { delay: M.stagger(0.05), type: M.spring, bounce: .2, visualDuration: .35 })
-        else b.forEach(d2 => { d2.style.opacity = 1 })
-      }, 150)
-    }
-  }
-
-  const stageBody = kind === 'pop'
-    ? <div className="at-upop" style={{ visibility: 'hidden' }}>语料详情<br /><span style={{ color: 'var(--faint)' }}>网页 · 少数派</span></div>
-    : kind === 'morph'
-      ? <div className="at-uframe"><div className="at-uchat" /></div>
-      : <div className="at-ulist">{Array.from({ length: 6 }, (_, i) => <div key={i} />)}</div>
-
-  return (
-    <div className="at-card">
-      <div className="at-compare">
-        <div>
-          <h4><b>现状</b>{leftNote}</h4>
-          <div className="at-mstage" ref={cssRef}>{stageBody}</div>
-        </div>
-        <div>
-          <h4><b style={{ color: 'var(--atlas-vendor)' }}>Motion</b>{rightNote}</h4>
-          <div className="at-mstage" ref={moRef}>{stageBody}</div>
-        </div>
-        <button type="button" className="at-replay" onClick={runDemo}>{btnLabel}</button>
-      </div>
-      <div className="at-cbody" style={{ cursor: 'default' }}>
-        <div className="at-ct"><b>{title}</b></div>
-      </div>
-      <div className="at-code">{code}</div>
     </div>
   )
 }
@@ -458,7 +417,9 @@ function ServiceGraph({ onOpen }) {
         })}
         {layout.nodes.map(n => {
           const p = layout.pos[n.id]
-          const cls = 'gnode' + (n.anon ? ' anon' : '') + (hovered === n.id ? ' on' : inDeps.has(n.id) ? ' dep' : outUsers.has(n.id) ? ' user' : '')
+          const brainKey = n.anon ? 'right' : (n.brain || A.serviceBrain?.[n.svc] || 'base')
+          const cls = 'gnode' + (n.anon ? ' anon' : ` brain-${brainKey}`) + (hovered === n.id ? ' on' : inDeps.has(n.id) ? ' dep' : outUsers.has(n.id) ? ' user' : '')
+          const stripeColor = brainKey === 'left' ? 'var(--atlas-adapt)' : brainKey === 'right' ? 'var(--atlas-own)' : 'var(--atlas-vendor)'
           return (
             <g
               key={n.id}
@@ -469,8 +430,9 @@ function ServiceGraph({ onOpen }) {
               onClick={() => onOpen(n.id)}
             >
               <rect width={layout.NW} height={layout.NH} rx="8" />
-              <text x="10" y="17">{n.name}</text>
-              <text className="sub" x="10" y="31">{n.anon ? `插件 · ${n.inject.length} 个依赖` : `ctx.${n.svc}`}</text>
+              <rect className="bbar" x="0" y="6" width="3.5" height={layout.NH - 12} rx="1.75" fill={stripeColor} />
+              <text x="12" y="17">{n.name}</text>
+              <text className="sub" x="12" y="31">{n.anon ? `插件 · ${n.inject.length} 个依赖` : `ctx.${n.svc}`}</text>
             </g>
           )
         })}
@@ -490,7 +452,9 @@ function RegionDeco({ id }) {
     case 'r-side-nav': return <><Wire x={8} y={12} w={70} h={15} /><Wire x={8} y={40} w={60} h={15} /><Wire x={8} y={68} w={64} h={15} /></>
     case 'r-side-spaces': return <>{[10, 20, 30, 46, 56, 66].map(y => <Wire key={y} x={y === 10 || y === 46 ? 6 : 14} y={y} w={y === 10 || y === 46 ? 50 : 70} h={4} />)}</>
     case 'r-side-user': return <><Wire x={8} y={30} w={14} h={40} r={99} /><Wire x={28} y={40} w={40} h={20} /></>
-    case 'r-tabs': return <><Wire x={38} y={26} w={13} h={48} r={6} /><Wire x={53} y={26} w={13} h={48} r={6} /><Wire x={94} y={30} w={3} h={40} /></>
+    case 'r-partner-dock': return <><Wire x={2} y={24} w={26} h={52} r={6} /><Wire x={30} y={24} w={26} h={52} r={6} /><Wire x={59} y={28} w={7} h={44} r={6} /><Wire x={91} y={26} w={6} h={48} r={6} /></>
+    case 'r-work-session': return <><Wire x={6} y={8} w={88} h={5} r={6} /><Wire x={6} y={20} w={64} h={8} r={8} /><Wire x={22} y={34} w={72} h={10} r={8} /><Wire x={6} y={50} w={80} h={16} r={10} style={{ background: 'var(--ok-bg)' }} /><Wire x={6} y={76} w={88} h={16} r={10} style={{ background: 'var(--panel)', border: '1px solid var(--line)', opacity: 1 }} /></>
+    case 'r-work-preview': return <><Wire x={12} y={8} w={76} h={84} r={12} style={{ background: 'var(--panel)', border: '1px solid var(--line)', opacity: 1 }} /><Wire x={22} y={18} w={46} h={7} />{[32, 41, 50, 59, 68].map(y => <Wire key={y} x={22} y={y} w={y % 2 ? 56 : 48} h={3} />)}<Wire x={50} y={79} w={16} h={7} r={6} /><Wire x={69} y={79} w={14} h={7} r={6} style={{ background: 'color-mix(in srgb,var(--point) 30%,var(--line))' }} /></>
     case 'r-home': return <><Wire x={45} y={10} w={10} h={16} r={99} style={{ background: 'color-mix(in srgb,var(--point) 30%,var(--line))' }} /><Wire x={5} y={46} w={90} h={44} r={12} style={{ background: 'var(--panel)', border: '1px solid var(--line)', opacity: 1 }} /></>
     case 'r-thread': return <><Wire x={30} y={12} w={64} h={6} /><Wire x={6} y={26} w={50} h={5} /><Wire x={6} y={35} w={80} h={4} /><Wire x={6} y={42} w={74} h={4} /><Wire x={6} y={54} w={86} h={28} r={8} style={{ background: 'var(--ok-bg)' }} /></>
     case 'r-floatbar': return <><Wire x={2} y={18} w={34} h={64} r={99} /><Wire x={56} y={18} w={42} h={64} r={99} /></>
@@ -498,10 +462,15 @@ function RegionDeco({ id }) {
     case 'r-spacefloat': return <Wire x={4} y={22} w={92} h={56} r={14} style={{ background: 'var(--panel)', border: '1px solid var(--line)', opacity: 1 }} />
     case 'r-library': return <><Wire x={6} y={8} w={88} h={4} r={6} />{[18, 36, 54, 72].map(y => <Wire key={y} x={6} y={y} w={88} h={14} r={12} style={{ background: 'var(--panel)', border: '1px solid var(--line)', opacity: 1 }} />)}</>
     case 'r-gallery': return <><Wire x={3} y={8} w={20} h={6} />{[0, 1, 2, 3].map(c => <Wire key={c} x={3 + c * 24} y={24} w={21} h={64} r={10} style={{ background: 'var(--pale)', opacity: 1 }} />)}</>
-    case 'r-atlas': return <><Wire x={3} y={16} w={28} h={10} /><Wire x={3} y={38} w={44} h={48} r={10} style={{ background: 'var(--pale)', opacity: 1 }} /><Wire x={51} y={38} w={46} h={48} r={10} style={{ background: 'var(--pale)', opacity: 1 }} /></>
     case 'r-browser': return <><Wire x={2} y={4} w={96} h={6} r={6} /><Wire x={0} y={12} w={40} h={0.8} style={{ background: 'var(--point)' }} /><Wire x={6} y={22} w={50} h={5} /><Wire x={6} y={32} w={86} h={3} /><Wire x={6} y={38} w={80} h={3} /></>
+    case 'r-artifact': return <><Wire x={2} y={4} w={96} h={6} r={6} /><Wire x={8} y={18} w={84} h={56} r={10} style={{ background: 'var(--pale)', border: '1px solid var(--line)', opacity: 1 }} /><Wire x={34} y={40} w={32} h={10} r={6} style={{ background: 'color-mix(in srgb,var(--atlas-vendor) 24%,var(--line))' }} /><Wire x={12} y={80} w={26} h={6} r={99} /><Wire x={42} y={80} w={22} h={6} r={99} /></>
     case 'r-overlays': return <>{[14, 30, 46, 62].map(y => <Wire key={y} x={8} y={y} w={70} h={9} />)}</>
     case 'r-settings': return <><Wire x={4} y={14} w={22} h={72} /><Wire x={32} y={16} w={50} h={8} /><Wire x={32} y={34} w={60} h={6} /><Wire x={32} y={48} w={56} h={6} /></>
+    case 'r-findbar': return <><Wire x={4} y={24} w={30} h={52} r={6} /><Wire x={38} y={24} w={30} h={52} r={6} /><Wire x={72} y={24} w={12} h={52} r={6} /></>
+    case 'r-splash': return <><Wire x={42} y={22} w={16} h={32} r={99} style={{ background: 'color-mix(in srgb,var(--point) 36%,var(--line))', opacity: 1 }} /><Wire x={34} y={66} w={32} h={8} /></>
+    case 'r-onboarding': return <><Wire x={26} y={14} w={48} h={72} r={12} style={{ background: 'var(--panel)', border: '1px solid var(--line)', opacity: 1 }} /><Wire x={36} y={30} w={28} h={9} /><Wire x={34} y={50} w={32} h={10} r={6} /><Wire x={38} y={68} w={24} h={10} r={6} style={{ background: 'color-mix(in srgb,var(--point) 30%,var(--line))' }} /></>
+    case 'r-cmdpal': return <><Wire x={12} y={14} w={76} h={16} r={6} style={{ background: 'var(--pale)', opacity: 1 }} />{[38, 54, 70].map(y => <Wire key={y} x={12} y={y} w={76} h={10} />)}</>
+    case 'r-capture-overlay': return <><Wire x={10} y={18} w={80} h={64} r={10} style={{ border: '1.5px dashed var(--point)', background: 'transparent', opacity: 1 }} /><Wire x={18} y={34} w={60} h={10} /><Wire x={18} y={52} w={46} h={10} /></>
     default: return null
   }
 }
@@ -513,7 +482,8 @@ function filesFor(e) {
   if (!e) return []
   if (e.kind === 'comp') return [[e.css, '样式'], [e.js, '结构 / 逻辑']].filter(x => x[0])
   if (e.kind === 'feature') return (e.files || []).map(f => [f, ''])
-  if (['svc', 'plugin', 'uiplugin', 'tool', 'skill', 'model'].includes(e.kind)) return [[e.file, '']]
+  if (['svc', 'plugin', 'uiplugin', 'tool', 'skill', 'model', 'store'].includes(e.kind)) return [[e.file, '']]
+  if (e.kind === 'brick') return e.files || []
   if (e.kind === 'motion') {
     const uniq = [...new Set((e.members || []).map(m => m.split(/\s+/)[0].replace(/:.*/, '')).filter(Boolean))]
     return uniq.map(f => [f.includes('/') ? f : 'web/' + f, ''])
@@ -522,44 +492,85 @@ function filesFor(e) {
   return e.files || []
 }
 
+function physicalScopeOf(e) {
+  if (!e) return ''
+  if (['region', 'comp', 'motion', 'token', 'mod', 'uiplugin'].includes(e.kind)) return '网页工作台（Web 前端界面进程）'
+  if (e.kind === 'shell') return e.role === 'dev' ? '开发与构建脚手架（日常运行期不驻留）' : '桌面外壳层（Electron 主进程 / 原生识字助手）'
+  if (e.kind === 'svc') return BRAIN_META[e.brain || A.serviceBrain?.[e.svc] || 'base']?.desc || '炉心后端（Hearth · Cordis 微内核）'
+  if (e.kind === 'plugin') return '炉心后端 · Cordis 垂直特性插件'
+  if (e.kind === 'tool' || e.kind === 'skill') return '炉心右半脑 · Noe 智能体工具与技能'
+  if (e.kind === 'model') return '外部世界接口 · 大模型推理通道'
+  if (e.kind === 'store') return '本地硬盘开放数据层（纯开放格式）'
+  if (e.kind === 'brick') return `全栈业务积木（${BRAIN_META[e.brain || 'base']?.label || '横跨前后端'}）`
+  if (e.kind === 'feature') return '端到端功能链路（前端 → IPC/noe-1 → 炉心）'
+  return '工程源码'
+}
+
 function anchorText(e) {
   if (!e) return ''
   const fl = filesFor(e).map(([f, n]) => f + (n ? ` (${n})` : '')).join('；')
-  const rel = e.kind === 'region' && e.parent && ALL[e.parent]
-    ? `\n属于：${ALL[e.parent].name} ${ALL[e.parent].term}`
-    : e.kind === 'feature'
-      ? `\n区域：${(e.regions || []).filter(r => ALL[r]).map(r => `${ALL[r].name} ${ALL[r].term}`).join('；')}${e.api?.length ? '\n接口：' + e.api.join(', ') : ''}`
-      : e.kind === 'comp'
-        ? `\n出现在：${(e.usedIn || []).filter(r => ALL[r]).map(r => `${ALL[r].name} ${ALL[r].term}`).join('；')}`
-        : e.kind === 'motion'
-          ? `\n参数：${e.dur} · ${e.curve}\n出处：${(e.members || []).slice(0, 8).join('；')}${(e.members?.length || 0) > 8 ? ` 等共 ${e.members.length} 处` : ''}`
-          : ''
-  return `[${e.name} · ${e.term || ''}]\n类别：${KIND[e.kind]} ｜ 血统：${A.LINE[e.line].name} ｜ 状态：${A.HEALTH[e.health]}${rel}\n文件：${fl || '—'}`
+  const scope = physicalScopeOf(e)
+  const relParts = []
+  if (e.kind === 'region' && e.parent && ALL[e.parent]) {
+    relParts.push(`属于：${ALL[e.parent].name} ${ALL[e.parent].term}`)
+  } else if (e.kind === 'feature') {
+    const regs = (e.regions || []).filter(r => ALL[r]).map(r => `${ALL[r].name} ${ALL[r].term}`).join('；')
+    if (regs) relParts.push(`界面区域：${regs}`)
+    if (e.api?.length) relParts.push(`通信接口：${e.api.join(', ')}`)
+    const svcs = (e.svc || []).filter(id => ALL[id]).map(id => `${ALL[id].name}(${ALL[id].term})`).join('；')
+    if (svcs) relParts.push(`炉心服务：${svcs}`)
+  } else if (e.kind === 'comp') {
+    const used = (e.usedIn || []).filter(r => ALL[r]).map(r => `${ALL[r].name} ${ALL[r].term}`).join('；')
+    if (used) relParts.push(`出现在：${used}`)
+  } else if (e.kind === 'motion') {
+    relParts.push(`参数：${e.dur} · ${e.curve}`)
+    relParts.push(`出处：${(e.members || []).slice(0, 8).join('；')}${(e.members?.length || 0) > 8 ? ` 等共 ${e.members.length} 处` : ''}`)
+  } else if (e.kind === 'plugin') {
+    if (e.rpcs?.length) relParts.push(`RPC 接口：${e.rpcs.join(', ')}`)
+    if (e.tools?.length) relParts.push(`Agent 工具：${e.tools.join(', ')}`)
+  } else if (e.kind === 'svc') {
+    if (e.inject?.length) relParts.push(`依赖 inject：${e.inject.join(', ')}`)
+  } else if (e.kind === 'brick') {
+    const frontNames = (e.uiPlugins || []).map(id => ALL[id]?.name).filter(Boolean)
+    const backNames = (e.kernelPlugins || []).map(id => ALL[id]?.name).filter(Boolean)
+    if (frontNames.length) relParts.push(`前端模块：${frontNames.join('、')}`)
+    if (backNames.length) relParts.push(`后端插件：${backNames.join('、')}`)
+  }
+  const rel = relParts.length ? '\n' + relParts.join('\n') : ''
+  return `[${e.name} · ${e.term || ''}]\n物理归属：${scope}\n类别：${KIND[e.kind]} ｜ 血统：${A.LINE[e.line].name} ｜ 状态：${A.HEALTH[e.health]}${rel}\n文件：${fl || '—'}`
 }
 
 /* =========================================================================
-   主视图组件：AtlasView
+   主视图组件：AtlasView（系统图鉴 2.0）
    ========================================================================= */
 export function AtlasView({ sidebarOpen, onToggleSidebar }) {
   const [tab, setTab] = useState('overview')
+  const [visualSub, setVisualSub] = useState('comp')       // 'comp' | 'motion' | 'token'
+  const [ledgerSub, setLedgerSub] = useState('health')     // 'health' | 'source' | 'files'
   const [openId, setOpenId] = useState(null)
+  const [lens, setLens] = useState('all')                  // 首页数据流透视透镜
   const [mapState, setMapState] = useState('desk')
+  const [canvasMode, setCanvasMode] = useState('work')     // 'work' | 'web' | 'artifact' | 'newtab'
+  const [activeOverlay, setActiveOverlay] = useState('')   // '' | overlay region id
+  const [showSubRegions, setShowSubRegions] = useState(true)
   const [mapHover, setMapHover] = useState(null)
+  const [featFilter, setFeatFilter] = useState('all')      // 'all' | 'left' | 'right' | 'front'
+  const [runtimeDetails, setRuntimeDetails] = useState({ tools: false, skills: false, models: false, mods: false, stores: false })
   const [fileSort, setFileSort] = useState('path')
   const [palOpen, setPalOpen] = useState(false)
   const [palQ, setPalQ] = useState('')
   const [palIdx, setPalIdx] = useState(0)
   const [theme, setTheme] = useState(() => document.documentElement.dataset.theme || 'ink')
-  const [liveFibers, setLiveFibers] = useState(null)
   const stageRef = useRef(null)
   const palInputRef = useRef(null)
+  const palListRef = useRef(null)
 
-  useEffect(() => {
-    if (tab !== 'runtime' || !noe.connected) return
-    let alive = true
-    noe.request('kernel.fibers').then(info => { if (alive) setLiveFibers(info) }).catch(() => {})
-    return () => { alive = false }
-  }, [tab])
+  const toggleTheme = useCallback(() => {
+    const next = document.documentElement.dataset.theme === 'night' ? 'ink' : 'night'
+    document.documentElement.dataset.theme = next
+    setTheme(next)
+    try { localStorage.setItem('noeflare.atlas.theme', next) } catch {}
+  }, [])
 
   // 同步应用主题（ink / night）到所有活标本 iframe
   useEffect(() => {
@@ -569,26 +580,89 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
     return () => ob.disconnect()
   }, [])
 
+  const locateRegionInMap = useCallback(regionId => {
+    const ov = (A.mapOverlays || []).find(o => o.id === regionId)
+    if (ov) {
+      setActiveOverlay(regionId)
+      return
+    }
+    setActiveOverlay('')
+    for (const s of A.mapStates) {
+      if ((s.boxes || []).some(b => b[0] === regionId)) {
+        setMapState(s.id)
+        return
+      }
+      if (s.canvasModes) {
+        for (const cm of s.canvasModes) {
+          if ((cm.boxes || []).some(b => b[0] === regionId)) {
+            setMapState(s.id)
+            setCanvasMode(cm.id)
+            return
+          }
+        }
+      }
+    }
+  }, [])
+
   const openEntity = useCallback(id => {
-    if (!ALL[id]) return
-    const targetTab = TAB_OF(ALL[id].kind)
+    const item = ALL[id]
+    if (!item) return
+    const targetTab = TAB_OF(item)
+    let scrollTarget = ''
     setOpenId(id)
-    if (targetTab !== tab) {
-      setTab(targetTab)
+    if (item.kind === 'region') {
+      locateRegionInMap(id)
+    } else if (item.kind === 'comp' || item.kind === 'motion' || item.kind === 'token') {
+      setVisualSub(item.kind)
+    } else if (item.kind === 'file') {
+      setLedgerSub('files')
+    } else if (item.kind === 'shell' && item.role === 'dev') {
+      setLedgerSub('health')
+    } else if (item.kind === 'tool') {
+      setRuntimeDetails(prev => prev.tools ? prev : { ...prev, tools: true })
+      scrollTarget = 'rt-tool'
+    } else if (item.kind === 'skill') {
+      setRuntimeDetails(prev => prev.skills ? prev : { ...prev, skills: true })
+      scrollTarget = 'rt-skill'
+    } else if (item.kind === 'model') {
+      setRuntimeDetails(prev => prev.models ? prev : { ...prev, models: true })
+      scrollTarget = 'rt-model'
+    } else if (item.kind === 'mod') {
+      setRuntimeDetails(prev => prev.mods ? prev : { ...prev, mods: true })
+      scrollTarget = 'rt-mod'
+    } else if (item.kind === 'store') {
+      setRuntimeDetails(prev => prev.stores ? prev : { ...prev, stores: true })
+      scrollTarget = 'rt-store'
+    } else if (item.kind === 'svc') {
+      scrollTarget = 'rt-svc'
+    } else if (item.kind === 'shell' && item.role !== 'dev') {
+      scrollTarget = 'rt-shell'
+    } else if (item.kind === 'brick') {
+      scrollTarget = 'rt-bricks'
+    }
+    if (targetTab !== tab) setTab(targetTab)
+    if (scrollTarget) {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        document.getElementById(scrollTarget)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }))
+    } else if (targetTab !== tab) {
       requestAnimationFrame(() => { if (stageRef.current) stageRef.current.scrollTop = 0 })
     }
-  }, [tab])
+  }, [tab, locateRegionInMap])
 
-  const switchTab = useCallback((nextTab, anchorId) => {
+  const switchTab = useCallback((nextTab, anchorId, sub) => {
     setTab(nextTab)
     setOpenId(null)
-    requestAnimationFrame(() => {
+    if (nextTab === 'visual' && sub) setVisualSub(sub)
+    if (nextTab === 'ledger' && sub) setLedgerSub(sub)
+    if (nextTab === 'feature' && anchorId) setFeatFilter('all')
+    requestAnimationFrame(() => requestAnimationFrame(() => {
       if (anchorId) {
         document.getElementById(anchorId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
       } else if (stageRef.current) {
         stageRef.current.scrollTop = 0
       }
-    })
+    }))
   }, [])
 
   // 搜索结果
@@ -612,9 +686,17 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
 
   useEffect(() => { setPalIdx(0) }, [palQ])
 
-  // 键盘快捷键（⌘K 搜索、Esc 关闭）
+  useEffect(() => {
+    if (!palOpen) return
+    const el = palListRef.current?.children?.[palIdx]
+    el?.scrollIntoView?.({ block: 'nearest' })
+  }, [palOpen, palIdx])
+
+  // 键盘快捷键（⌘K 搜索、Esc 关闭；尊重中文输入法 IME 与全局浮层优先级）
   useEffect(() => {
     const onKey = e => {
+      if (e.isComposing || e.keyCode === 229) return
+      if (!palOpen && document.querySelector('.nf-cmdpal-mask, [data-nf-dialog-open="true"], dialog[open], #menu')) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         e.stopPropagation()
@@ -643,131 +725,259 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
 
   const activeEntity = openId ? ALL[openId] : null
 
-  /* ---------- 9 个分页内容 ---------- */
+  /* ---------- 6 大分区内容（系统图鉴 2.0） ---------- */
   const renderOverview = () => {
-    const uiPluginCount = A.uiPlugins?.length || 0
-    const pluginCount = A.plugins?.length || 0
-    const svcCount = A.services.filter(s => !s.anon).length
-    const count = {
-      region: A.regions.length, comp: A.comps.length, motion: A.motions.length, token: A.tokens.colors.length,
-      feature: A.features.length, mod: A.mods.length, uiplugin: uiPluginCount, plugin: pluginCount, svc: svcCount,
-      tool: A.tools.length, skill: A.skills.length, model: A.models.length, shell: A.shells.length,
-    }
-    const unit = { token: '个颜色令牌' }
-    const anchor = { mod: 'rt-mod', uiplugin: 'rt-uiplugin', plugin: 'rt-plugin', svc: 'rt-svc', tool: 'rt-tool', skill: 'rt-skill', model: 'rt-model', shell: 'rt-shell' }
-    const checks = [
-      ['源文件', A.files.length - unownedFiles.length, A.files.length],
-      ['内核接口', A.API.length - uncoveredApis.length, A.API.length],
-      ['前端界面插件', uiPluginCount, uiPluginCount],
-      ['Cordis 内核插件', pluginCount, pluginCount],
-      ['内核底座服务', svcCount, svcCount],
-      ['Agent 工具', A.tools.length, A.tools.length],
-      ['CSS 过渡', transitionMembers, A.motionStats.transitions],
-      ['CSS 关键帧', keyframeMembers, A.motionStats.keyframes],
-    ]
-    const ents = Object.values(ALL).filter(e => e.kind !== 'file')
-    const lc = Object.fromEntries(Object.keys(A.LINE).map(l => [l, ents.filter(e => e.line === l).length]))
     const activeHotspots = (A.hotspots || []).filter(([id]) => ALL[id])
-    const invariants = (A.verifiedInvariants || []).filter(([id]) => ALL[id])
+    const allClean = activeHotspots.length === 0 && unownedFiles.length === 0 && uncoveredApis.length === 0
+    const lenses = A.flowLenses || []
+    const curLens = lenses.find(l => l.id === lens) || lenses[0] || { id: 'all', label: '全局结构', summary: '', active: [] }
+    const activeSet = new Set(curLens.active || [])
+    const isHi = key => curLens.id === 'all' || activeSet.has(key)
+    const cordisVer = A.upstream.find(u => u.name === 'Cordis')?.ver || '4.2.1'
+    const leftSvcs = A.services.filter(s => !s.anon && (s.brain || A.serviceBrain?.[s.svc]) === 'left')
+    const rightSvcs = A.services.filter(s => !s.anon && (s.brain || A.serviceBrain?.[s.svc]) === 'right')
+    const baseSvcs = A.services.filter(s => !s.anon && (s.brain || A.serviceBrain?.[s.svc] || 'base') === 'base')
 
     return (
       <>
-        <p className="at-lead">
-          NoefLare 遵循 <b>Agent = 大模型（全系 1M）+ Harness（@deepseek-ai/cordis 4.2 微内核 + 垂直特性插件）</b> 的四层清晰架构。每样东西只归入一个分类（左下的判定规则保证不重复），每个分类由构建脚本实时扫描代码做完整性校验（保证不遗漏）。<br />
-          指挥 AI 时：在这里找到条目 → 打开详情 → 点“复制定位信息” → 粘贴给 AI。
-        </p>
-
-        <div className="at-stack">
-          {A.LAYERS.map(L => (
-            <div className="at-layer" key={L.id}>
-              <div><h3>{L.name}</h3><p>{L.q}</p></div>
-              <div className="at-cats">
-                {L.cats.map(c => (
-                  <button type="button" className="at-catbtn" key={c} onClick={() => switchTab(A.CATS[c].tab, anchor[c])}>
-                    <b>{count[c]}</b>
-                    <span>{unit[c] || A.CATS[c].name}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="at-grid2" style={{ marginTop: 14 }}>
-          <div className="at-box">
-            <div className="at-sec-h"><h2>分类判定</h2><span>从上往下问，第一个“是”就是它的分类</span></div>
-            <div className="at-rule">
-              {Object.entries(A.CATS).map(([k, v]) => (
-                <React.Fragment key={k}>
-                  <span className="q">{v.rule}</span>
-                  <span className="a">{v.name}</span>
-                </React.Fragment>
-              ))}
-            </div>
+        {/* 1. 顶部健康状态胶囊条（平时报平安只占一行，真出问题才展开） */}
+        {allClean ? (
+          <div className="at-health-strip">
+            <span className="at-health-dot" />
+            <b>架构守护 {A.meta.guardCount || 17} / {A.meta.guardCount || 17} 全绿</b>
+            <span className="at-health-sep">·</span>
+            <span>{A.meta.fileCount} 个文件与 {A.API.length} 个接口 100% 归属</span>
+            <span style={{ flex: 1 }} />
+            <button type="button" className="at-chip" onClick={() => switchTab('ledger', null, 'health')}>
+              查看体检明细 →
+            </button>
           </div>
-
-          <div className="at-box">
-            <div className="at-sec-h"><h2>完整性校验</h2><span>每次 build:web 自动扫描代码生成</span></div>
-            {checks.map(([name, a, b]) => {
-              const warn = a < b
-              return (
-                <div className="at-check" key={name}>
-                  <span>{name}</span>
-                  <div className={'at-bar' + (warn ? ' warn' : '')}><i style={{ width: `${b ? (a / b) * 100 : 100}%` }} /></div>
-                  <span className={'n' + (warn ? ' warn' : '')}>{a} / {b}</span>
-                </div>
-              )
-            })}
+        ) : (
+          <div className="at-box at-alert-box">
+            <div className="at-sec-h" style={{ marginTop: 0 }}>
+              <h2 style={{ color: 'var(--point)' }}>⚠︎ 检测到待处理架构告警</h2>
+              <span>
+                {activeHotspots.length} 项热点 · {unownedFiles.length} 个未归属文件 · {uncoveredApis.length} 个未归属接口
+              </span>
+            </div>
+            {activeHotspots.slice(0, 5).map(([id, text], i) => (
+              <button type="button" className="at-hot" key={id + i} onClick={() => openEntity(id)}>
+                <span className="num">{i + 1}</span>
+                <span className="t">{text}</span>
+                <span className="go">{KIND[ALL[id].kind]} · {ALL[id].name} →</span>
+              </button>
+            ))}
             {(unownedFiles.length > 0 || uncoveredApis.length > 0) && (
-              <div className="at-note" style={{ marginTop: 10 }}>
+              <div className="at-note" style={{ marginTop: 8 }}>
                 <span>!</span>
                 <span>
-                  {unownedFiles.length > 0 && <>新文件尚未归属：{unownedFiles.map(f => f.path).join('、')}。 </>}
-                  {uncoveredApis.length > 0 && <>新接口尚未归属：{uncoveredApis.join('、')}。</>}
+                  {unownedFiles.length > 0 && <>未归属文件：{unownedFiles.map(f => f.path).join('、')}。 </>}
+                  {uncoveredApis.length > 0 && <>未归属接口：{uncoveredApis.join('、')}。</>}
                 </span>
               </div>
             )}
+          </div>
+        )}
 
-            <div className="at-sec-h" style={{ marginTop: 18 }}><h2>血统构成</h2><span>{ents.length} 个条目</span></div>
-            <div className="at-lbar">
-              {Object.keys(A.LINE).map(l => <i key={l} className={`at-l-${l}`} style={{ width: `${(lc[l] / ents.length) * 100}%` }} />)}
+        {/* 2. 数据流透视切换条 */}
+        <div className="at-lens-bar">
+          <span className="at-lens-label">透视数据流</span>
+          <div className="at-seg">
+            {lenses.map(l => (
+              <button type="button" key={l.id} aria-pressed={l.id === curLens.id} onClick={() => setLens(l.id)}>
+                {l.label}
+              </button>
+            ))}
+          </div>
+          <p className="at-lens-summary">{curLens.summary}</p>
+        </div>
+
+        {/* 3. 五大物理模块交互式活沙盘 */}
+        <div className={'at-bp' + (curLens.id !== 'all' ? ' is-filtered' : '')}>
+          {/* 模块 ① 桌面外壳层（包住 ② 和 ③） */}
+          <div className={'at-bp-shell' + (isHi('shell') ? ' hi' : ' dim')}>
+            <div className="at-bp-head">
+              <span className="at-bp-num">1</span>
+              <b>桌面外壳层</b>
+              <span className="at-bp-sub">Electron 主进程 + 系统原生识字进程（真正管窗口、权限、热键和子进程）</span>
+              <button type="button" className="at-bp-link" onClick={() => switchTab('runtime', 'rt-shell')}>查看外壳详情 →</button>
             </div>
-            <div className="at-legend">
-              {Object.keys(A.LINE).map(l => <span key={l}><span className={`at-ldot at-l-${l}`} />{A.LINE[l].name} {lc[l]}</span>)}
+            <div className="at-bp-chips">
+              {runtimeShells.map(sh => (
+                <button type="button" key={sh.id} className="at-bp-chip" onClick={() => openEntity(sh.id)}>
+                  <b>{sh.name}</b>
+                  <code>{sh.term.replace(/^electron\//, '')}</code>
+                </button>
+              ))}
             </div>
-            <p style={{ fontSize: 12, color: 'var(--muted)', marginTop: 10, lineHeight: 1.7 }}>
-              仓库共 {A.meta.totalLoc.toLocaleString()} 行源代码，其中启动画面为自家改编代码，其余为自研；{A.upstream.filter(u => u.kind === 'vendor').length} 个成熟方案以锁定依赖引入。
-            </p>
+
+            {/* 模块 ② 网页工作台 */}
+            <div className={'at-bp-box at-bp-web' + (isHi('web') ? ' hi' : ' dim')}>
+              <div className="at-bp-head">
+                <span className="at-bp-num">2</span>
+                <b>网页工作台（Web 前端界面进程）</b>
+                <span className="at-bp-sub">React 19 + TypeScript + Radix UI + Tiptap 3 + {A.uiPlugins?.length || 8} 个界面插件</span>
+                <button type="button" className="at-bp-link" onClick={() => switchTab('map')}>打开界面地图 →</button>
+              </div>
+              <div className="at-bp-miniwindow">
+                <button type="button" className="at-mw-col side" onClick={() => openEntity('r-sidebar')}>
+                  <strong>侧边栏</strong>
+                  <small>新建创作 · 作品/语料/自动化 · 伙伴 Noe · 创作区</small>
+                </button>
+                <button type="button" className="at-mw-col chat" onClick={() => openEntity('r-chat')}>
+                  <strong>伙伴交流视图</strong>
+                  <small>Noe 独立对话 · 可选右侧多标签面板（浏览器 / 产物预览）</small>
+                </button>
+                <button type="button" className="at-mw-col canvas" onClick={() => openEntity('r-studio')}>
+                  <strong>独立创作页</strong>
+                  <small>全宽写作台 · 左侧临时会话抽屉 · 右侧悬浮语料匣</small>
+                </button>
+              </div>
+              <div className="at-bp-footer-links">
+                <button type="button" className="at-chip" onClick={() => switchTab('visual', null, 'comp')}>{A.comps.length} 个复用组件</button>
+                <button type="button" className="at-chip" onClick={() => switchTab('visual', null, 'motion')}>{A.motions.length} 族动效规范</button>
+                <button type="button" className="at-chip" onClick={() => switchTab('visual', null, 'token')}>{A.tokens.colors.length} 个颜色令牌</button>
+                <button type="button" className="at-chip" onClick={() => openEntity('r-partner-dock')}>右侧多标签面板</button>
+                <button type="button" className="at-chip" onClick={() => openEntity('r-work-session')}>稿件会话抽屉</button>
+                <button type="button" className="at-chip" onClick={() => openEntity('r-library')}>悬浮语料匣</button>
+                <button type="button" className="at-chip" onClick={() => openEntity('md-layout-engine')}>{A.mods.find(m => m.id === 'md-layout-engine')?.name || '伙伴与创作页分栏引擎'}</button>
+              </div>
+            </div>
+
+            {/* 唯一内部传话管道 */}
+            <button
+              type="button"
+              className={'at-bp-pipe-h' + (isHi('pipe-ipc') ? ' hi' : ' dim')}
+              onClick={() => switchTab('runtime', 'rt-bus')}
+            >
+              <span className="at-pipe-arrow">⇅</span>
+              <b>内部唯一传话管道</b>
+              <span className="at-term">Electron IPC（{A.ipc?.ops?.length || 0} ops · 白名单安检）</span>
+              <span className="at-pipe-sep">⇄</span>
+              <span className="at-term">JSON-RPC noe/1（{A.API.length} 接口 · 反向审批）</span>
+            </button>
+
+            {/* 模块 ③ 炉心后端 */}
+            <div className="at-bp-hearth">
+              <div className="at-bp-head">
+                <span className="at-bp-num">3</span>
+                <b>炉心后端（Hearth 独立 Node 子进程）</b>
+                <span className="at-bp-sub">直接插在原版 @deepseek-ai/cordis {cordisVer} 底板上（未魔改），负责依赖装配与热拔插</span>
+                <button type="button" className="at-bp-link" onClick={() => switchTab('runtime')}>进入内核与外壳 →</button>
+              </div>
+
+              <div className="at-bp-brains">
+                {/* 左半脑 */}
+                <div className={'at-brain-card left' + (isHi('hearth-left') ? ' hi' : ' dim')}>
+                  <div className="at-brain-head">
+                    <b>左半脑 · 本地创作数据底座</b>
+                    <span className="at-pill ok">断网可用</span>
+                  </div>
+                  <p>管文件夹、Markdown 段落读写、历史快照、SQLite 搜索与语料原话核查。</p>
+                  <div className="at-bp-chips tight">
+                    {leftSvcs.map(s => (
+                      <button type="button" key={s.id} className="at-bp-chip mini" onClick={() => openEntity(s.id)}>
+                        {s.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 右半脑 */}
+                <div className={'at-brain-card right' + (isHi('hearth-right') ? ' hi' : ' dim')}>
+                  <div className="at-brain-head">
+                    <b>右半脑 · Noe 智能体引擎</b>
+                    <span className="at-pill">{A.tools.length} 工具{A.skills.length > 0 ? ` · ${A.skills.length} 技能` : ''}</span>
+                  </div>
+                  <p>管推理循环、工具调用、词级修改提案、记忆技能、子智能体、定时巡检与动态扩展。</p>
+                  <div className="at-bp-chips tight">
+                    {rightSvcs.slice(0, 7).map(s => (
+                      <button type="button" key={s.id} className="at-bp-chip mini" onClick={() => openEntity(s.id)}>
+                        {s.name}
+                      </button>
+                    ))}
+                    <button type="button" className="at-bp-chip mini more" onClick={() => switchTab('runtime', 'rt-svc')}>
+                      +{Math.max(0, rightSvcs.length - 7)} 服务 / {baseSvcs.length} 基座
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className="at-bp-base-row">
+                <span>通信与安全基座：</span>
+                {baseSvcs.map(s => (
+                  <button type="button" key={s.id} className="at-chip" onClick={() => openEntity(s.id)}>{s.name}</button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* 底部双分支连线 */}
+          <div className="at-bp-branches">
+            <div className={'at-bp-branch-line' + (isHi('pipe-disk') ? ' hi' : ' dim')}>
+              <span>↕ 纯本地透明读写（不绑架数据）</span>
+            </div>
+            <div className={'at-bp-branch-line' + (isHi('pipe-ext') ? ' hi' : ' dim')}>
+              <span>↕ HTTPS 流式 API / Stdio &amp; HTTP</span>
+            </div>
+          </div>
+
+          {/* 模块 ④ & ⑤ */}
+          <div className="at-bp-bottom">
+            <div className={'at-bp-box at-bp-disk' + (isHi('disk') ? ' hi' : ' dim')}>
+              <div className="at-bp-head">
+                <span className="at-bp-num">4</span>
+                <b>本地硬盘开放数据层</b>
+                <span className="at-bp-sub">{A.stores?.length || 12} 类文件</span>
+              </div>
+              <div className="at-disk-split">
+                <button type="button" className="at-disk-col" onClick={() => openEntity('st-catalog')}>
+                  <strong>工作区文件夹</strong>
+                  <span>纯 <code>.md</code> 稿件（用别的软件也能直接看）</span>
+                  <span>隐藏目录 <code>.noeflare/</code>：会话日志、快照、SQLite 索引</span>
+                </button>
+                <button type="button" className="at-disk-col" onClick={() => openEntity('st-corpus')}>
+                  <strong>系统应用支持目录</strong>
+                  <span>全局语料 <code>corpus.json</code>、文风 <code>profile.md</code></span>
+                  <span>设置、Token 账本、钥匙串加密密钥</span>
+                </button>
+              </div>
+              <div className="at-bp-footnote">外围手机版桥接器也通过直接读写这两个本地目录同步数据。</div>
+            </div>
+
+            <div className={'at-bp-box at-bp-ext' + (isHi('ext') ? ' hi' : ' dim')}>
+              <div className="at-bp-head">
+                <span className="at-bp-num">5</span>
+                <b>外部世界接口</b>
+                <span className="at-bp-sub">仅按需从炉心发出</span>
+              </div>
+              <div className="at-bp-chips tight">
+                {A.models.map(m => (
+                  <button type="button" key={m.id} className="at-bp-chip mini" onClick={() => openEntity(m.id)}>
+                    {m.name}
+                  </button>
+                ))}
+                <button type="button" className="at-bp-chip mini" onClick={() => openEntity('s-mcp')}>
+                  外部 MCP 工具服务（可选）
+                </button>
+                <button type="button" className="at-bp-chip mini" onClick={() => openEntity('s-extensions')}>
+                  本地 plugins/*.mjs 扩展
+                </button>
+              </div>
+              <div className="at-bp-footnote">模型均走 OpenAI 兼容端点；不配外部 MCP 时完全零第三方后台连接。</div>
+            </div>
           </div>
         </div>
 
-        <div className="at-box" style={{ marginTop: 14 }}>
-          {activeHotspots.length > 0 ? (
-            <>
-              <div className="at-sec-h"><h2>建议优先处理</h2><span>动态扫描发现的 {activeHotspots.length} 项架构或一致性风险</span></div>
-              {activeHotspots.map(([id, text], i) => (
-                <button type="button" className="at-hot" key={id + i} onClick={() => openEntity(id)}>
-                  <span className="num">{i + 1}</span>
-                  <span className="t">{text}</span>
-                  <span className="go">{KIND[ALL[id].kind]} · {ALL[id].name} →</span>
-                </button>
-              ))}
-            </>
-          ) : (
-            <>
-              <div className="at-sec-h">
-                <h2>架构健康动态扫描</h2>
-                <span style={{ color: 'var(--ok-fg)', fontWeight: 560 }}>✓ 0 项待修复硬伤 · 14 项实时守护检查全部通过</span>
-              </div>
-              {invariants.map(([id, text], i) => (
-                <button type="button" className="at-hot" key={id + i} onClick={() => openEntity(id)}>
-                  <span className="num" style={{ background: 'var(--ok-bg)', color: 'var(--ok-fg)' }}>✓</span>
-                  <span className="t">{text}</span>
-                  <span className="go">{KIND[ALL[id].kind]} · {ALL[id].name} →</span>
-                </button>
-              ))}
-            </>
-          )}
+        {/* 4. 按创作阶段快查链路 */}
+        <div className="at-stage-strip">
+          <span className="at-lens-label">按创作阶段查链路</span>
+          <div className="at-stepper" style={{ margin: 0 }}>
+            {A.STAGES.map(([k, n]) => (
+              <button type="button" key={k} onClick={() => switchTab('feature', 'st-' + k)}>
+                {n} · {A.features.filter(f => f.stage === k).length}
+              </button>
+            ))}
+          </div>
         </div>
       </>
     )
@@ -775,29 +985,107 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
 
   const renderMap = () => {
     const S = A.mapStates.find(s => s.id === mapState) || A.mapStates[0]
-    const ids = S.boxes.map(b => b[0])
-    const num = Object.fromEntries(ids.map((id, i) => [id, i + 1]))
+    const activeCanvas = S.canvasModes
+      ? (S.canvasModes.find(cm => cm.id === canvasMode) || S.canvasModes[0])
+      : null
+    const rawBoxes = [...(S.boxes || []), ...(activeCanvas?.boxes || [])]
+    const visibleBoxes = showSubRegions ? rawBoxes : rawBoxes.filter(([id]) => !ALL[id]?.parent)
+    // 生成层级编号（顶层 1, 2, 3；子区域 1.1, 1.2）
+    const numMap = {}
+    let topIdx = 0
+    const childCount = {}
+    for (const [id] of rawBoxes) {
+      const r = ALL[id]
+      if (!r?.parent) {
+        topIdx += 1
+        numMap[id] = String(topIdx)
+      }
+    }
+    for (const [id] of rawBoxes) {
+      const r = ALL[id]
+      if (r?.parent) {
+        const pNum = numMap[r.parent] || ''
+        childCount[r.parent] = (childCount[r.parent] || 0) + 1
+        numMap[id] = pNum ? `${pNum}.${childCount[r.parent]}` : String(childCount[r.parent])
+      }
+    }
+    const curOverlay = activeOverlay ? (A.mapOverlays || []).find(ov => ov.id === activeOverlay) : null
+
     return (
       <>
         <p className="at-lead">
-          按产品真实布局画出的区域图。每块都用代码里的 <b>DOM id / class</b> 作为术语——把术语交给 AI，它可以直接在代码里搜到。切换上方状态查看不同场景，点击任意区域看详情。
+          按产品<b>真实互斥布局</b>画出的窗口图——不再把多个标签页或浮层硬塞成假拼盘。每块标注代码里的 <b>DOM id / class</b>，点任意区域即可在右侧复制定位信息给 AI。
         </p>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12, flexWrap: 'wrap' }}>
+
+        {/* 第一排：5 个真实主窗口状态 + 子框显示开关 */}
+        <div className="at-map-controls">
           <div className="at-seg">
             {A.mapStates.map(s => (
-              <button type="button" key={s.id} aria-pressed={s.id === S.id} onClick={() => setMapState(s.id)}>{s.name}</button>
+              <button
+                type="button"
+                key={s.id}
+                aria-pressed={s.id === S.id}
+                onClick={() => { setMapState(s.id); setActiveOverlay('') }}
+              >
+                {s.name}
+              </button>
             ))}
           </div>
-          <span style={{ fontSize: 12, color: 'var(--faint)' }}>{S.note}</span>
+          <label className="at-map-toggle">
+            <input type="checkbox" checked={showSubRegions} onChange={e => setShowSubRegions(e.target.checked)} />
+            <span>显示内部子框</span>
+          </label>
+          <span className="at-map-note">{activeCanvas ? activeCanvas.note : S.note}</span>
         </div>
+
+        {/* 第二排：若为分栏工作台，切换右侧互斥画布标签；外加全局叠加浮层预览 */}
+        <div className="at-map-subcontrols">
+          {S.canvasModes && (
+            <div className="at-map-ctrl-group">
+              <span className="at-lens-label">右侧画布标签</span>
+              <div className="at-seg">
+                {S.canvasModes.map(cm => (
+                  <button
+                    type="button"
+                    key={cm.id}
+                    aria-pressed={cm.id === activeCanvas?.id}
+                    onClick={() => { setCanvasMode(cm.id); setActiveOverlay('') }}
+                  >
+                    {cm.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="at-map-ctrl-group">
+            <span className="at-lens-label">叠加浮层预览</span>
+            <div className="at-seg">
+              <button type="button" aria-pressed={!activeOverlay} onClick={() => setActiveOverlay('')}>无</button>
+              {(A.mapOverlays || []).map(ov => (
+                <button
+                  type="button"
+                  key={ov.id}
+                  aria-pressed={activeOverlay === ov.id}
+                  onClick={() => setActiveOverlay(ov.id)}
+                >
+                  {ov.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
         <div className="at-mapwrap">
           <div className="at-window">
             <div className="at-lights"><i /><i /><i /></div>
-            {S.boxes.map(([id, x, y, w, h]) => {
+            {visibleBoxes.map(([id, x, y, w, h]) => {
               const r = ALL[id]
               if (!r) return null
-              const over = S.id === 'layers' && (id === 'r-overlays' || id === 'r-settings')
-              const cls = 'at-rbox' + (over ? ' over' : r.parent ? ' child' : (id === 'r-sidebar' || id === 'r-tabs') ? ' top' : '') + (mapHover === id || openId === id ? ' hi' : '')
+              const isCompact = h <= 9 || (Boolean(r.parent) && w <= 19)
+              const cls = 'at-rbox'
+                + (r.parent ? ' child' : (id === 'r-sidebar' || id === 'r-partner-dock') ? ' top' : '')
+                + (isCompact ? ' compact' : '')
+                + (mapHover === id || openId === id ? ' hi' : '')
               return (
                 <div
                   key={id}
@@ -810,15 +1098,41 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
                 >
                   <RegionDeco id={id} />
                   <span className="at-lab">
-                    <span className="n">{num[id]}</span>
+                    <span className="n">{numMap[id]}</span>
                     {r.name} <code>{r.term}</code>
                   </span>
                 </div>
               )
             })}
+
+            {curOverlay && ALL[curOverlay.id] && (
+              <>
+                <div className="at-window-backdrop" onClick={() => setActiveOverlay('')} />
+                <div
+                  className={'at-rbox overlay-live' + (mapHover === curOverlay.id || openId === curOverlay.id ? ' hi' : '')}
+                  data-open={curOverlay.id}
+                  style={{
+                    left: `${curOverlay.box[0]}%`,
+                    top: `${curOverlay.box[1]}%`,
+                    width: `${curOverlay.box[2]}%`,
+                    height: `${curOverlay.box[3]}%`,
+                  }}
+                  onMouseEnter={() => setMapHover(curOverlay.id)}
+                  onMouseLeave={() => setMapHover(null)}
+                  onClick={e => { e.stopPropagation(); openEntity(curOverlay.id) }}
+                >
+                  <RegionDeco id={curOverlay.id} />
+                  <span className="at-lab">
+                    <span className="n" style={{ background: 'var(--point)' }}>浮</span>
+                    {ALL[curOverlay.id].name} <code>{ALL[curOverlay.id].term}</code>
+                  </span>
+                </div>
+              </>
+            )}
           </div>
+
           <div className="at-maplist">
-            {ids.map(id => {
+            {visibleBoxes.map(([id]) => {
               const r = ALL[id]
               if (!r) return null
               return (
@@ -830,11 +1144,23 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
                   onMouseLeave={() => setMapHover(null)}
                   onClick={() => openEntity(id)}
                 >
-                  <span className="n">{num[id]}</span>
+                  <span className="n">{numMap[id]}</span>
                   <span><b>{r.name}</b><span className="at-term">{r.term}</span></span>
                 </button>
               )
             })}
+            {curOverlay && ALL[curOverlay.id] && (
+              <button
+                type="button"
+                className={'at-mrow overlay-row' + (mapHover === curOverlay.id || openId === curOverlay.id ? ' hi' : '')}
+                onMouseEnter={() => setMapHover(curOverlay.id)}
+                onMouseLeave={() => setMapHover(null)}
+                onClick={() => openEntity(curOverlay.id)}
+              >
+                <span className="n" style={{ background: 'var(--point)' }}>浮</span>
+                <span><b>{ALL[curOverlay.id].name}</b><span className="at-term">{ALL[curOverlay.id].term}</span></span>
+              </button>
+            )}
           </div>
         </div>
       </>
@@ -972,34 +1298,6 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
             )
           })}
         </div>
-
-        <div className="at-sec-h"><h2>用 Motion 升级（对比演示）</h2><span>左边是现状，右边由本地内置的 Motion 12.43.0 驱动</span></div>
-        <div className="at-cards" style={{ gridTemplateColumns: '1fr' }}>
-          <MotionUpgradeDemo
-            kind="pop"
-            title="浮层的出现与关闭"
-            leftNote="出现有 .15s 动画，关闭时直接消失"
-            rightNote="出现和关闭都有弹簧动画，中途可打断"
-            btnLabel="打开 / 关闭"
-            code={`// React（产品用的就是 React）\nimport { motion, AnimatePresence } from 'motion/react'\n<AnimatePresence>\n  {open && <motion.div initial={{ opacity: 0, scale: .96 }} animate={{ opacity: 1, scale: 1 }}\n                       exit={{ opacity: 0, scale: .96 }} transition={{ type: 'spring', bounce: .25 }} />}\n</AnimatePresence>`}
-          />
-          <MotionUpgradeDemo
-            kind="morph"
-            title="对话区 / 浮动输入条形态切换"
-            leftNote="三种形态直接替换"
-            rightNote="位置、大小、圆角连续过渡"
-            btnLabel="切换形态"
-            code={`// 给元素加一个 layout 属性，形态变了它会自动补间\n<motion.div layout transition={{ type: 'spring', bounce: .2 }} className={mode} />`}
-          />
-          <MotionUpgradeDemo
-            kind="list"
-            title="列表入场（语料、文章库加载时）"
-            leftNote="一次性全部出现"
-            rightNote="依次错开 50ms 浮入"
-            btnLabel="重新加载"
-            code={`import { animate, stagger } from 'motion'\nanimate(items, { opacity: [0, 1], y: [8, 0] }, { delay: stagger(0.05) })`}
-          />
-        </div>
       </>
     )
   }
@@ -1036,7 +1334,7 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
               ))}
             </div>
             <p style={{ fontSize: 12, color: 'var(--muted)', marginTop: 10, lineHeight: 1.7 }}>
-              目前全部写死，11 / 11.5 / 12 / 12.5 / 13 / 13.5 挤在 2.5px 范围里。建议收敛为 6 档：11 · 12 · 13 · 15 · 18 · 24。
+              以上为产品 CSS 实测高频字号（共 {T.fontSizes.length} 档取值），后续可按需逐步收敛至语义阶梯。
             </p>
           </div>
           <div className="at-box">
@@ -1067,8 +1365,8 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
           <div className="at-box">
             <div className="at-sec-h"><h2>写死在令牌之外的值</h2><span>令牌被引用 {T.hard.varUses} 次</span></div>
             <div className="at-statrow" style={{ gridTemplateColumns: '1fr 1fr' }}>
-              <div className="at-stat warn"><b>{T.hard.hex}</b><span>处十六进制颜色</span></div>
-              <div className="at-stat warn"><b>{T.hard.rgba}</b><span>处 rgba 颜色</span></div>
+              <div className={'at-stat' + (T.hard.hex > 0 ? ' warn' : '')}><b>{T.hard.hex}</b><span>处十六进制颜色</span></div>
+              <div className="at-stat"><b>{T.hard.rgba}</b><span>处 rgba 半透明/阴影</span></div>
             </div>
             <table className="at-table" style={{ marginTop: 12 }}>
               <colgroup><col style={{ width: 96 }} /><col style={{ width: 54 }} /><col /></colgroup>
@@ -1077,7 +1375,7 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
                   <tr key={v}>
                     <td><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 3, background: v, border: '1px solid var(--line)', marginRight: 6, verticalAlign: -1 }} /><span className="f">{v}</span></td>
                     <td>{n} 处</td>
-                    <td>{t}</td>
+                    <td className="f">{t}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1088,50 +1386,116 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
     )
   }
 
-  const renderFeature = () => (
-    <>
-      <p className="at-lead">
-        按创作流程排列的全部功能。每个功能写清楚：从哪进入、出现在哪个区域、前端哪个文件、调用了哪些内核接口。<b>内核的 {A.API.length} 个接口有 {A.API.length - uncoveredApis.length} 个能在下表找到归属</b>。AI 相关功能标注了 Shape of AI 的交互模式名。
-      </p>
-      <div className="at-stepper">
-        {A.STAGES.map(([k, n]) => (
-          <button type="button" key={k} onClick={() => document.getElementById('st-' + k)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
-            {n} · {A.features.filter(f => f.stage === k).length}
-          </button>
-        ))}
-      </div>
-      {A.STAGES.map(([k, n]) => {
-        const list = A.features.filter(f => f.stage === k)
-        return (
-          <React.Fragment key={k}>
-            <div className="at-sec-h" id={'st-' + k}><h2>{n}</h2><span>{list.length} 个功能</span></div>
+  const renderFeature = () => {
+    const brainOfFeature = f => {
+      const svcs = (f.svc || []).map(id => ALL[id]).filter(Boolean)
+      if (!svcs.length) return 'front'
+      const brains = svcs.map(s => s.brain || A.serviceBrain?.[s.svc] || 'base')
+      if (brains.includes('right')) return 'right'
+      if (brains.includes('left')) return 'left'
+      return 'front'
+    }
+    const matchesFilter = f => {
+      if (featFilter === 'all') return true
+      return brainOfFeature(f) === featFilter
+    }
+    const leftCount = A.features.filter(f => brainOfFeature(f) === 'left').length
+    const rightCount = A.features.filter(f => brainOfFeature(f) === 'right').length
+    const frontCount = A.features.filter(f => brainOfFeature(f) === 'front').length
+    return (
+      <>
+        <p className="at-lead">
+          按创作流程排列的全部 {A.features.length} 项端到端功能。每一行都打通 <b>界面入口 → 通信接口（RPC）→ 炉心双脑服务</b>（<b>{A.API.length} 个内核接口已归属 {A.API.length - uncoveredApis.length} 个</b>）。
+        </p>
+        <div className="at-map-controls" style={{ marginBottom: 10 }}>
+          <div className="at-seg">
+            <button type="button" aria-pressed={featFilter === 'all'} onClick={() => setFeatFilter('all')}>全部 {A.features.length}</button>
+            <button type="button" aria-pressed={featFilter === 'left'} onClick={() => setFeatFilter('left')}>左脑 · 文稿与语料 {leftCount}</button>
+            <button type="button" aria-pressed={featFilter === 'right'} onClick={() => setFeatFilter('right')}>右脑 · Noe 智能体 {rightCount}</button>
+            <button type="button" aria-pressed={featFilter === 'front'} onClick={() => setFeatFilter('front')}>纯前端与外壳 {frontCount}</button>
+          </div>
+          <div className="at-stepper" style={{ margin: 0 }}>
+            {A.STAGES.map(([k, n]) => (
+              <button type="button" key={k} onClick={() => document.getElementById('st-' + k)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+                {n} · {A.features.filter(f => f.stage === k && matchesFilter(f)).length}
+              </button>
+            ))}
+          </div>
+        </div>
+        {A.STAGES.map(([k, n]) => {
+          const list = A.features.filter(f => f.stage === k && matchesFilter(f))
+          if (!list.length) return null
+          return (
+            <React.Fragment key={k}>
+              <div className="at-sec-h" id={'st-' + k}><h2>{n}</h2><span>{list.length} 个功能</span></div>
+              <table className="at-table">
+                <colgroup><col style={{ width: '27%' }} /><col style={{ width: '16%' }} /><col style={{ width: '22%' }} /><col style={{ width: '18%' }} /><col style={{ width: '17%' }} /></colgroup>
+                <thead><tr><th>功能与入口</th><th>界面区域</th><th>通信接口（RPC）</th><th>炉心双脑服务</th><th>文件与 AI 模式</th></tr></thead>
+                <tbody>
+                  {list.map(f => {
+                    const bf = brainOfFeature(f)
+                    return (
+                      <tr key={f.id} className="click" onClick={() => openEntity(f.id)}>
+                        <td>
+                          <b>
+                            {f.name}{' '}
+                            {bf !== 'front' && <span className={`at-brain-tag ${bf}`}>{BRAIN_META[bf].short}</span>}
+                            {f.line !== 'own' && <Badge line={f.line} />}
+                          </b>
+                          <span className="key">{f.key}</span>
+                          <div className="desc">{f.what}</div>
+                        </td>
+                        <td><div className="chips">{f.regions.map(r => <EntityChip key={r} id={r} onOpen={openEntity} />)}</div></td>
+                        <td><div className="chips">{f.api.length ? f.api.map(a => <span key={a} className="at-chip api">{a}</span>) : <span style={{ color: 'var(--faint)' }}>纯前端 / 外壳</span>}</div></td>
+                        <td>
+                          <div className="chips">
+                            {(f.svc || []).length ? f.svc.map(sid => {
+                              const sv = ALL[sid]
+                              if (!sv) return null
+                              return <EntityChip key={sid} id={sid} onOpen={openEntity} />
+                            }) : <span style={{ color: 'var(--faint)' }}>—</span>}
+                          </div>
+                        </td>
+                        <td>
+                          <div className="chips">
+                            {f.soai && <ExtChip href={soaiUrl(f.soai)} label={soaiName(f.soai)} />}
+                            {f.files.slice(0, 2).map(p => <span key={p} className="at-chip api">{p.split('/').pop()}</span>)}
+                            {f.files.length > 2 && <span style={{ fontSize: 11, color: 'var(--faint)' }}>+{f.files.length - 2}</span>}
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </React.Fragment>
+          )
+        })}
+        {(A.shortcuts?.length || 0) > 0 && (
+          <>
+            <div className="at-sec-h" id="st-shortcuts"><h2>全局快捷键矩阵</h2><span>{A.shortcuts.length} 组快捷键 · ⌘K 为侧边栏/图鉴上下文搜索，⇧⌘P 为全局命令面板</span></div>
             <table className="at-table">
-              <colgroup><col style={{ width: '27%' }} /><col style={{ width: '15%' }} /><col style={{ width: '19%' }} /><col style={{ width: '25%' }} /><col style={{ width: '14%' }} /></colgroup>
-              <thead><tr><th>功能</th><th>在哪</th><th>前端文件</th><th>内核接口</th><th>AI 交互模式</th></tr></thead>
+              <colgroup><col style={{ width: 120 }} /><col /><col style={{ width: 220 }} /></colgroup>
+              <thead><tr><th>快捷键</th><th>作用</th><th>监听位置</th></tr></thead>
               <tbody>
-                {list.map(f => (
-                  <tr key={f.id} className="click" onClick={() => openEntity(f.id)}>
-                    <td>
-                      <b>{f.name} {f.line !== 'own' && <Badge line={f.line} />}</b>
-                      <span className="key">{f.key}</span>
-                      <div className="desc">{f.what}</div>
-                    </td>
-                    <td><div className="chips">{f.regions.map(r => <EntityChip key={r} id={r} onOpen={openEntity} />)}</div></td>
-                    <td><div className="chips">{f.files.map(p => <span key={p} className="at-chip api">{p.replace(/^web\/|^electron\/|^hearth\/src\//, '')}</span>)}</div></td>
-                    <td><div className="chips">{f.api.length ? f.api.map(a => <span key={a} className="at-chip api">{a}</span>) : <span style={{ color: 'var(--faint)' }}>纯前端</span>}</div></td>
-                    <td>{f.soai ? <ExtChip href={soaiUrl(f.soai)} label={soaiName(f.soai)} /> : <span style={{ color: 'var(--faint)' }}>—</span>}</td>
-                  </tr>
+                {A.shortcuts.map(([k, desc, owner]) => (
+                  <tr key={k}><td><span className="at-term">{k}</span></td><td>{desc}</td><td className="f">{owner}</td></tr>
                 ))}
               </tbody>
             </table>
-          </React.Fragment>
-        )
-      })}
-    </>
-  )
+          </>
+        )}
+      </>
+    )
+  }
 
   const renderRuntime = () => {
-    const maxLoc = Math.max(1088, ...A.mods.map(m => m.loc || 0), ...A.shells.map(s => s.loc || 0))
+    const svcList = A.services.filter(s => !s.anon)
+    const leftSvcs = svcList.filter(s => (s.brain || A.serviceBrain?.[s.svc]) === 'left')
+    const rightSvcs = svcList.filter(s => (s.brain || A.serviceBrain?.[s.svc]) === 'right')
+    const baseSvcs = svcList.filter(s => (s.brain || A.serviceBrain?.[s.svc] || 'base') === 'base')
+    const maxLoc = Math.max(800, ...A.mods.map(m => m.loc || 0), ...runtimeShells.map(s => s.loc || 0))
+    const toggleDetail = key => setRuntimeDetails(prev => ({ ...prev, [key]: !prev[key] }))
     const MiniCard = ({ e }) => (
       <button type="button" className="at-mc" onClick={() => openEntity(e.id)}>
         <span className="at-ct">
@@ -1149,118 +1513,380 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
         )}
       </button>
     )
-    const cordisVer = A.upstream.find(u => u.name === 'Cordis')?.ver || '4.0'
+    const cordisVer = A.upstream.find(u => u.name === 'Cordis')?.ver || '4.2'
     const electronVer = A.upstream.find(u => u.name === 'Electron')?.ver || ''
     return (
       <>
         <p className="at-lead">
-          NoefLare 前后端统一采用“<b>极薄底座壳 + 声明式插件</b>”架构：前端是 <b>Workbench 底座（{A.mods.length} 个核心模块）+ {A.uiPlugins?.length || 0} 个界面插件</b>，后端是 <b>Cordis {cordisVer} 微内核（18 个底座服务 + {A.plugins?.length || 0} 个内核插件）</b>。每个插件占用的插槽与配对关系均由构建脚本实时扫描生成。
+          把“同一件事”收进同一张卡片：先看 <b>{(A.verticalBricks || []).length} 块前后端业务积木</b>，再看 <b>炉心（Hearth）左右双脑依赖图</b>，最后看 <b>{runtimeShells.length} 个运行时桌面外壳与通信管道</b>。开发构建脚本已移至「工程账本」。
         </p>
-        <div className="at-sec-h" id="rt-mod"><h2>前端工作台底座（Workbench Shell）</h2><span>{A.mods.length} 个模块 · 只管插槽、防闪屏分栏、状态与通信桥，不硬编码具体业务</span></div>
-        <div className="at-mini-cards">{A.mods.map(e => <MiniCard key={e.id} e={e} />)}</div>
 
-        {(A.uiPlugins?.length || 0) > 0 && (
-          <>
-            <div className="at-sec-h" id="rt-uiplugin">
-              <h2>前端界面插件（UI Plugins）</h2>
-              <span>{A.uiPlugins.length} 个插件 · 通过 registerUIPlugin() 挂载到工作台插槽，与后端 Cordis 插件配对</span>
-            </div>
-            <div className="at-mini-cards">
-              {A.uiPlugins.map(p => (
-                <button type="button" className="at-mc" key={p.id} onClick={() => openEntity(p.id)}>
-                  <span className="at-ct"><b>{p.name}</b><Health h={p.health} /></span>
-                  <span className="at-term">{p.term}</span>
-                  <p>{p.what}</p>
-                  <small style={{ fontSize: 11, color: 'var(--faint)' }}>
-                    插槽：{p.slots?.join(' · ') || '—'}{p.kernelPlugins?.length ? ` ｜ 配对内核：${p.kernelPlugins.map(k => k.replace(/^plugin-/, '')).join('、')}` : ''}
-                  </small>
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-
-        {(A.plugins?.length || 0) > 0 && (
-          <>
-            <div className="at-sec-h" id="rt-plugin">
-              <h2>Cordis 内核垂直插件</h2>
-              <span>{A.plugins.length} 个自包含插件 · 每个插件独立拥有 RPC 接口 + Agent 工具 + 提示词段落</span>
-            </div>
-            <div className="at-mini-cards">
-              {A.plugins.map(p => (
-                <button type="button" className="at-mc" key={p.id} onClick={() => openEntity(p.id)}>
-                  <span className="at-ct"><b>{p.name}</b><Health h={p.health} /></span>
-                  <span className="at-term">{p.term}</span>
-                  <p>{p.what}</p>
-                  <small style={{ fontSize: 11, color: 'var(--faint)' }}>
-                    依赖 {p.inject.length} 个服务 · {p.rpcs?.length || 0} 个 RPC · {p.tools?.length || 0} 个工具
-                  </small>
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-
-        <div className="at-sec-h" id="rt-svc">
-          <h2>Hearth 内核：底座服务与插件依赖图</h2>
-          <span>悬停查看：<span style={{ color: 'var(--atlas-vendor)' }}>蓝线 = 它依赖谁</span>，<span style={{ color: 'var(--point)' }}>红线 = 谁依赖它</span>；虚线框是垂直特性插件</span>
+        {/* 第一段：8 张前后端全栈业务积木卡 */}
+        <div className="at-sec-h" id="rt-bricks">
+          <h2>一、前后端业务积木</h2>
+          <span>不再把前端插件、后端插件、服务、工具、存储分散数 5 遍——点任一芯片直达详情</span>
         </div>
-        {liveFibers && (
-          <div className="nf-atlas-fiber-bar">
-            <b>● Cordis {liveFibers.cordisVersion} 实时运行中</b>
-            <span>{liveFibers.activeFibers} / {liveFibers.totalFibers} 个插件协程（Fiber）激活</span>
-            <span>· {liveFibers.activeEffects} 个可逆副作用（EffectMeta）托管中</span>
-            <span className="at-term">kernel.fibers</span>
+        <div className="at-brick-grid">
+          {(A.verticalBricks || []).map((br, idx) => {
+            const kPlugins = (br.kernelPlugins || []).map(id => ALL[id]).filter(Boolean)
+            const rpcCount = kPlugins.reduce((n, p) => n + (p.rpcs?.length || 0), 0)
+            const toolCount = kPlugins.reduce((n, p) => n + (p.tools?.length || 0), 0)
+            const promptCount = kPlugins.reduce((n, p) => n + (p.prompts?.length || 0), 0)
+            return (
+              <div className={`at-brick brain-${br.brain || 'base'}`} key={br.id}>
+                <button type="button" className="at-brick-head click" onClick={() => openEntity(br.id)} title="查看积木详情与复制全链路定位">
+                  <span className="at-brick-idx">{idx + 1}</span>
+                  <b>{br.name}</b>
+                  <span className={`at-brain-tag ${br.brain || 'base'}`}>{BRAIN_META[br.brain || 'base']?.short}</span>
+                  <span className="at-brick-tag">{br.tag}</span>
+                </button>
+                <p className="at-brick-desc">{br.what}</p>
+                <div className="at-brick-rows">
+                  <div className="at-brick-row">
+                    <span>前端</span>
+                    <div className="chips">
+                      {(br.uiPlugins || []).map(id => <EntityChip key={id} id={id} onOpen={openEntity} />)}
+                      {!(br.uiPlugins || []).length && (br.regions || []).map(id => <EntityChip key={id} id={id} onOpen={openEntity} />)}
+                    </div>
+                  </div>
+                  {(kPlugins.length > 0 || (br.shells || []).length > 0) && (
+                    <div className="at-brick-row">
+                      <span>后端</span>
+                      <div className="chips">
+                        {kPlugins.map(p => <EntityChip key={p.id} id={p.id} onOpen={openEntity} />)}
+                        {(br.shells || []).map(id => <EntityChip key={id} id={id} onOpen={openEntity} />)}
+                      </div>
+                    </div>
+                  )}
+                  {(br.services || []).length > 0 && (
+                    <div className="at-brick-row">
+                      <span>服务</span>
+                      <div className="chips">{br.services.map(id => <EntityChip key={id} id={id} onOpen={openEntity} />)}</div>
+                    </div>
+                  )}
+                  {(br.stores || []).length > 0 && (
+                    <div className="at-brick-row">
+                      <span>落盘</span>
+                      <div className="chips">{br.stores.map(id => <EntityChip key={id} id={id} onOpen={openEntity} />)}</div>
+                    </div>
+                  )}
+                </div>
+                <div className="at-brick-foot">
+                  <span>{rpcCount} 个 RPC 接口</span>
+                  <span>·</span>
+                  <span>{toolCount} 个 Agent 工具</span>
+                  {promptCount > 0 && <><span>·</span><span>{promptCount} 段提示词</span></>}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+
+        {/* 可折叠的明细清单（不默认铺满 10 屏） */}
+        <div className="at-rt-toggles">
+          <button type="button" className={'at-chip' + (runtimeDetails.tools ? ' active' : '')} onClick={() => toggleDetail('tools')}>
+            {runtimeDetails.tools ? '收起' : '展开'}全部 Agent 工具（{A.tools.length}）
+          </button>
+          <button type="button" className={'at-chip' + (runtimeDetails.skills ? ' active' : '')} onClick={() => toggleDetail('skills')}>
+            {runtimeDetails.skills ? '收起' : '展开'}写作技能（{A.skills.length}）
+          </button>
+          <button type="button" className={'at-chip' + (runtimeDetails.models ? ' active' : '')} onClick={() => toggleDetail('models')}>
+            {runtimeDetails.models ? '收起' : '展开'}模型通道（{A.models.length}）
+          </button>
+          <button type="button" className={'at-chip' + (runtimeDetails.mods ? ' active' : '')} onClick={() => toggleDetail('mods')}>
+            {runtimeDetails.mods ? '收起' : '展开'}前端底座模块（{A.mods.length}）
+          </button>
+          <button type="button" className={'at-chip' + (runtimeDetails.stores ? ' active' : '')} onClick={() => toggleDetail('stores')}>
+            {runtimeDetails.stores ? '收起' : '展开'}本地存储文件（{A.stores?.length || 0}）
+          </button>
+        </div>
+
+        {runtimeDetails.tools && (
+          <div style={{ marginTop: 12 }} id="rt-tool">
+            <div className="at-sec-h"><h2>Agent 工具明细</h2><span>{A.tools.length} 个内置（支持 MCP 动态扩展）· Schemastery 强校验 · 只读工具支持并行批处理</span></div>
+            <table className="at-table">
+              <colgroup><col style={{ width: 165 }} /><col style={{ width: 175 }} /><col /><col style={{ width: 120 }} /></colgroup>
+              <thead><tr><th>工具</th><th>所属插件</th><th>作用</th><th>风险与调度</th></tr></thead>
+              <tbody>
+                {A.tools.map(t => (
+                  <tr key={t.id} className="click" onClick={() => openEntity(t.id)}>
+                    <td><span className="f" style={{ color: 'var(--ink)' }}>{t.name}</span></td>
+                    <td><span className="at-term">{(t.plugin || '').replace(/^plugin-/, '')}</span></td>
+                    <td>{t.what}</td>
+                    <td>
+                      <span className={`at-pill at-risk-${t.risk}`}>{{ read: '只读', propose: '提案', write: '写入' }[t.risk]}</span>
+                      {t.parallel && <span className="at-pill" style={{ marginLeft: 4 }}>并行</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
-        <ServiceGraph onOpen={openEntity} />
-        <div className="at-note" style={{ marginTop: 10 }}>
-          <span>ⓘ</span>
-          <span><b>Cordis 微内核隔离边界：</b>全部底座服务与垂直特性插件均通过 <span className="at-term">ctx.effect()</span> 管理可逆生命周期（支持 MCP 外部工具热插拔）。当前版本 {cordisVer}，运行 <span className="at-term">noe selftest</span> 即可一键执行 17 项端到端契约自检。</span>
+
+        {runtimeDetails.skills && (
+          <div style={{ marginTop: 12 }} id="rt-skill">
+            <div className="at-sec-h">
+              <h2>写作技能（SKILL.md）</h2>
+              <span>
+                {A.skills.length > 0
+                  ? `${A.skills.length} 个内置 · 覆盖顺序：工作区 > 全局 > 本机共享 > 内置`
+                  : '未预置内置技能 · 支持用户自定义与本机共享 SKILL.md 热加载'}
+              </span>
+            </div>
+            {A.skills.length > 0 ? (
+              <div className="at-mini-cards">{A.skills.map(e => <MiniCard key={e.id} e={e} />)}</div>
+            ) : (
+              <div className="at-sec-note">当前未内置预设技能，你可以在「设置 → 技能与插件」中新建、导入或使用 <code>~/.agents/skills</code> 下的共享技能。</div>
+            )}
+          </div>
+        )}
+
+        {runtimeDetails.models && (
+          <div style={{ marginTop: 12 }} id="rt-model">
+            <div className="at-sec-h"><h2>外部大模型推理通道</h2><span>{A.models.length} 条 · 本机网关 / 官方 1M 直连 / 自定义兼容通道</span></div>
+            <div className="at-mini-cards">{A.models.map(e => <MiniCard key={e.id} e={e} />)}</div>
+          </div>
+        )}
+
+        {runtimeDetails.mods && (
+          <div style={{ marginTop: 12 }} id="rt-mod">
+            <div className="at-sec-h"><h2>前端工作台底座模块</h2><span>{A.mods.length} 个 · 含 React 工作台注册表、分栏引擎、对话状态与内核通信桥</span></div>
+            <div className="at-mini-cards">{A.mods.map(e => <MiniCard key={e.id} e={e} />)}</div>
+          </div>
+        )}
+
+        {runtimeDetails.stores && (A.stores?.length || 0) > 0 && (
+          <div style={{ marginTop: 12 }} id="rt-store">
+            <div className="at-sec-h"><h2>本地硬盘持久化存储</h2><span>{A.stores.length} 类 · 纯开放格式 + 系统钥匙串加密</span></div>
+            <div className="at-mini-cards">{A.stores.map(e => <MiniCard key={e.id} e={e} />)}</div>
+          </div>
+        )}
+
+        {/* 第二段：炉心左右双脑与依赖拓扑图 */}
+        <div className="at-sec-h" id="rt-svc">
+          <h2>二、炉心（Hearth）左右双脑与依赖拓扑图</h2>
+          <span>原版 Cordis {cordisVer} 底板装配 · {svcList.length} 个底座服务 + {A.plugins?.length || 0} 个特性插件</span>
         </div>
 
-        <div className="at-sec-h" id="rt-tool"><h2>Agent 工具</h2><span>{A.tools.length} 个内置（支持 MCP 动态扩展）· Schemastery 强校验 · 只读工具支持并行批处理</span></div>
-        <table className="at-table">
-          <colgroup><col style={{ width: 165 }} /><col style={{ width: 175 }} /><col /><col style={{ width: 120 }} /></colgroup>
-          <thead><tr><th>工具</th><th>所属插件</th><th>作用</th><th>风险与调度</th></tr></thead>
-          <tbody>
-            {A.tools.map(t => (
-              <tr key={t.id} className="click" onClick={() => openEntity(t.id)}>
-                <td><span className="f" style={{ color: 'var(--ink)' }}>{t.name}</span></td>
-                <td><span className="at-term">{(t.plugin || '').replace(/^plugin-/, '')}</span></td>
-                <td>{t.what}</td>
-                <td>
-                  <span className={`at-pill at-risk-${t.risk}`}>{{ read: '只读', propose: '提案', write: '写入' }[t.risk]}</span>
-                  {t.parallel && <span className="at-pill" style={{ marginLeft: 4 }}>并行</span>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <div className="at-brain-summary-grid">
+          <div className="at-brain-col left">
+            <h4><span className="at-brain-dot left" />左半脑 · 创作数据底座（{leftSvcs.length}）</h4>
+            <div className="chips">{leftSvcs.map(s => <EntityChip key={s.id} id={s.id} onOpen={openEntity} />)}</div>
+          </div>
+          <div className="at-brain-col right">
+            <h4><span className="at-brain-dot right" />右半脑 · Noe 智能体引擎（{rightSvcs.length}）</h4>
+            <div className="chips">{rightSvcs.map(s => <EntityChip key={s.id} id={s.id} onOpen={openEntity} />)}</div>
+          </div>
+          <div className="at-brain-col base">
+            <h4><span className="at-brain-dot base" />通信与安全基座（{baseSvcs.length}）</h4>
+            <div className="chips">{baseSvcs.map(s => <EntityChip key={s.id} id={s.id} onOpen={openEntity} />)}</div>
+          </div>
+        </div>
 
-        <div className="at-sec-h" id="rt-skill"><h2>写作技能</h2><span>{A.skills.length} 个内置 · 四层覆盖顺序：工作区 &gt; 全局 &gt; 本机共享 &gt; 内置</span></div>
-        <div className="at-mini-cards">{A.skills.map(e => <MiniCard key={e.id} e={e} />)}</div>
+        <div className="at-graph-legend">
+          <span><i style={{ background: 'var(--atlas-adapt)' }} />左半脑 · 数据</span>
+          <span><i style={{ background: 'var(--atlas-own)' }} />右半脑 · 智能体</span>
+          <span><i style={{ background: 'var(--atlas-vendor)' }} />通信与安全基座</span>
+          <span className="sep">｜</span>
+          <span>虚线框 = 垂直特性插件</span>
+          <span style={{ color: 'var(--atlas-vendor)' }}>蓝线 = 它依赖谁</span>
+          <span style={{ color: 'var(--point)' }}>红线 = 谁依赖它</span>
+        </div>
+        <ServiceGraph onOpen={openEntity} />
 
-        <div className="at-sec-h" id="rt-model"><h2>模型通道</h2><span>{A.models.length} 个 · DeepSeek V4.1 / V4 Pro 与 Gemini 2.5/3.1/4 全系解锁 1M 自适应上下文窗口</span></div>
-        <div className="at-mini-cards">{A.models.map(e => <MiniCard key={e.id} e={e} />)}</div>
+        {/* 第三段：运行时桌面外壳与唯一通信管道 */}
+        <div className="at-sec-h" id="rt-shell">
+          <h2>三、桌面外壳运行时进程</h2>
+          <span>{runtimeShells.length} 个日常真正在跑的外壳模块（Electron {electronVer} · 原生 OCR 助手）</span>
+        </div>
+        <div className="at-mini-cards">{runtimeShells.map(e => <MiniCard key={e.id} e={e} />)}</div>
 
-        <div className="at-sec-h" id="rt-shell"><h2>外壳</h2><span>Electron {electronVer} · macOS Vision 原生助手 · 构建与图鉴扫描</span></div>
-        <div className="at-mini-cards">{A.shells.map(e => <MiniCard key={e.id} e={e} />)}</div>
+        <div className="at-sec-h" id="rt-bus">
+          <h2>内部唯一传话管道（IPC ⇄ JSON-RPC noe/1）</h2>
+          <span>Electron IPC（{A.ipc?.ops?.length || 0} 个 op）· 内核推送事件（{A.events?.rpcNotifications?.length || 0}）· 反向宿主审批（{A.events?.hostRequests?.length || 0}）</span>
+        </div>
+        <div className="at-grid2">
+          <div className="at-box">
+            <div className="at-sec-h" style={{ marginTop: 0 }}><h2>第 1 跳：Electron IPC 通道</h2><span>前端 → 主进程白名单安检</span></div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+              {(A.ipc?.ops || []).map(op => <span key={op} className="at-chip api">{op}</span>)}
+            </div>
+            {(A.ipc?.broadcasts?.length || 0) > 0 && (
+              <>
+                <div className="at-sec-h" style={{ marginTop: 14 }}><h2>主进程 → 前端广播</h2></div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                  {A.ipc.broadcasts.map(b => <span key={b} className="at-chip">{b}</span>)}
+                </div>
+              </>
+            )}
+          </div>
+          <div className="at-box">
+            <div className="at-sec-h" style={{ marginTop: 0 }}><h2>第 2 跳：Hearth JSON-RPC 推送</h2><span>自动从源码扫描</span></div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+              {(A.events?.rpcNotifications || []).map(ev => <span key={ev} className="at-chip api">{ev}</span>)}
+            </div>
+            <div className="at-sec-h" style={{ marginTop: 14 }}><h2>炉心反向请示外壳（审批 / 密钥 / 浏览器）</h2></div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+              {(A.events?.hostRequests || []).map(hr => <span key={hr} className="at-chip">{hr}</span>)}
+            </div>
+            <div className="at-sec-h" style={{ marginTop: 14 }}><h2>Cordis 内部生命周期事件</h2></div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+              {(A.events?.cordisEvents || []).map(ce => <span key={ce} className="at-chip">{ce}</span>)}
+            </div>
+          </div>
+        </div>
       </>
     )
   }
 
+  const renderVisual = () => (
+    <>
+      <div className="at-subnav">
+        <div className="at-seg">
+          <button type="button" aria-pressed={visualSub === 'comp'} onClick={() => setVisualSub('comp')}>复用组件（{A.comps.length}）</button>
+          <button type="button" aria-pressed={visualSub === 'motion'} onClick={() => setVisualSub('motion')}>动效规范（{A.motions.length}）</button>
+          <button type="button" aria-pressed={visualSub === 'token'} onClick={() => setVisualSub('token')}>设计令牌（{A.tokens.colors.length} 色）</button>
+        </div>
+      </div>
+      {visualSub === 'comp' && renderComp()}
+      {visualSub === 'motion' && renderMotion()}
+      {visualSub === 'token' && renderToken()}
+    </>
+  )
+
+  const renderHealthPanel = () => {
+    const uiPluginCount = A.uiPlugins?.length || 0
+    const pluginCount = A.plugins?.length || 0
+    const svcCount = A.services.filter(s => !s.anon).length
+    const checks = [
+      ['源文件归属', A.files.length - unownedFiles.length, A.files.length],
+      ['界面地图区域', mappedRegionsAll.size, A.regions.length],
+      ['内核接口映射', A.API.length - uncoveredApis.length, A.API.length],
+      ['前端界面插件', uiPluginCount, uiPluginCount],
+      ['Cordis 内核插件', pluginCount, pluginCount],
+      ['内核底座服务', svcCount, svcCount],
+      ['Agent 工具', A.tools.length, A.tools.length],
+      ['Electron IPC', (A.ipc?.ops?.length || 0), (A.ipc?.ops?.length || 0)],
+      ['持久化存储', (A.stores?.length || 0), (A.stores?.length || 0)],
+      ['CSS 过渡', transitionMembers, A.motionStats.transitions],
+      ['CSS 关键帧', keyframeMembers, A.motionStats.keyframes],
+    ]
+    const activeHotspots = (A.hotspots || []).filter(([id]) => ALL[id])
+    const invariants = (A.verifiedInvariants || []).filter(([id]) => ALL[id])
+
+    return (
+      <>
+        <p className="at-lead">
+          每次打包时由 <b>scripts/build-atlas.mjs</b> 自动执行 {A.meta.guardCount || 17} 项架构健康守护检查，保证文件不漏归属、接口不悬空、分栏最小宽度对齐、图鉴不出现回归错误。（代码血统构成见隔壁「外部来源」。）
+        </p>
+        <div className="at-box">
+          <div className="at-sec-h" style={{ marginTop: 0 }}><h2>完整性校验</h2><span>每次 build:web 自动扫描代码</span></div>
+          {checks.map(([name, a, b]) => {
+            const warn = a < b
+            return (
+              <div className="at-check" key={name}>
+                <span>{name}</span>
+                <div className={'at-bar' + (warn ? ' warn' : '')}><i style={{ width: `${b ? (a / b) * 100 : 100}%` }} /></div>
+                <span className={'n' + (warn ? ' warn' : '')}>{a} / {b}</span>
+              </div>
+            )
+          })}
+          {(unownedFiles.length > 0 || uncoveredApis.length > 0) && (
+            <div className="at-note" style={{ marginTop: 10 }}>
+              <span>!</span>
+              <span>
+                {unownedFiles.length > 0 && <>新文件尚未归属：{unownedFiles.map(f => f.path).join('、')}。 </>}
+                {uncoveredApis.length > 0 && <>新接口尚未归属：{uncoveredApis.join('、')}。</>}
+              </span>
+            </div>
+          )}
+          <details className="at-details">
+            <summary>查看条目分类判定规则（{Object.keys(A.CATS).length} 条）</summary>
+            <div className="at-rule" style={{ marginTop: 10 }}>
+              {Object.entries(A.CATS).map(([k, v]) => (
+                <React.Fragment key={k}>
+                  <span className="q">{v.rule}</span>
+                  <span className="a">{v.name}</span>
+                </React.Fragment>
+              ))}
+            </div>
+          </details>
+        </div>
+
+        <div className="at-box" style={{ marginTop: 14 }}>
+          {activeHotspots.length > 0 ? (
+            <>
+              <div className="at-sec-h" style={{ marginTop: 0 }}><h2>建议优先处理</h2><span>动态扫描发现的 {activeHotspots.length} 项架构或一致性风险</span></div>
+              {activeHotspots.map(([id, text], i) => (
+                <button type="button" className="at-hot" key={id + i} onClick={() => openEntity(id)}>
+                  <span className="num">{i + 1}</span>
+                  <span className="t">{text}</span>
+                  <span className="go">{KIND[ALL[id].kind]} · {ALL[id].name} →</span>
+                </button>
+              ))}
+            </>
+          ) : (
+            <>
+              <div className="at-sec-h" style={{ marginTop: 0 }}>
+                <h2>架构守护基线</h2>
+                <span style={{ color: 'var(--ok-fg)', fontWeight: 560 }}>✓ 0 项待修复硬伤 · {A.meta.guardCount || 17} 项实时守护全部通过</span>
+              </div>
+              {invariants.map(([id, text], i) => (
+                <button type="button" className="at-hot" key={id + i} onClick={() => openEntity(id)}>
+                  <span className="num" style={{ background: 'var(--ok-bg)', color: 'var(--ok-fg)' }}>✓</span>
+                  <span className="t">{text}</span>
+                  <span className="go">{KIND[ALL[id].kind]} · {ALL[id].name} →</span>
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+
+        {devShells.length > 0 && (
+          <>
+            <div className="at-sec-h"><h2>开发、打包与自检脚手架</h2><span>仅在开发测试和打包时运行，日常写作运行期不驻留后台</span></div>
+            <div className="at-mini-cards">
+              {devShells.map(e => (
+                <button type="button" className="at-mc" key={e.id} onClick={() => openEntity(e.id)}>
+                  <span className="at-ct"><b>{e.name}</b><span className="at-pill">开发期</span></span>
+                  <span className="at-term">{e.term}</span>
+                  <p>{e.what}</p>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </>
+    )
+  }
+
+  const renderLedger = () => (
+    <>
+      <div className="at-subnav">
+        <div className="at-seg">
+          <button type="button" aria-pressed={ledgerSub === 'health'} onClick={() => setLedgerSub('health')}>守护与体检</button>
+          <button type="button" aria-pressed={ledgerSub === 'source'} onClick={() => setLedgerSub('source')}>外部来源（{A.upstream.length}）</button>
+          <button type="button" aria-pressed={ledgerSub === 'files'} onClick={() => setLedgerSub('files')}>源码目录（{A.files.length}）</button>
+        </div>
+      </div>
+      {ledgerSub === 'health' && renderHealthPanel()}
+      {ledgerSub === 'source' && renderSource()}
+      {ledgerSub === 'files' && renderFiles()}
+    </>
+  )
+
   const renderSource = () => {
-    const ents = Object.values(ALL).filter(e => e.kind !== 'file')
+    const ents = Object.values(ALL).filter(e => e.kind !== 'file' && e.kind !== 'brick')
     const used = {
       comp: A.comps.filter(c => c.cg).length,
       apg: A.comps.filter(c => c.apg).length,
       soai: A.features.filter(f => f.soai).length,
       curve: 1,
-      motionlib: 3,
-      icons: Object.keys(I).length,
+      motionlib: 1,
+      icons: A.meta.lucideIconsCount || Object.keys(I).length,
     }
-    const unit = { comp: '个组件', apg: '个组件', soai: '个功能', curve: '条曲线对照', motionlib: '个对比演示', icons: '类图标' }
+    const unit = { comp: '个组件', apg: '个组件', soai: '个功能', curve: '条曲线对照', motionlib: '处弹簧过渡', icons: '个去重图标' }
     return (
       <>
         <p className="at-lead">
@@ -1337,15 +1963,19 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
         <span><Badge line={ALL[f.id].line} /></span>
       </div>
     )
-    const dirOf = p =>
-      p.startsWith('hearth/src/') ? 'hearth/src'
-        : p.startsWith('hearth/') ? p.split('/').slice(0, 2).join('/')
-          : p.startsWith('native/') ? 'native/mac'
-            : p.split('/')[0]
+    const dirOf = p => {
+      if (!p.includes('/')) return 'root'
+      if (p.startsWith('hearth/src/')) return 'hearth/src'
+      if (p.startsWith('hearth/')) return p.split('/').slice(0, 2).join('/')
+      if (p.startsWith('native/mac/')) return 'native/mac'
+      if (p.startsWith('native/win/')) return 'native/win'
+      return p.split('/')[0]
+    }
     const dirs = [...new Set(A.files.map(f => dirOf(f.path)))]
     const role = {
-      web: '前端界面', electron: '桌面外壳', 'hearth/src': 'Hearth 内核', 'hearth/skills': '写作技能',
-      'hearth/Tools': '内核工具脚本', 'hearth/web': '内核网页入口', 'native/mac': 'macOS 原生助手', scripts: '构建脚本', atlas: '图鉴标注',
+      root: '根目录配置', web: '前端界面', electron: '桌面外壳', 'hearth/src': 'Hearth 内核', 'hearth/skills': '写作技能',
+      'hearth/Tools': '内核工具脚本', 'hearth/web': '内核网页入口', 'native/mac': 'macOS 原生助手', 'native/win': 'Windows 原生 OCR 助手',
+      assets: '品牌图标与动画样式', scripts: '构建脚本', atlas: '图鉴标注',
     }
     return (
       <>
@@ -1368,7 +1998,7 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
             const sum = fs.reduce((n, f) => n + f.loc, 0)
             return (
               <div className="at-fgroup" key={dir}>
-                <h3>{dir}/ <span>{role[dir] || ''} · {fs.length} 个文件 · {sum.toLocaleString()} 行</span></h3>
+                <h3>{dir === 'root' ? '根目录' : `${dir}/`} <span>{role[dir] || ''} · {fs.length} 个文件 · {sum.toLocaleString()} 行</span></h3>
                 <div className="at-flist">{fs.map(f => <FileRow key={f.path} f={f} />)}</div>
               </div>
             )
@@ -1490,6 +2120,25 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
               {e.rpcs?.length > 0 && (
                 <div className="at-dsec"><h4>暴露的 RPC 接口（{e.rpcs.length}）</h4><div className="at-rel">{e.rpcs.map(a => <span key={a} className="at-chip api">{a}</span>)}</div></div>
               )}
+              {e.prompts?.length > 0 && (
+                <div className="at-dsec"><h4>贡献的系统提示词段落（{e.prompts.length}）</h4><div className="at-rel">{e.prompts.map(p => <span key={p} className="at-chip">{p}</span>)}</div></div>
+              )}
+            </>
+          )}
+          {e.kind === 'brick' && (
+            <>
+              {(e.uiPlugins || []).length > 0 && (
+                <div className="at-dsec"><h4>配对前端界面插件</h4><div className="at-rel">{e.uiPlugins.map(id => <EntityChip key={id} id={id} onOpen={openEntity} />)}</div></div>
+              )}
+              {(e.kernelPlugins || []).length > 0 && (
+                <div className="at-dsec"><h4>配对后端 Cordis 插件</h4><div className="at-rel">{e.kernelPlugins.map(id => <EntityChip key={id} id={id} onOpen={openEntity} />)}</div></div>
+              )}
+              {(e.services || []).length > 0 && (
+                <div className="at-dsec"><h4>依赖的炉心服务</h4><div className="at-rel">{e.services.map(id => <EntityChip key={id} id={id} onOpen={openEntity} />)}</div></div>
+              )}
+              {(e.stores || []).length > 0 && (
+                <div className="at-dsec"><h4>本地持久化存储</h4><div className="at-rel">{e.stores.map(id => <EntityChip key={id} id={id} onOpen={openEntity} />)}</div></div>
+              )}
             </>
           )}
           {e.kind === 'tool' && e.plugin && ALL['p-' + e.plugin] && (
@@ -1544,16 +2193,27 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
           <div>
             <h1>系统图鉴</h1>
             <p>
-              NoefLare {A.meta.appVersion} · Hearth {A.meta.hearthVersion} · 自动扫描 {A.meta.fileCount} 个源文件、{A.meta.totalLoc.toLocaleString()} 行 · 更新于 {A.meta.generatedAt}
+              {A.meta.productName || 'NoefLare'} · Hearth {A.meta.hearthVersion} · 自动扫描 {A.meta.fileCount} 个源文件、{A.meta.totalLoc.toLocaleString()} 行 · 更新于 {A.meta.generatedAt}
             </p>
           </div>
-          <button
-            type="button"
-            className="at-kbtn"
-            onClick={() => { setPalOpen(true); setPalQ(''); requestAnimationFrame(() => palInputRef.current?.focus()) }}
-          >
-            <Search size={14} /><span>搜索任何东西</span><kbd>⌘K</kbd>
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button
+              type="button"
+              className="at-kbtn compact"
+              onClick={toggleTheme}
+              title={theme === 'night' ? '切换到宣纸浅色' : '切换到墨夜深色'}
+            >
+              {theme === 'night' ? <Sun size={14} /> : <Moon size={14} />}
+              <span>{theme === 'night' ? '浅色' : '深色'}</span>
+            </button>
+            <button
+              type="button"
+              className="at-kbtn"
+              onClick={() => { setPalOpen(true); setPalQ(''); requestAnimationFrame(() => palInputRef.current?.focus()) }}
+            >
+              <Search size={14} /><span>搜索任何东西</span><kbd>⌘K</kbd>
+            </button>
+          </div>
         </div>
 
         <nav className="at-stabs" aria-label="图鉴分区">
@@ -1575,13 +2235,10 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
         <section className="at-stage" ref={stageRef}>
           {tab === 'overview' && renderOverview()}
           {tab === 'map' && renderMap()}
-          {tab === 'comp' && renderComp()}
-          {tab === 'motion' && renderMotion()}
-          {tab === 'token' && renderToken()}
+          {tab === 'visual' && renderVisual()}
           {tab === 'feature' && renderFeature()}
           {tab === 'runtime' && renderRuntime()}
-          {tab === 'source' && renderSource()}
-          {tab === 'files' && renderFiles()}
+          {tab === 'ledger' && renderLedger()}
         </section>
       </div>
 
@@ -1600,7 +2257,7 @@ export function AtlasView({ sidebarOpen, onToggleSidebar }) {
               autoComplete="off"
               spellCheck={false}
             />
-            <div className="nf-atlas-pal-list">
+            <div className="nf-atlas-pal-list" ref={palListRef}>
               {palResults.length ? palResults.map((e, idx) => (
                 <button
                   type="button"

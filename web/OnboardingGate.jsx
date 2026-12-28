@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { FolderOpen, LogOut, Trash2, Check, Cloud, UserPlus } from 'lucide-react'
-import { desk as d } from './main.js'
+import { desk as d } from './services/desk.js'
+import { notifyWorkbench } from './workbench/store.js'
 import { noe } from './hearth.js'
 import { run, toast, dialog } from './ui.js'
 import { BrandMark } from './BrandMark.jsx'
@@ -46,7 +47,7 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
   async function persistPrefs(patch) {
     Object.assign(d.prefs, patch)
     await d.call('preferences', { ...d.prefs })
-    window.dispatchEvent(new Event('workspace'))
+    notifyWorkbench()
     onAccountChange?.()
   }
 
@@ -94,6 +95,11 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
       })
       setDisplayName('')
       setHandle('')
+      const isSmoke = typeof location !== 'undefined' && location.search.includes('smoke=1')
+      if (!isSmoke && noe.connected && noe.spaces.length === 0) {
+        const def = await noe.ensureDefaultSpace?.()
+        if (def?.id) await noe.selectSpace(def.id)
+      }
     } catch (error) {
       setErr(error?.message || '创建账号失败')
     } finally {
@@ -118,14 +124,27 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
     await persistPrefs({ activeAccountId: null })
   }
 
-  async function pickWorkspace(create) {
+  async function pickWorkspace() {
     if (busy) return
     setBusy(true); setErr('')
     try {
-      const mounted = await noe.mountSpace(create)
+      const mounted = await noe.mountSpace()
       if (mounted) onWorkspaceMounted?.(mounted)
     } catch (error) {
       setErr(error?.message || '未能挂载该文件夹')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function useDefaultSpace() {
+    if (busy) return
+    setBusy(true); setErr('')
+    try {
+      const mounted = await noe.mountDefaultSpace()
+      if (mounted) onWorkspaceMounted?.(mounted)
+    } catch (error) {
+      setErr(error?.message || '未能初始化默认资料空间')
     } finally {
       setBusy(false)
     }
@@ -142,7 +161,7 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
               <span className="nf-onboard-avatar" style={{ background: color }}>{name.slice(0, 1)}</span>
               <div>
                 <strong>你好，{name}</strong>
-                <small>第 2 步 · 选择工作区文件夹</small>
+                <small>第 2 步 · 绑定作品库文件夹</small>
               </div>
             </div>
             <button type="button" className="nf-onboard-link" onClick={() => run(switchAccount)}>
@@ -152,8 +171,8 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
           </div>
 
           <div className="nf-onboard-hero compact">
-            <h2>选择一个本地工作区</h2>
-            <p>你的文章与资料将直接保存在你选择的真实文件夹中，随时可用 {fileManagerName} 或其他编辑器打开，不再隐式写入应用缓存目录。</p>
+            <h2>绑定你的作品库文件夹</h2>
+            <p>定稿成品将保存在这个真实文件夹中，随时可用 {fileManagerName} 或其他编辑器打开；未定稿的临时草稿与过程对话由「创作区」自动托管，不会污染你的目录。</p>
           </div>
 
           {err && <div className="nf-onboard-err" role="alert">{err}</div>}
@@ -163,12 +182,24 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
               type="button"
               className="nf-onboard-choice"
               disabled={busy}
-              onClick={() => pickWorkspace(false)}
+              onClick={useDefaultSpace}
             >
-              <span className="nf-onboard-choice-ico accent"><FolderOpen size={20} /></span>
+              <span className="nf-onboard-choice-ico accent"><Check size={20} /></span>
               <span className="nf-onboard-choice-meta">
-                <strong>选择或新建工作区文件夹…</strong>
-                <small>在系统{fileManagerShort}中直接选取已有目录，或新建文件夹一步创建</small>
+                <strong>使用默认作品库文件夹（推荐）</strong>
+                <small>在「文稿/NoefLare」一键开始，不污染桌面；随时可在作品库里新增或更换文件夹</small>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="nf-onboard-choice"
+              disabled={busy}
+              onClick={pickWorkspace}
+            >
+              <span className="nf-onboard-choice-ico"><FolderOpen size={20} /></span>
+              <span className="nf-onboard-choice-meta">
+                <strong>选择已有工作区文件夹…</strong>
+                <small>在系统{fileManagerShort}中直接选取目录（所选即所得，不再套娃建同名子目录）</small>
               </span>
             </button>
           </div>
@@ -182,12 +213,12 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
   }
 
   return (
-    <div className="nf-onboard-backdrop" role="dialog" aria-modal="true" aria-label="登录 NoefLare">
+    <div className="nf-onboard-backdrop" role="dialog" aria-modal="true" aria-label={`登录 ${d.appInfo?.displayName || 'noeflaretest 0.98'}`}>
       <div className="nf-onboard-card">
         <div className="nf-onboard-hero">
           <BrandMark size={44} variant={d.prefs?.icon || 'core'} className="nf-onboard-logo" />
-          <h1>欢迎来到 NoefLare</h1>
-          <p>思维燃烧 · 本地优先的 AI 写作工作台</p>
+          <h1>欢迎来到 {d.appInfo?.displayName || 'noeflaretest 0.98'}</h1>
+          <p>思维燃烧 · 本地优先的 AI 写作工作台{d.appInfo?.channel === 'test' ? '（隔离测试版）' : ''}</p>
         </div>
 
         <div className="nf-onboard-seg">
@@ -297,7 +328,7 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
                     </button>
                   )}
                   <button type="submit" className="primary nf-onboard-submit" disabled={busy || !displayName.trim()}>
-                    进入 NoefLare
+                    进入 {d.appInfo?.brandLabel || 'noeflaretest'}
                   </button>
                 </div>
               </form>
