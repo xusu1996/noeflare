@@ -5,21 +5,132 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 INSTALL=0
+BUMP_APP=0
+BUMP_HEARTH=0
+CHECK_VERSION=0
+CHANNEL="${NOEFLARE_CHANNEL:-test}"
 for arg in "$@"; do
   if [ "$arg" = "--install" ]; then
     INSTALL=1
+  elif [ "$arg" = "--release" ]; then
+    CHANNEL="release"
+  elif [ "$arg" = "--test" ]; then
+    CHANNEL="test"
+  elif [ "$arg" = "--bump" ]; then
+    BUMP_APP=1
+  elif [ "$arg" = "--bump-hearth" ]; then
+    BUMP_HEARTH=1
+  elif [ "$arg" = "--bump-all" ]; then
+    BUMP_APP=1
+    BUMP_HEARTH=1
+  elif [ "$arg" = "--check-version" ]; then
+    CHECK_VERSION=1
+  else
+    echo "Unknown flag: $arg" >&2
+    exit 1
   fi
 done
 
 NODE_BIN="$ROOT/hearth/runtime/bin/node"
 ELECTRON_SRC="$ROOT/runtime/electron/Electron.app"
 OUT_DIR="$ROOT/dist"
-APP_BUNDLE="$OUT_DIR/NoefLare.app"
+
+# X.Y.NNN (+0.0.001) counter versioning & strict guard:
+#   - Valid format: MAJOR.MINOR.NNN (e.g. 1.0.002, 0.6.002; no leading zeros on MAJOR/MINOR; >=3-digit patch)
+#   - `--bump`: increments package.json by +0.0.001 (1.0.002 -> 1.0.003)
+#   - `--bump-hearth`: increments hearth/package.json by +0.0.001 (0.6.002 -> 0.6.003)
+#   - `--bump-all`: increments BOTH package.json and hearth/package.json by +0.0.001
+#   - `--check-version`: applies requested bump, validates both versions, prints summary, and exits
+VER_OUT="$(python3 - "$ROOT/package.json" "$ROOT/hearth/package.json" "$BUMP_APP" "$BUMP_HEARTH" <<'PY'
+import json, re, sys
+
+app_path, hearth_path, bump_app, bump_hearth = sys.argv[1:5]
+bump_app = bump_app == '1'
+bump_hearth = bump_hearth == '1'
+
+VER_RE = re.compile(r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(\d{3,})$')
+
+def load_pkg(path):
+    with open(path, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+def save_pkg(path, data):
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write('\n')
+
+def parse_ver(label, ver):
+    m = VER_RE.match(str(ver or '').strip())
+    if not m:
+        sys.stderr.write(
+            f"ERROR: {label} version '{ver}' is not valid X.Y.NNN counter format "
+            "(expected e.g. 1.0.002, 0.6.002; no leading zeros on MAJOR/MINOR, >=3-digit patch, no -alpha suffix)\n"
+        )
+        sys.exit(1)
+    major, minor, patch = m.groups()
+    return int(major), int(minor), int(patch)
+
+def bump_next(v):
+    major, minor, patch = v
+    return f"{major}.{minor}.{patch + 1:03d}"
+
+app_pkg = load_pkg(app_path)
+hearth_pkg = load_pkg(hearth_path)
+app_ver = str(app_pkg.get('version', '')).strip()
+hearth_ver = str(hearth_pkg.get('version', '')).strip()
+
+app_parsed = parse_ver('package.json', app_ver)
+hearth_parsed = parse_ver('hearth/package.json', hearth_ver)
+
+changed_app = False
+changed_hearth = False
+
+if bump_app:
+    app_ver = bump_next(app_parsed)
+    app_parsed = parse_ver('package.json', app_ver)
+    app_pkg['version'] = app_ver
+    changed_app = True
+
+if bump_hearth:
+    hearth_ver = bump_next(hearth_parsed)
+    hearth_parsed = parse_ver('hearth/package.json', hearth_ver)
+    hearth_pkg['version'] = hearth_ver
+    changed_hearth = True
+
+if changed_app:
+    save_pkg(app_path, app_pkg)
+if changed_hearth:
+    save_pkg(hearth_path, hearth_pkg)
+
+print(f"{app_ver}|{hearth_ver}")
+PY
+)"
+VERSION="${VER_OUT%%|*}"
+HEARTH_VER="${VER_OUT##*|}"
+SHORT_VER="$VERSION"
+
+if [ "$CHECK_VERSION" -eq 1 ]; then
+  echo "VERSION_OK channel=$CHANNEL app=$VERSION hearth=$HEARTH_VER"
+  exit 0
+fi
+
+if [ "$CHANNEL" = "release" ]; then
+  DISPLAY_NAME="NoefLare"
+  EXEC_NAME="NoefLare"
+  BUNDLE_ID="com.xusulabs.noeflare"
+else
+  DISPLAY_NAME="noeflaretest ${SHORT_VER}"
+  EXEC_NAME="noeflaretest"
+  BUNDLE_ID="com.xusulabs.noeflaretest"
+fi
+
+APP_BUNDLE="$OUT_DIR/${DISPLAY_NAME}.app"
 APP_PAYLOAD="$APP_BUNDLE/Contents/Resources/app"
 
+echo "==> Building channel=$CHANNEL name=\"$DISPLAY_NAME\" id=$BUNDLE_ID version=$VERSION ($SHORT_VER) hearth=$HEARTH_VER"
 echo "==> [1/6] Building Hearth kernel and web bundle..."
-"$NODE_BIN" "$ROOT/hearth/Tools/bundle.mjs"
-"$NODE_BIN" "$ROOT/scripts/build-web.mjs"
+NOEFLARE_CHANNEL="$CHANNEL" "$NODE_BIN" "$ROOT/hearth/Tools/bundle.mjs"
+NOEFLARE_CHANNEL="$CHANNEL" "$NODE_BIN" "$ROOT/scripts/build-web.mjs"
 
 echo "==> [2/6] Checking native macOS Fuel Capture helper..."
 if [ ! -x "$ROOT/native/mac/bin/NoefLareCaptureHelper" ]; then
@@ -28,13 +139,13 @@ if [ ! -x "$ROOT/native/mac/bin/NoefLareCaptureHelper" ]; then
 fi
 
 echo "==> [3/6] Creating app bundle skeleton..."
-rm -rf "$OUT_DIR"
+rm -rf "$APP_BUNDLE"
 mkdir -p "$OUT_DIR"
 cp -R "$ELECTRON_SRC" "$APP_BUNDLE"
 
 # Rename main executable
-mv "$APP_BUNDLE/Contents/MacOS/Electron" "$APP_BUNDLE/Contents/MacOS/NoefLare"
-chmod +x "$APP_BUNDLE/Contents/MacOS/NoefLare"
+mv "$APP_BUNDLE/Contents/MacOS/Electron" "$APP_BUNDLE/Contents/MacOS/$EXEC_NAME"
+chmod +x "$APP_BUNDLE/Contents/MacOS/$EXEC_NAME"
 
 # Replace icon and strip default Electron demo app
 cp "$ROOT/assets/NoefLare.icns" "$APP_BUNDLE/Contents/Resources/NoefLare.icns"
@@ -55,20 +166,20 @@ cp "$ROOT/native/mac/bin/NoefLareCaptureHelper" "$APP_PAYLOAD/native/mac/bin/Noe
 chmod +x "$APP_PAYLOAD/native/mac/bin/NoefLareCaptureHelper" "$APP_PAYLOAD/hearth/runtime/bin/node"
 
 echo "==> [5/6] Patching Info.plist..."
-python3 - "$APP_BUNDLE/Contents/Info.plist" <<'PY'
+python3 - "$APP_BUNDLE/Contents/Info.plist" "$DISPLAY_NAME" "$EXEC_NAME" "$BUNDLE_ID" "$SHORT_VER" <<'PY'
 import plistlib, sys
-path = sys.argv[1]
+path, display_name, exec_name, bundle_id, short_ver = sys.argv[1:6]
 with open(path, 'rb') as f:
     plist = plistlib.load(f)
 
 plist['CFBundleDevelopmentRegion'] = 'zh_CN'
-plist['CFBundleDisplayName'] = 'NoefLare'
-plist['CFBundleName'] = 'NoefLare'
-plist['CFBundleIdentifier'] = 'com.xusulabs.noeflare'
+plist['CFBundleDisplayName'] = display_name
+plist['CFBundleName'] = display_name
+plist['CFBundleIdentifier'] = bundle_id
 plist['CFBundleIconFile'] = 'NoefLare.icns'
-plist['CFBundleExecutable'] = 'NoefLare'
-plist['CFBundleShortVersionString'] = '0.9.7'
-plist['CFBundleVersion'] = '30'
+plist['CFBundleExecutable'] = exec_name
+plist['CFBundleShortVersionString'] = short_ver
+plist['CFBundleVersion'] = short_ver
 plist['CFBundlePackageType'] = 'APPL'
 plist['LSMinimumSystemVersion'] = '14.0'
 plist['LSMultipleInstancesProhibited'] = True
@@ -82,30 +193,34 @@ plist['CFBundleDocumentTypes'] = [{
 
 with open(path, 'wb') as f:
     plistlib.dump(plist, f)
-print('Patched Info.plist OK')
+print(f'Patched Info.plist OK ({display_name} / {bundle_id})')
 PY
 
-echo "==> [6/6] Ad-hoc signing NoefLare.app..."
+echo "==> [6/6] Ad-hoc signing ${DISPLAY_NAME}.app..."
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign -v "$APP_BUNDLE"
 echo "Built: $APP_BUNDLE"
 
 if [ "$INSTALL" -eq 1 ]; then
-  echo "==> Installing to /Applications/NoefLare.app..."
-  pkill -f "$ROOT/runtime/electron" 2>/dev/null || true
-  pkill -f "$ROOT/hearth/dist/hearth.mjs" 2>/dev/null || true
-  pkill -f "/Applications/NoefLare.app/Contents/MacOS/ShijuLocal" 2>/dev/null || true
-  pkill -f "/Applications/NoefLare.app/Contents/MacOS/NoefLare" 2>/dev/null || true
-  pkill -f "/Applications/NoefLare.app/Contents/Resources/app/hearth/dist/hearth.mjs" 2>/dev/null || true
-  pkill -f "/Applications/NoefLare.app/Contents/Resources/Hearth" 2>/dev/null || true
+  TARGET_APP="/Applications/${DISPLAY_NAME}.app"
+  echo "==> Installing to ${TARGET_APP}..."
+  if [ "$CHANNEL" = "release" ]; then
+    pkill -f "/Applications/NoefLare.app/Contents/MacOS/NoefLare" 2>/dev/null || true
+    pkill -f "/Applications/NoefLare.app/Contents/Resources/app/hearth/dist/hearth.mjs" 2>/dev/null || true
+  else
+    pkill -f "$ROOT/runtime/electron" 2>/dev/null || true
+    pkill -f "$ROOT/hearth/dist/hearth.mjs" 2>/dev/null || true
+    pkill -f "${TARGET_APP}/Contents/MacOS/noeflaretest" 2>/dev/null || true
+    pkill -f "${TARGET_APP}/Contents/Resources/app/hearth/dist/hearth.mjs" 2>/dev/null || true
+  fi
   sleep 0.6
 
-  rm -rf "/Applications/NoefLare.app"
-  cp -R "$APP_BUNDLE" "/Applications/NoefLare.app"
-  codesign -v "/Applications/NoefLare.app"
+  rm -rf "$TARGET_APP"
+  cp -R "$APP_BUNDLE" "$TARGET_APP"
+  codesign -v "$TARGET_APP"
   LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
   if [ -x "$LSREG" ]; then
-    "$LSREG" -f "/Applications/NoefLare.app" || true
+    "$LSREG" -f "$TARGET_APP" || true
   fi
-  echo "Installed: /Applications/NoefLare.app"
+  echo "Installed: ${TARGET_APP}"
 fi

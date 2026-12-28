@@ -3,6 +3,7 @@ hearth/node_modules/
 hearth/runtime/
 dist/
 dist-web/
+dist-atlas/
 dist-win/
 dist-release/
 *.dmg

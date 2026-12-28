@@ -1,14 +1,16 @@
 {
   "name": "noeflare",
-  "version": "0.9.7",
+  "version": "1.0.038",
   "description": "NoefLare AI-Native Writing Studio (Cross-Platform Electron + Hearth Cordis Kernel + Native Fuel Capture + Built-in Browser)",
   "type": "module",
   "main": "electron/main.mjs",
   "private": true,
   "scripts": {
     "build:hearth": "node hearth/Tools/bundle.mjs",
-    "build:atlas": "./hearth/runtime/bin/node scripts/build-atlas.mjs",
+    "build:atlas": "./hearth/runtime/bin/node scripts/build-atlas-app.mjs",
+    "atlas": "./hearth/runtime/bin/node scripts/build-atlas-app.mjs --open",
     "build:web": "./hearth/runtime/bin/node scripts/build-web.mjs",
+    "typecheck": "./hearth/runtime/bin/node node_modules/typescript/bin/tsc --noEmit",
     "build:win-icons": "./hearth/runtime/bin/node scripts/build-win-icons.mjs",
     "build:win-portable": "./scripts/build-win-portable-on-mac.sh",
     "build:mac-helper": "./scripts/build-mac-helper.sh",
@@ -18,12 +20,19 @@
     "start": "./scripts/launch-electron.sh"
   },
   "devDependencies": {
+    "@radix-ui/react-collapsible": "1.2.8",
+    "@radix-ui/react-dialog": "1.3.8",
+    "@radix-ui/react-dropdown-menu": "2.3.3",
+    "@radix-ui/react-popover": "1.5.1",
     "@tiptap/core": "3.35.3",
     "@tiptap/extension-highlight": "3.35.3",
     "@tiptap/extension-list": "3.35.3",
     "@tiptap/extension-placeholder": "3.35.3",
     "@tiptap/pm": "3.35.3",
+    "@tiptap/react": "3.35.3",
     "@tiptap/starter-kit": "3.35.3",
+    "@types/react": "19.2.2",
+    "@types/react-dom": "19.2.2",
     "diff": "8.0.4",
     "electron": "36.9.5",
     "electron-builder": "^26.0.12",
@@ -31,6 +40,7 @@
     "lucide-react": "0.562.0",
     "markdown-it": "14.3.4",
     "react": "19.2.0",
-    "react-dom": "19.2.0"
+    "react-dom": "19.2.0",
+    "typescript": "5.8.3"
   }
 }

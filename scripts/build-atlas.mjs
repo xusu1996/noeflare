@@ -15,9 +15,9 @@ const read = p => readFileSync(join(ROOT, p), 'utf8')
 const readJson = p => JSON.parse(read(p))
 const exists = p => existsSync(join(ROOT, p))
 
-const EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.css', '.html', '.swift', '.ps1', '.sh', '.md'])
-const SKIP_DIRS = new Set(['node_modules', 'dist', 'dist-web', 'runtime', 'bin', '.git', 'vendor'])
-const SKIP_FILES = new Set(['web/atlas-data.js'])
+const EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.css', '.html', '.swift', '.ps1', '.sh', '.md'])
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'dist-web', 'dist-atlas', 'runtime', 'bin', '.git', 'vendor'])
+const SKIP_FILES = new Set(['atlas/atlas-data.js'])
 
 function walk(relDir, out = []) {
   const full = join(ROOT, relDir)
@@ -53,7 +53,14 @@ function readPkgVersion(spec) {
 function scanFiles() {
   const dirs = ['web', 'electron', 'hearth/src', 'hearth/web', 'hearth/skills', 'hearth/Tools', 'native/mac', 'native/win', 'scripts', 'atlas']
   const rels = dirs.flatMap(d => walk(d))
-  return rels.map(path => {
+  const extraFiles = [
+    'assets/NoefLare-Icons/css/noeflare-icon-states.css',
+    'package.json',
+    'hearth/package.json',
+    'electron-builder.yml',
+  ].filter(exists)
+  const allRels = [...new Set([...rels, ...extraFiles])].sort()
+  return allRels.map(path => {
     const content = read(path)
     const loc = content ? content.split('\n').length : 0
     let owners = C.fileOwners[path]
@@ -92,6 +99,7 @@ function scanServicesAndPlugins() {
         id: 's-' + svc,
         name: clsName,
         svc,
+        brain: C.serviceBrain?.[svc] || 'base',
         term: 'ctx.' + svc,
         inject,
         file: rel,
@@ -145,18 +153,19 @@ function scanServicesAndPlugins() {
     }
   }
 
-  // C. 扫描 kernel.ts 中的内联插件：ctx.plugin({ name: '...', inject: [...] })
-  const reInline = /ctx\.plugin\(\s*\{[\s\S]*?name:\s*'([^']+)'[\s\S]*?inject:\s*\[([^\]]*)\]/g
+  // C. 扫描 kernel.ts 中的内联插件：ctx.plugin({ name: '...' }) 或 const xxx = { name: '...', inject: [...] }
+  const reInline = /(?:ctx\.plugin\(\s*\{|const\s+\w+Plugin\s*=\s*\{)[\s\S]*?name:\s*'([^']+)'[\s\S]*?inject:\s*\[([^\]]*)\]/g
   let ma
   while ((ma = reInline.exec(kernelSrc))) {
     const [, name, injStr] = ma
+    if (plugins.some(p => p.id === 'p-' + name)) continue
     const inject = [...injStr.matchAll(/'([^']+)'/g)].map(x => x[1])
     plugins.push({
       id: 'p-' + name,
       name,
       varName: name,
       svc: '—',
-      term: `ctx.plugin({name:'${name}'})`,
+      term: `ctx.plugins.mountBuiltin({name:'${name}'})`,
       inject,
       rpcs: [],
       tools: [],
@@ -169,11 +178,12 @@ function scanServicesAndPlugins() {
     })
   }
 
-  // 按 kernel.ts 挂载顺序加入命名垂直插件
-  const reMountPlugin = /ctx\.plugin\(\s*(\w+Plugin)\s*(?:,|\))/g
+  // 按 kernel.ts 挂载顺序加入命名垂直插件（兼容 ctx.plugin 与 ctx.plugins.mountBuiltin）
+  const reMountPlugin = /(?:ctx\.plugin\(\s*(\w+Plugin)\s*(?:,|\))|pluginObj:\s*(\w+Plugin))/g
   let mvp
   while ((mvp = reMountPlugin.exec(kernelSrc))) {
-    const item = pluginVarMap.get(mvp[1])
+    const varName = mvp[1] || mvp[2]
+    const item = pluginVarMap.get(varName)
     if (item && !plugins.some(p => p.id === item.id)) plugins.push(item)
   }
   for (const item of pluginVarMap.values()) {
@@ -190,7 +200,7 @@ function scanApi() {
   const out = []
   for (const rel of tsFiles) {
     const src = read(rel)
-    for (const m of src.matchAll(/\bm\(\s*'([a-zA-Z0-9_.]+)'/g)) {
+    for (const m of src.matchAll(/\b(?:m|ctx\.rpc\.method|c\.rpc\.method)\(\s*'([a-zA-Z0-9_.]+)'/g)) {
       if (!seen.has(m[1])) {
         seen.add(m[1])
         out.push(m[1])
@@ -200,17 +210,73 @@ function scanApi() {
   return out
 }
 
-/* ---------- 4. 扫描全部垂直插件注册的 Agent 工具 ---------- */
+/* ---------- 3.5 扫描 Electron IPC 与 Hearth 事件总线 ---------- */
+function scanIpc() {
+  const mainSrc = exists('electron/main.mjs') ? read('electron/main.mjs') : ''
+  const preloadSrc = exists('electron/preload.cjs') ? read('electron/preload.cjs') : ''
+  const handles = [...new Set([...mainSrc.matchAll(/ipcMain\.handle\(\s*'([^']+)'/g)].map(m => m[1]))]
+  const ops = [...new Set([...mainSrc.matchAll(/case\s+'([^']+)'\s*:/g)].map(m => m[1]))]
+  const broadcasts = [...new Set([
+    ...[...mainSrc.matchAll(/webContents\.send\(\s*'([^']+)'/g)].map(m => m[1]),
+    ...[...preloadSrc.matchAll(/ipcRenderer\.on\(\s*'([^']+)'/g)].map(m => m[1]),
+  ])]
+  return { handles, ops, broadcasts }
+}
+
+function scanEvents() {
+  const tsFiles = walk('hearth/src')
+  const rpcNotifications = new Set()
+  const hostRequests = new Set()
+  const cordisEvents = new Set()
+  for (const rel of tsFiles) {
+    const src = read(rel)
+    for (const m of src.matchAll(/\.rpc\.notify\(\s*'([^']+)'/g)) rpcNotifications.add(m[1])
+    for (const m of src.matchAll(/(?<!conn\.)\bnotify\(\s*'([^']+)'/g)) {
+      if (m[1] !== 'notifications/initialized') rpcNotifications.add(m[1])
+    }
+    for (const m of src.matchAll(/hostRequest[^(]*\(\s*'([^']+)'/g)) hostRequests.add(m[1])
+    for (const m of src.matchAll(/ctx\.host\.ask\(\s*'([^']+)'/g)) hostRequests.add('ask:' + m[1])
+    for (const m of src.matchAll(/ctx\.emit\(\s*'([^']+)'/g)) cordisEvents.add(m[1])
+  }
+  return {
+    rpcNotifications: [...rpcNotifications].sort(),
+    hostRequests: [...hostRequests].sort(),
+    cordisEvents: [...cordisEvents].sort(),
+  }
+}
+
+/* ---------- 4. 扫描全部垂直插件注册的 Agent 工具（花括号配平） ---------- */
+function extractObjectBlock(src, startBraceIdx) {
+  let depth = 0
+  let inStr = null
+  for (let i = startBraceIdx; i < src.length; i++) {
+    const ch = src[i]
+    const prev = src[i - 1]
+    if (inStr) {
+      if (ch === inStr && prev !== '\\') inStr = null
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { inStr = ch; continue }
+    if (ch === '{') depth++
+    else if (ch === '}') {
+      depth--
+      if (depth === 0) return src.slice(startBraceIdx + 1, i)
+    }
+  }
+  return ''
+}
+
 function scanTools() {
   const tsFiles = walk('hearth/src')
   const out = []
   const seen = new Set()
   for (const rel of tsFiles) {
     const src = read(rel)
-    const re = /ctx\.tools\.register\(\s*\{([\s\S]*?)\n\s*\}\)/g
+    const re = /\b(?:ctx|subCtx|c)\.tools\.register\(\s*\{/g
     let m
     while ((m = re.exec(src))) {
-      const block = m[1]
+      const braceIdx = m.index + m[0].length - 1
+      const block = extractObjectBlock(src, braceIdx)
       const name = block.match(/\bname:\s*'([a-zA-Z0-9_.]+)'/)?.[1]
       const risk = block.match(/\brisk:\s*'(read|propose|write)'/)?.[1]
       if (!name || !risk || seen.has(name)) continue
@@ -294,20 +360,27 @@ function scanCss() {
   inkVars['--sidebar-bg'] = sbInk
   nightVars['--sidebar-bg'] = sbNight
 
-  const cssFiles = walk('web').filter(p => p.endsWith('.css') && p !== 'web/atlas.css')
+  const cssFiles = [
+    ...walk('web').filter(p => p.endsWith('.css')),
+    ...(exists('assets/NoefLare-Icons/css/noeflare-icon-states.css') ? ['assets/NoefLare-Icons/css/noeflare-icon-states.css'] : []),
+  ]
   const transitions = []
   const keyframes = []
   const durMap = new Map()
   const fsMap = new Map()
   const radMap = new Map()
   const hexMap = new Map()
+  const hexLocs = new Map()
   let rgbaCount = 0
   let varUses = 0
   const reducedFiles = []
 
+  const stripCssCommentsKeepLines = s => s.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '))
+
   for (const rel of cssFiles) {
     const file = rel.replace(/^web\//, '')
-    const src = read(rel)
+    const rawSrc = read(rel)
+    const src = stripCssCommentsKeepLines(rawSrc)
     const lines = src.split('\n')
     varUses += (src.match(/var\(--[a-z0-9-]+/g) || []).length
     if (src.includes('prefers-reduced-motion')) reducedFiles.push(file)
@@ -338,14 +411,30 @@ function scanCss() {
       for (const mRd of line.matchAll(/border-radius\s*:\s*([0-9.]+px)/g)) {
         radMap.set(mRd[1], (radMap.get(mRd[1]) || 0) + 1)
       }
-      if (rel !== 'web/theme.css') {
+      // Exclude CSS custom property declarations (`--token: ...`) from hardcoded color warnings
+      const isVarDecl = /^\s*--[a-z0-9-]+\s*:/.test(line)
+      if (rel !== 'web/theme.css' && !isVarDecl) {
         for (const mHex of line.matchAll(/#[0-9a-fA-F]{3,8}\b/g)) {
           const h = mHex[0].toLowerCase()
           hexMap.set(h, (hexMap.get(h) || 0) + 1)
+          const locs = hexLocs.get(h) || []
+          const loc = `${file}:${ln}`
+          if (locs.length < 3 && !locs.includes(loc)) locs.push(loc)
+          hexLocs.set(h, locs)
         }
         rgbaCount += (line.match(/rgba?\([^)]*\)/g) || []).length
       }
     })
+  }
+
+  // Merge app.css theme variables into inkVars/nightVars for complete color token reporting
+  const appDarkMatch = appSrc.match(/\[data-theme="night"\]\s*\{([\s\S]*?)\}/)?.[1] || ''
+  const appLightMatch = appSrc.match(/:root\s*\{([\s\S]*?)\}/)?.[1] || ''
+  for (const [k, v] of Object.entries(parseVars(appLightMatch))) {
+    if (!inkVars[k]) inkVars[k] = v
+  }
+  for (const [k, v] of Object.entries(parseVars(appDarkMatch))) {
+    if (!nightVars[k]) nightVars[k] = v
   }
 
   const colors = Object.entries(C.colorLabels)
@@ -363,7 +452,11 @@ function scanCss() {
     '#231e193d': '模态框半透明遮罩 backdrop',
     '#231c1210': '文章封面纸张微投影',
   }
-  const hexExamples = sortDesc(hexMap).slice(0, 5).map(([v, n]) => [v, n, hexNotes[v] || '局部装饰色值'])
+  const hexExamples = sortDesc(hexMap).slice(0, 5).map(([v, n]) => [
+    v,
+    n,
+    (hexLocs.get(v) || []).join('、') + (n > (hexLocs.get(v) || []).length ? ' 等' : '') || hexNotes[v] || 'CSS',
+  ])
   const hexTotal = [...hexMap.values()].reduce((a, b) => a + b, 0)
 
   const motions = C.motionFamilies.map(fam => {
@@ -434,12 +527,31 @@ function scanUiPlugins() {
     const slots = [...slotsRaw.matchAll(/'([^']+)'/g)].map(x => x[1])
     const kpRaw = body.match(/\bkernelPlugins:\s*\[([^\]]*)\]/)?.[1] || ''
     const kernelPlugins = [...kpRaw.matchAll(/'([^']+)'/g)].map(x => x[1])
+    const countSection = key => {
+      const m = body.match(new RegExp(`\\b${key}:\\s*\\[`))
+      if (!m) return 0
+      const start = m.index + m[0].length
+      let depth = 1, n = 0
+      for (let i = start; i < body.length && depth > 0; i++) {
+        if (body[i] === '[') depth++
+        else if (body[i] === ']') depth--
+        else if (body[i] === '{' && depth === 1) n++
+      }
+      return n
+    }
+    const navCount = countSection('nav')
+    const tabCount = countSection('canvasTabs')
+    const drawerCount = countSection('canvasDrawers')
+    const viewCount = countSection('fullViews')
+    const traceCount = countSection('traceRenderers')
+    const cmdCount = countSection('commands')
     out.push({
       id,
       name,
       term: id,
       slots,
       kernelPlugins,
+      counts: { nav: navCount, canvasTabs: tabCount, canvasDrawers: drawerCount, fullViews: viewCount, traceRenderers: traceCount, commands: cmdCount },
       file: rel,
       what: description,
       line: 'own',
@@ -453,8 +565,8 @@ function scanUiPlugins() {
 function scanHotspots({ files, uncoveredApi, motionStats, motions, uiPlugins }) {
   const issues = []
 
-  // 1. 巨石业务文件检测（排除图鉴视图与主样式表）
-  const EXEMPT_BIG = new Set(['web/app.css', 'web/atlas.css', 'web/AtlasView.jsx', 'electron/main.mjs'])
+  // 1. 巨石业务文件检测（排除独立图鉴视图与主样式表）
+  const EXEMPT_BIG = new Set(['atlas/atlas.css', 'atlas/AtlasView.jsx', 'electron/main.mjs'])
   for (const f of files) {
     if (f.loc >= 1000 && !EXEMPT_BIG.has(f.path)) {
       const owner = f.owners[0] || ('file:' + f.path)
@@ -483,7 +595,9 @@ function scanHotspots({ files, uncoveredApi, motionStats, motions, uiPlugins }) 
   }
 
   // 5. 工作台底座与 UI 插件完整性检测
-  if (!exists('web/workbench/layout-engine.js') || !exists('web/workbench/registry.js')) {
+  const hasLayout = exists('web/workbench/layout-engine.ts') || exists('web/workbench/layout-engine.js')
+  const hasReg = exists('web/workbench/registry.ts') || exists('web/workbench/registry.js')
+  if (!hasLayout || !hasReg) {
     issues.push(['md-workbench-registry', '缺少 Workbench 底座模块（registry.js 或 layout-engine.js）'])
   }
   if ((uiPlugins?.length || 0) < 6) {
@@ -506,8 +620,8 @@ function scanHotspots({ files, uncoveredApi, motionStats, motions, uiPlugins }) 
   }
 
   // 9. 弹出菜单键盘无障碍检测
-  const uiSrc = exists('web/ui.js') ? read('web/ui.js') : ''
-  if (!uiSrc.includes('ArrowDown') || !uiSrc.includes("'menu'")) {
+  const uiSrc = (exists('web/ui.ts') ? read('web/ui.ts') : '') + (exists('web/components/OverlayHost.tsx') ? read('web/components/OverlayHost.tsx') : '') + (exists('web/ui.js') ? read('web/ui.js') : '')
+  if (!uiSrc.includes('ArrowDown') || (!uiSrc.includes("'menu'") && !uiSrc.includes('DropdownMenu'))) {
     issues.push(['c-menu', '全局弹出菜单 #menu 缺少 WAI-ARIA role="menu" 或上下方向键焦点导航'])
   }
 
@@ -519,22 +633,20 @@ function scanHotspots({ files, uncoveredApi, motionStats, motions, uiPlugins }) 
   }
 
   // 11. 分栏 JS / CSS min-width 一致性守护
-  const layoutSrc = exists('web/workbench/layout-engine.js') ? read('web/workbench/layout-engine.js') : ''
+  const layoutSrc = exists('web/workbench/layout-engine.ts') ? read('web/workbench/layout-engine.ts') : (exists('web/workbench/layout-engine.js') ? read('web/workbench/layout-engine.js') : '')
   const appCssSrc = exists('web/app.css') ? read('web/app.css') : ''
   const minChatJs = Number(layoutSrc.match(/MIN_CHAT\s*=\s*(\d+)/)?.[1] || 0)
   const minChatCss = Number(appCssSrc.match(/#centerHost\s*\{[^}]*min-width:\s*(\d+)px/)?.[1] || 0)
   const minStudioJs = Number(layoutSrc.match(/MIN_STUDIO\s*=\s*(\d+)/)?.[1] || 0)
   const minRightCss = Number(appCssSrc.match(/#rightArea\s*\{[^}]*min-width:\s*(\d+)px/)?.[1] || 0)
-  const minCorpusJs = Number(layoutSrc.match(/MIN_CORPUS\s*=\s*(\d+)/)?.[1] || 0)
-  const minCorpusCss = Number(appCssSrc.match(/#library\s*\{[^}]*min-width:\s*(\d+)px/)?.[1] || 0)
-  if (minChatJs !== minChatCss || minStudioJs !== minRightCss || minCorpusJs !== minCorpusCss) {
-    issues.push(['md-layout-engine', `分栏 JS 与 CSS min-width 不一致：chat ${minChatJs}/${minChatCss}，right ${minStudioJs}/${minRightCss}，corpus ${minCorpusJs}/${minCorpusCss}`])
+  if (minChatJs !== minChatCss || minStudioJs !== minRightCss) {
+    issues.push(['md-layout-engine', `分栏 JS 与 CSS min-width 不一致：chat ${minChatJs}/${minChatCss}，right ${minStudioJs}/${minRightCss}`])
   }
 
   // 12. 系统图鉴卡片换行防溢出检测
-  const atlasCssSrc = exists('web/atlas.css') ? read('web/atlas.css') : ''
+  const atlasCssSrc = exists('atlas/atlas.css') ? read('atlas/atlas.css') : ''
   if (!/\.at-mc\s*\{[^}]*white-space:\s*normal/.test(atlasCssSrc)) {
-    issues.push(['r-atlas', 'atlas.css 中的 .at-mc 缺少 white-space: normal，会继承全局 button nowrap 导致卡片文字横向穿模'])
+    issues.push(['sh-atlas', 'atlas/atlas.css 中的 .at-mc 缺少 white-space: normal，会继承全局 button nowrap 导致卡片文字横向穿模'])
   }
 
   // 13. MCP 外部工具审批绕过检测
@@ -550,18 +662,69 @@ function scanHotspots({ files, uncoveredApi, motionStats, motions, uiPlugins }) 
     issues.push(['mc-magpie', '前端组件中存在硬编码的 DeepSeek V4 128K 标签，应统一从 Hearth MODEL_CATALOG 动态读取'])
   }
 
-  return issues
+  // 15. Workbench UI 插件注册表全部 getter 消费检查（防止死插槽）
+  const webJs = walk('web').filter(p => /\.(js|jsx|ts|tsx)$/.test(p) && !p.startsWith('web/workbench/'))
+  const combinedWeb = webJs.map(read).join('\n')
+  const unusedGetters = ['getUIPlugins', 'getNavItems', 'getSidebarWidgets', 'getCanvasTabTypes', 'getCanvasTabType', 'getCanvasDrawers', 'getFullView', 'getTraceRenderer', 'getCommands']
+    .filter(fn => !new RegExp(`\\b${fn}\\(`).test(combinedWeb))
+  if (unusedGetters.length) {
+    issues.push(['md-workbench-registry', `Workbench 插件注册表存在未被消费的死插槽 getter：${unusedGetters.join('、')}`])
+  }
+
+  // 16. 界面地图区域完整性校验（每个区域必须出现在 mapStates、canvasModes 或 mapOverlays 中）
+  const mappedRegions = new Set([
+    ...C.mapStates.flatMap(s => [
+      ...(s.boxes || []).map(b => b[0]),
+      ...(s.canvasModes || []).flatMap(cm => (cm.boxes || []).map(b => b[0])),
+    ]),
+    ...(C.mapOverlays || []).map(ov => ov.id),
+  ])
+  const unmappedRegions = C.regions.filter(r => !mappedRegions.has(r.id)).map(r => r.name)
+  if (unmappedRegions.length) {
+    issues.push(['sh-atlas', `以下界面区域未出现在任何界面地图视图或浮层预览中：${unmappedRegions.join('、')}`])
+  }
+
+  // 17. 测试/正式通道隔离守护（electron/main.mjs 必须在 requestSingleInstanceLock 前调用 app.setName）
+  const mainElectronSrc = exists('electron/main.mjs') ? read('electron/main.mjs') : ''
+  const setNameIdx = mainElectronSrc.indexOf('app.setName(')
+  const lockIdx = mainElectronSrc.indexOf('requestSingleInstanceLock')
+  if (setNameIdx < 0 || lockIdx < 0 || setNameIdx > lockIdx) {
+    issues.push(['sh-electron', 'electron/main.mjs 必须在 requestSingleInstanceLock() 之前调用 app.setName() 以防止测试版与正式版共享单实例锁'])
+  }
+
+  // 18. 反向死文件引用守护（确保 atlas/curated.mjs 中声明的 files / extraFiles 均真实存在）
+  const deadRefs = []
+  for (const group of [C.regions, C.features, C.mods, C.shells, C.comps]) {
+    for (const item of group || []) {
+      for (const f of [...(item.files || []), ...(item.extraFiles || [])]) {
+        const p = Array.isArray(f) ? f[0] : f
+        if (p && !p.includes('*') && !exists(p)) {
+          deadRefs.push(`${item.id} → ${p}`)
+        }
+      }
+    }
+  }
+  if (deadRefs.length) {
+    issues.push(['sh-atlas', `atlas/curated.mjs 中引用了 ${deadRefs.length} 个已不存在的源文件：${deadRefs.join('、')}`])
+  }
+
+  return { issues, guardCount: 18 }
 }
 
 /* ---------- 9. 汇总构建 ---------- */
 export function buildAtlas() {
   const rootPkg = readJson('package.json')
   const hearthPkg = readJson('hearth/package.json')
+  const shortVersion = String(rootPkg.version || '1.0.0').trim()
+  const channel = process.env.NOEFLARE_CHANNEL === 'release' ? 'release' : 'test'
+  const productName = channel === 'release' ? 'NoefLare' : `noeflaretest ${shortVersion}`
   const files = scanFiles()
   const fileLoc = Object.fromEntries(files.map(f => [f.path, f.loc]))
   const uiPlugins = scanUiPlugins()
   const { services, plugins } = scanServicesAndPlugins()
   const API = scanApi()
+  const ipc = scanIpc()
+  const events = scanEvents()
   const tools = scanTools()
   const skills = scanSkills()
   const { motions, motionStats, tokens } = scanCss()
@@ -606,11 +769,19 @@ export function buildAtlas() {
     {
       id: 'tk-sheets',
       name: '全局设计令牌与样式表',
-      term: 'web/theme.css + app.css',
+      term: 'web/theme.css + app.css + 5 域分表',
       line: 'own',
       health: 'ok',
-      what: '颜色、阴影、过渡时长（--dur-fast / --dur-base）、卡片抬起位移（--lift-y）与落定曲线集中定义在 theme.css；app.css 承载四栏自适应工作台与全局 reduced-motion 无障碍保护。',
-      files: [['web/theme.css', `${fileLoc['web/theme.css'] || 0} 行`], ['web/app.css', `${fileLoc['web/app.css'] || 0} 行`]],
+      what: '颜色、阴影、过渡时长（--dur-fast / --dur-base）、卡片抬起位移（--lift-y）与落定曲线集中定义在 theme.css；app.css 仅保留壳层骨架与全局 reduced-motion 保护，其余样式已按职责拆分为 sidebar / chat-trace / canvas-panes / settings / overlays 五个清晰文件。',
+      files: [
+        ['web/theme.css', `${fileLoc['web/theme.css'] || 0} 行`],
+        ['web/app.css', `${fileLoc['web/app.css'] || 0} 行`],
+        ['web/sidebar.css', `${fileLoc['web/sidebar.css'] || 0} 行`],
+        ['web/chat-trace.css', `${fileLoc['web/chat-trace.css'] || 0} 行`],
+        ['web/canvas-panes.css', `${fileLoc['web/canvas-panes.css'] || 0} 行`],
+        ['web/settings.css', `${fileLoc['web/settings.css'] || 0} 行`],
+        ['web/overlays.css', `${fileLoc['web/overlays.css'] || 0} 行`],
+      ],
       tip: `全站样式共引用 CSS 变量 ${tokens.hard.varUses} 次；其余局部色值包括 ${tokens.hard.hex} 处十六进制与 ${tokens.hard.rgba} 处半透明 rgba 阴影/叠层。`,
     },
   ]
@@ -622,25 +793,44 @@ export function buildAtlas() {
 
   const apiCovered = new Set(C.features.flatMap(f => f.api))
   const uncoveredApi = API.filter(a => !apiCovered.has(a))
-  const hotspots = scanHotspots({ files, uncoveredApi, motionStats, motions, uiPlugins })
+  const { issues: hotspots, guardCount } = scanHotspots({ files, uncoveredApi, motionStats, motions, uiPlugins })
 
   const now = new Date()
   const generatedAt = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
 
+  const lucideIcons = new Set()
+  for (const rel of walk('web').filter(p => /\.(js|jsx|ts|tsx)$/.test(p))) {
+    const src = read(rel)
+    for (const m of src.matchAll(/import\s*\{([^}]+)\}\s*from\s*'lucide-react'/g)) {
+      for (const raw of m[1].split(',')) {
+        const name = raw.trim().split(/\s+as\s+/)[0].trim()
+        if (name) lucideIcons.add(name)
+      }
+    }
+  }
+
   const atlas = {
     meta: {
       appVersion: rootPkg.version,
+      shortVersion,
+      channel,
+      productName,
       hearthVersion: hearthPkg.version,
       generatedAt,
       fileCount: files.length,
       totalLoc: files.reduce((n, f) => n + f.loc, 0),
+      guardCount,
+      lucideIconsCount: lucideIcons.size,
     },
     LINE: C.LINE,
     HEALTH: C.HEALTH,
-    LAYERS: C.LAYERS,
     CATS: C.CATS,
     regions,
     mapStates: C.mapStates,
+    mapOverlays: C.mapOverlays || [],
+    serviceBrain: C.serviceBrain || {},
+    verticalBricks: C.verticalBricks || [],
+    flowLenses: C.flowLenses || [],
     comps,
     motions,
     motionStats,
@@ -649,6 +839,10 @@ export function buildAtlas() {
     STAGES: C.STAGES,
     features: C.features,
     API,
+    ipc,
+    events,
+    stores: C.stores || [],
+    shortcuts: C.shortcuts || [],
     mods,
     uiPlugins,
     plugins,
@@ -664,13 +858,13 @@ export function buildAtlas() {
     verifiedInvariants: C.verifiedInvariants || [],
   }
 
-  const outPath = join(ROOT, 'web/atlas-data.js')
+  const outPath = join(ROOT, 'atlas/atlas-data.js')
   const banner = '// AUTO-GENERATED by scripts/build-atlas.mjs — do not edit directly.\n'
   writeFileSync(outPath, `${banner}export const ATLAS = ${JSON.stringify(atlas)}\n`, 'utf8')
 
   const unowned = files.filter(f => !f.owners.length).map(f => f.path)
   console.log(
-    `Built System Atlas -> web/atlas-data.js (${files.length} files, ${atlas.meta.totalLoc} LOC, ${API.length} APIs, ${uiPlugins.length} uiPlugins, ${services.length} services, ${plugins.length} plugins, ${tools.length} tools, ${motionStats.transitions} transitions, ${hotspots.length} hotspots)`
+    `Built System Atlas [${productName}] -> atlas/atlas-data.js (${files.length} files, ${atlas.meta.totalLoc} LOC, ${API.length} APIs, ${ipc.ops.length} IPC ops, ${(C.stores || []).length} stores, ${uiPlugins.length} uiPlugins, ${services.length} services, ${plugins.length} plugins, ${tools.length} tools, ${guardCount} guards, ${hotspots.length} hotspots)`
   )
   if (unowned.length) console.warn('  [atlas] unowned files:', unowned.join(', '))
   if (uncoveredApi.length) console.warn('  [atlas] uncovered APIs:', uncoveredApi.join(', '))

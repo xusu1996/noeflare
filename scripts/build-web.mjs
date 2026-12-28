@@ -2,13 +2,10 @@ import { build } from 'esbuild'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildAtlas } from './build-atlas.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(__dirname, '..')
 const read = p => readFileSync(join(ROOT, p), 'utf8')
-
-buildAtlas()
 
 const bundle = await build({
   entryPoints: [join(ROOT, 'web/main.js')],
@@ -27,7 +24,10 @@ const bundle = await build({
 const js = bundle.outputFiles[0].text
 const assets = 'assets/NoefLare-Icons'
 const art = (type, state) => read(`${assets}/svg/${type}/ember/noeflare-${type}-ember-${state}.svg`)
-const css = ['theme', 'library', 'editor', 'noe', 'gallery', 'app', 'atlas']
+const productCss = [
+  'theme', 'library', 'editor', 'noe', 'gallery',
+  'app', 'sidebar', 'chat-trace', 'canvas-panes', 'settings', 'overlays'
+]
   .map(n => read(`web/${n}.css`))
   .join('\n') + '\n' + read(`${assets}/css/noeflare-icon-states.css`)
 
@@ -49,7 +49,7 @@ const iconBootScript = `<script>window.__NF_ICON_SVGS__=${JSON.stringify(interac
 
 const html = read('web/index.html')
   .replace('<!--MARK-->', () => marks)
-  .replace('<!--CSS-->', () => `${icons}<style>${css}</style>`)
+  .replace('<!--CSS-->', () => `${icons}<style id="nf-product-css">${productCss}</style>`)
   .replace('<!--SCRIPT-->', () => `${iconBootScript}<script>${js.replace(/<\/script/gi, '<\\/script')}</script>`)
 
 mkdirSync(join(ROOT, 'dist-web'), { recursive: true })

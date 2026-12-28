@@ -1,0 +1,58 @@
+name: Build Windows Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          npm install
+          npm --prefix hearth install
+
+      - name: Build Hearth kernel & run selftest
+        shell: pwsh
+        run: |
+          node hearth/Tools/bundle.mjs
+          node hearth/dist/hearth.mjs selftest
+
+      - name: Build Web bundle & generate Windows icon (if missing)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'assets/NoefLare.ico')) {
+            node scripts/build-win-icons.mjs
+          }
+          node scripts/build-web.mjs
+
+      - name: Run Windows compatibility checks
+        shell: pwsh
+        run: node scripts/test-win-compat.mjs
+
+      - name: Package Windows NSIS & Portable binaries
+        shell: pwsh
+        run: npx electron-builder --win --config electron-builder.yml
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NoefLare-Windows-x64
+          path: dist-release/*.exe
+          if-no-files-found: error

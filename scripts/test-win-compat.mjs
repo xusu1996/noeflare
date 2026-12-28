@@ -152,6 +152,7 @@ test('assets/NoefLare.ico is a valid multi-size ICO binary', () => {
 
 test('All Electron & capture JS/MJS/CJS files pass syntax check', () => {
   const files = [
+    'electron/channel.mjs',
     'electron/main.mjs',
     'electron/hearth-host.mjs',
     'electron/capture-bridge.mjs',
@@ -190,7 +191,7 @@ test('dist-web/capture-overlay.html is bundled without file:// ES module script'
 })
 
 test('Atlas data has zero unowned files', () => {
-  const atlasPath = join(ROOT, 'web', 'atlas-data.js')
+  const atlasPath = join(ROOT, 'atlas', 'atlas-data.js')
   if (!existsSync(atlasPath)) return
   const raw = readFileSync(atlasPath, 'utf8')
   const m = raw.match(/export const ATLAS = (\{.*\});?\s*$/s)
