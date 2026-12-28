@@ -713,7 +713,19 @@ function CorpusCard({
       {selectMode && <SelectCheck selected={selected} />}
       <div className="nf-cc-body">
         <p className="nf-cc-text">{q.text || '空白语料'}</p>
-        {q.note && <div className="nf-cc-note"><IconNotePen size={12} />{q.note}</div>}
+        {view === 'list' ? (
+          (q.note || tags.length > 0 || refs.length > 0) && (
+            <div className="nf-cc-sub">
+              {q.note && <span className="nf-cc-note"><IconNotePen size={11} /><span>{q.note}</span></span>}
+              {tags.map(tag => (
+                <span key={tag} className="nf-cc-tag">#{tag}</span>
+              ))}
+              {refs.length > 0 && <span className="nf-cc-cited">被 {refs.length} 篇引用</span>}
+            </div>
+          )
+        ) : (
+          q.note && <div className="nf-cc-note"><IconNotePen size={12} />{q.note}</div>
+        )}
       </div>
 
       <div className="nf-cc-foot">
@@ -721,10 +733,10 @@ function CorpusCard({
           <span className="nf-cc-dot" data-type={q.sourceType || 'screen'} />
           <span className="nf-cc-src">{srcLabel}</span>
           <time>{relTime(q.createdAt)}</time>
-          {tags.map(tag => (
+          {view !== 'list' && tags.map(tag => (
             <span key={tag} className="nf-cc-tag">#{tag}</span>
           ))}
-          {refs.length > 0 && <span className="nf-cc-cited">被 {refs.length} 篇引用</span>}
+          {view !== 'list' && refs.length > 0 && <span className="nf-cc-cited">被 {refs.length} 篇引用</span>}
         </div>
         {!selectMode && (
           <div className="nf-cc-actions" onClick={e => e.stopPropagation()}>
