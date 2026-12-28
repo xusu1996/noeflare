@@ -18,10 +18,15 @@ export function formatShortVersion(version) {
   return String(version || '1.0.0').trim()
 }
 
-function detectChannel() {
-  if (process.env.NOEFLARE_CHANNEL === 'release') return 'release'
-  if (process.env.NOEFLARE_CHANNEL === 'test') return 'test'
-  if (process.platform === 'darwin' && /\/NoefLare\.app\//.test(process.execPath)) return 'release'
+export function detectChannel(
+  platform = process.platform,
+  execPath = process.execPath,
+  envChannel = process.env.NOEFLARE_CHANNEL,
+) {
+  if (envChannel === 'release') return 'release'
+  if (envChannel === 'test') return 'test'
+  if (platform === 'darwin' && /\/NoefLare\.app\//.test(execPath)) return 'release'
+  if (platform === 'win32' && /(?:^|[\\/])NoefLare\.exe$/i.test(execPath)) return 'release'
   return 'test'
 }
 

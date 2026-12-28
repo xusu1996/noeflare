@@ -20,9 +20,9 @@ OUT_ZIP="$OUT_DIR/NoefLare-${APP_VER}-win-x64-portable.zip"
 OUT_SHA="${OUT_ZIP}.sha256"
 
 echo "==> [1/5] Building Hearth kernel, Windows icon & web/overlay bundles..."
-./hearth/runtime/bin/node "$ROOT/hearth/Tools/bundle.mjs"
-./hearth/runtime/bin/node "$ROOT/scripts/build-win-icons.mjs"
-./hearth/runtime/bin/node "$ROOT/scripts/build-web.mjs"
+NOEFLARE_CHANNEL=release ./hearth/runtime/bin/node "$ROOT/hearth/Tools/bundle.mjs"
+NOEFLARE_CHANNEL=release ./hearth/runtime/bin/node "$ROOT/scripts/build-win-icons.mjs"
+NOEFLARE_CHANNEL=release ./hearth/runtime/bin/node "$ROOT/scripts/build-web.mjs"
 
 echo "==> [2/5] Fetching & verifying Electron v${ELECTRON_VER} win32-x64 runtime..."
 mkdir -p "$WIN_CACHE"
@@ -87,7 +87,11 @@ text = f"""NoefLare（思维燃烧）v{ver} Windows x64 便携版 · 使用说�
    - 屏幕捕捉使用 Windows 内置 PowerShell 5.1 WinRT OCR 引擎；若提示缺少中文 OCR 语言包，请在【设置 → 语料捕捉与存储】点击「打开语言设置」添加简体中文语言功能。
    - 也可直接在右侧内置浏览器中划选任意网页文字，零 OCR 误差一键收入语料库。
 
-5. 注意事项
+5. 升级与数据位置
+   - 您的文稿、语料、伙伴配置与密钥均保存在系统数据目录（%APPDATA%\\NoefLare）及您挂载的工作区文件夹中，与程序目录分离。
+   - 当左下角或【设置 → 通用】提示有新版本时，可一键下载新版压缩包；关闭旧版后解压覆盖程序目录即可，原有数据不会丢失。
+
+6. 注意事项
    - 请勿删除 resources 文件夹或移动单独的 NoefLare.exe。
    - 如有问题，请前往 https://github.com/xusu1996/noeflare/issues 反馈。
 """
@@ -126,8 +130,11 @@ with zipfile.ZipFile(out_zip, 'r') as zf:
     required = [
         f"{base}/NoefLare.exe",
         f"{base}/resources/app/package.json",
+        f"{base}/resources/app/electron/channel.mjs",
+        f"{base}/resources/app/electron/updater.mjs",
         f"{base}/resources/app/dist-web/index.html",
         f"{base}/resources/app/dist-web/capture-overlay.html",
+        f"{base}/resources/app/dist-web/creation-covers.webp",
         f"{base}/resources/app/hearth/dist/hearth.mjs",
         f"{base}/resources/app/native/win/ocr-worker.ps1",
         f"{base}/resources/app/assets/NoefLare.ico",

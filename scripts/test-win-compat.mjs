@@ -18,6 +18,8 @@ import {
   composeSentences,
   classifySourceType
 } from '../electron/capture-ocr-rules.mjs'
+import { detectChannel } from '../electron/channel.mjs'
+import { pickReleaseAsset } from '../electron/updater.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(__dirname, '..')
@@ -153,6 +155,8 @@ test('assets/NoefLare.ico is a valid multi-size ICO binary', () => {
 test('All Electron & capture JS/MJS/CJS files pass syntax check', () => {
   const files = [
     'electron/channel.mjs',
+    'electron/updater.mjs',
+    'electron/docx-exporter.mjs',
     'electron/main.mjs',
     'electron/hearth-host.mjs',
     'electron/capture-bridge.mjs',
@@ -168,6 +172,22 @@ test('All Electron & capture JS/MJS/CJS files pass syntax check', () => {
   for (const rel of files) {
     execFileSync(nodeBin, ['--check', join(ROOT, rel)], { stdio: 'pipe' })
   }
+})
+
+test('Windows channel detection & release asset selection work for formal NoefLare.exe', () => {
+  assert.equal(detectChannel('win32', 'C:\\Program Files\\NoefLare\\NoefLare.exe', ''), 'release')
+  assert.equal(detectChannel('win32', 'D:\\Downloads\\NoefLare-1.0.041-win-x64\\NoefLare.exe', ''), 'release')
+  assert.equal(detectChannel('win32', 'C:\\dev\\noeflare\\electron.exe', ''), 'test')
+  assert.equal(detectChannel('win32', 'C:\\dev\\noeflare\\noeflaretest.exe', ''), 'test')
+  assert.equal(detectChannel('win32', 'C:\\dev\\noeflare\\electron.exe', 'release'), 'release')
+
+  const picked = pickReleaseAsset([
+    { name: 'NoefLare-1.0.041-mac-arm64.dmg', browser_download_url: 'https://github.com/xusu1996/noeflare/releases/download/v1.0.041/NoefLare-1.0.041-mac-arm64.dmg', size: 160000000 },
+    { name: 'NoefLare-1.0.041-win-x64-portable.zip.sha256', browser_download_url: 'https://github.com/xusu1996/noeflare/releases/download/v1.0.041/NoefLare-1.0.041-win-x64-portable.zip.sha256', size: 102 },
+    { name: 'NoefLare-1.0.041-win-x64-portable.zip', browser_download_url: 'https://github.com/xusu1996/noeflare/releases/download/v1.0.041/NoefLare-1.0.041-win-x64-portable.zip', size: 120000000 },
+  ], 'win32', 'x64')
+  assert.ok(picked)
+  assert.equal(picked.name, 'NoefLare-1.0.041-win-x64-portable.zip')
 })
 
 test('ocr-worker.ps1 has UTF-8 BOM and required WinRT type preloads', () => {

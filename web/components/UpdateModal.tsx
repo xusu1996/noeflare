@@ -1,6 +1,7 @@
 import React from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Download, ExternalLink, FolderOpen, RefreshCw, Sparkles, X } from 'lucide-react'
+import { isWin } from '../platform.js'
 import { desk as d } from '../services/desk.js'
 
 export interface UpdateState {
@@ -50,6 +51,12 @@ export function UpdateModal({
   const pct = Math.max(0, Math.min(100, Number(state.progress) || 0))
   const sizeLabel = formatSize(state.asset?.size || state.totalBytes)
   const dateLabel = formatDate(state.publishedAt)
+  const isZipAsset = /\.zip$/i.test(state.downloadedPath || state.asset?.name || '')
+  const readyTip = isWin
+    ? (isZipAsset
+        ? '新版便携压缩包已下载完成，点击下方按钮在文件夹中查看，完整解压后覆盖原程序目录即可（文稿、语料与设置均保存在系统数据目录，不会丢失）。'
+        : '安装包已下载完成，点击下方按钮运行安装程序覆盖升级即可（本地文稿与语料不受影响）。')
+    : '安装包已下载完成，点击下方按钮打开后按提示拖入「应用程序」覆盖即可（本地文稿与语料不受影响）。'
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -107,7 +114,7 @@ export function UpdateModal({
 
             {downloaded && !downloading && (
               <div className="nf-update-ready-tip">
-                安装包已下载完成，点击下方按钮打开后按提示拖入「应用程序」覆盖即可（本地文稿与语料不受影响）。
+                {readyTip}
               </div>
             )}
 
@@ -152,7 +159,7 @@ export function UpdateModal({
                   ) : downloaded ? (
                     <>
                       <FolderOpen size={13} />
-                      <span>打开安装包</span>
+                      <span>{isWin && isZipAsset ? '在文件夹中查看' : '打开安装包'}</span>
                     </>
                   ) : (
                     <>
