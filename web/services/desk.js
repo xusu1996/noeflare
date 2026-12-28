@@ -47,7 +47,9 @@ const signal = (name, detail) => window.dispatchEvent(new CustomEvent(name, { de
 const notify = () => notifyWorkbench()
 const uid = () => crypto.randomUUID()
 const copyValue = value => JSON.parse(JSON.stringify(value))
-const kinds = { article: '文章', script: '口播脚本' }
+const kinds = { article: '文章', image_text: '图文', video: '视频', short_post: '短文', script: '口播脚本', note: '文章' }
+const WORK_KINDS = new Set(['article', 'image_text', 'video', 'short_post', 'script', 'note'])
+const normalizeWorkKind = k => WORK_KINDS.has(k) ? k : 'article'
 
 let studio, deskMeta = { schema: 1, active: '' }, db, revision = 0, saved = 0, metaDirty = false, task = null, delay
 let corpusDrawerApi = null
@@ -601,27 +603,9 @@ async function openOrigin(q) {
   toast('这条本地语料没有附带网页链接，可在「校对」中补充。')
 }
 
-async function newClip() {
-  const box = el('div'), input = el('textarea'), note = el('input'), tagsInput = el('input')
-  input.placeholder = '输入或粘贴原文'; input.rows = 5
-  note.placeholder = '给自己留一句备注（选填）'
-  tagsInput.placeholder = '标签（选填，逗号或空格分隔，如：AI 产品）'
-  const source = el('input'), originTitle = el('input'), originUrl = el('input')
-  source.placeholder = '来源（选填）'; originTitle.placeholder = '标题（选填）'; originUrl.placeholder = '出处链接 https://…（选填）'
-  box.append(input, note, tagsInput, source, originTitle, originUrl)
-  const ok = dialog('手动录入语料', box, '收入语料')
-  input.focus()
-  if (!await ok || !input.value.trim()) return
-  const tags = normalizeCorpusTags(tagsInput.value)
-  const added = await desk.add(input.value.trim(), note.value.trim(), {
-    sourceType: 'manual',
-    source: source.value.trim() || '手动录入',
-    originTitle: originTitle.value.trim(),
-    originUrl: originUrl.value.trim(),
-    tags,
-    topic: tags[0] || '',
-  })
-  toast(added ? '已收入语料库' : '这条语料已存在')
+function newClip(mediaType) {
+  const detail = ['text', 'image', 'video'].includes(mediaType) ? { mediaType } : undefined
+  window.dispatchEvent(new CustomEvent('open-corpus-create', { detail }))
 }
 
 async function deleteWork(x) {
@@ -850,6 +834,71 @@ export function showFatal(e) {
   console.error(e)
 }
 
+export async function assignKind(x, nextKind) {
+  if (!x || !WORK_KINDS.has(nextKind)) return false
+  const label = kinds[nextKind] || '文章'
+  if (x.unmaterialized) {
+    x.kind = nextKind
+    if (x === getCurrentWork()) studio?.updateStats?.()
+    notify()
+    toast(`已设为「${label}」`)
+    return true
+  }
+  const sid = x.hlink?.spaceId || x.spaceId || x.hspace || noe.space?.id
+  const wid = x.hlink?.id || (x.remote ? '' : x.id)
+  if (!x.remote) {
+    const cur = getCurrentWork()
+    const item = x === cur
+      ? cur
+      : (db.works.find(w => w.id === x.id || (wid && w.hlink?.id === wid)) || (sid && wid ? noe.find?.(sid, wid) : null))
+    if (item) {
+      if (item.kind === nextKind) return true
+      item.kind = nextKind
+      if (item.hlink) item.hlink.kind = nextKind
+      if (item === cur) studio?.updateStats?.()
+      mark(item)
+      dirty()
+      const ok = await save()
+      if (ok && noe.connected) await noe.refresh?.()
+      notify()
+      if (ok) toast(`已设为「${label}」`)
+      return ok
+    }
+  }
+  if (!noe.connected || !sid || !wid) return false
+  if (!await flush()) return false
+  try {
+    const remoteWork = await noe.call('work.read', { workId: wid }, sid)
+    if (remoteWork?.kind === nextKind) return true
+    const updated = await noe.call('work.write', {
+      workId: wid,
+      expectVersion: remoteWork.version,
+      meta: { kind: nextKind },
+    }, sid)
+    x.kind = nextKind
+    if (x.hlink) x.hlink.kind = nextKind
+    const local = noe.find?.(sid, wid)
+    if (local && !local.hpending && !local.herror) {
+      noe.localDoc?.(updated)
+      local.kind = nextKind
+      if (local.hlink) local.hlink.kind = nextKind
+    }
+    const cur = getCurrentWork()
+    if (cur?.hlink?.id === wid) {
+      cur.kind = nextKind
+      if (cur.hlink) cur.hlink.kind = nextKind
+      studio?.updateStats?.()
+    }
+    await noe.refresh?.()
+    notify()
+    toast(`已设为「${label}」`)
+    return true
+  } catch (e) {
+    report(e)
+    return false
+  }
+}
+
 export const desk = {
   get prefs() { return prefs },
   get appInfo() { return appInfo },
@@ -974,7 +1023,7 @@ export const desk = {
       }
       return {
         id: `remote:${sid}:${w.id}`,
-        kind: w.kind === 'script' ? 'script' : 'article',
+        kind: normalizeWorkKind(w.kind),
         status: w.status === 'final' ? 'final' : 'draft',
         taskStage: w.taskStage || (w.status === 'final' ? 'done' : 'active'),
         hasPendingProposal: !!w.hasPendingProposal,
@@ -1016,6 +1065,7 @@ export const desk = {
     dirty()
     return await save()
   },
+  assignKind,
   setForm(q, form) { return updateCorpusItem({ ...q, form }) },
   addMaterial(q) {
     signal('switch-to-editor', { openCorpus: false })
@@ -1026,9 +1076,16 @@ export const desk = {
     requestAnimationFrame(() => setTimeout(() => signal('attach', q), 0))
   },
   async add(text, note, meta = {}) {
+    const payload = {
+      text: text ?? '',
+      note: note ?? '',
+      ...meta,
+      ...(meta.mediaType !== undefined ? { mediaType: meta.mediaType } : {}),
+      ...(meta.media !== undefined ? { media: meta.media } : {}),
+    }
     if (noe.connected) {
       try {
-        const added = await noe.request('corpus.add', { text, note, ...meta })
+        const added = await noe.request('corpus.add', payload)
         if (added?.id && !getCorpus().some(c => c.id === added.id)) {
           setCorpus([added, ...getCorpus()], true)
           usage(getUsedCorpusIds())
@@ -1038,6 +1095,6 @@ export const desk = {
         return false
       } catch {}
     }
-    return call('storeSuggestion', { text, note, ...meta })
+    return call('storeSuggestion', payload)
   }
 }

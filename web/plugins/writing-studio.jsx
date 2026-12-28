@@ -4,6 +4,7 @@ import { IconWorks } from '../AppIcon.jsx'
 import { GalleryView } from '../GalleryView.jsx'
 import { dialog } from '../ui.js'
 import { fileManagerName, fmtShortcut } from '../platform.js'
+import { workCategoryOf } from '../corpus-utils.js'
 import { registerUIPlugin } from '../workbench/registry.js'
 import { getPluginHost } from '../workbench/plugin-host.js'
 
@@ -45,6 +46,22 @@ registerUIPlugin({
       icon: 'folder',
       when: ctx => !!(ctx.host.isConnected() && ctx.host.spaces.list().filter(s => s.available !== false).length > 1),
       onClick: ctx => ctx.host.works.moveToSpace(ctx.work),
+    },
+    {
+      id: 'work-category',
+      group: 'organize',
+      order: 25,
+      label: '作品分类',
+      icon: 'sliders',
+      children: ctx => {
+        const curCat = workCategoryOf(ctx.work?.kind)
+        return [
+          { label: '文章', icon: 'file-text', checked: curCat === 'article', onClick: () => ctx.host.works.assignKind(ctx.work, 'article') },
+          { label: '图文', icon: 'image', checked: curCat === 'image_text', onClick: () => ctx.host.works.assignKind(ctx.work, 'image_text') },
+          { label: '视频', icon: 'mic', checked: curCat === 'video', onClick: () => ctx.host.works.assignKind(ctx.work, 'video') },
+          { label: '短文', icon: 'message-circle', checked: curCat === 'short_post', onClick: () => ctx.host.works.assignKind(ctx.work, 'short_post') },
+        ]
+      },
     },
     {
       id: 'work-topic',
@@ -130,7 +147,7 @@ registerUIPlugin({
       id: 'editor-toggle-kind',
       group: '编辑辅助',
       order: 30,
-      label: ctx => ctx.work?.kind === 'script' ? '切回文章模式' : '切换为口播计时模式',
+      label: ctx => (ctx.work?.kind === 'script' || ctx.work?.kind === 'video') ? '切回文章模式' : '切换为口播计时模式',
       icon: 'mic',
       onClick: ctx => ctx.host.editor.toggleKind(),
     },

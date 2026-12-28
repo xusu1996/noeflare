@@ -88,6 +88,9 @@ export function manuscript(x) {
   return (x.noHeading && x.originalTitle === x.title ? '' : '# ' + safeName(x.title) + '\n\n') + body.trimEnd() + '\n'
 }
 
+const WORK_KINDS = new Set(['article', 'image_text', 'video', 'short_post', 'script', 'note'])
+const normalizeWorkKind = k => WORK_KINDS.has(k) ? k : 'article'
+
 function fromWork(w, x) {
   let raw = w.body.replace(/\r\n/g, '\n'), title = w.title
   const heading = raw.match(/^\s*#\s+([^\n]+)(?:\n+|$)/)
@@ -120,7 +123,7 @@ function fromWork(w, x) {
   d.studio.editor.schema.nodeFromJSON(doc).check()
   Object.assign(x, {
     title, originalTitle: title, noHeading: !heading, doc, sources,
-    kind: w.kind === 'script' ? 'script' : 'article',
+    kind: normalizeWorkKind(w.kind),
     folder: w.folder,
     status: w.status === 'final' ? 'final' : 'draft',
     topic: w.topic || '',

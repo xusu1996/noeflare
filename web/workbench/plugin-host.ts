@@ -55,6 +55,7 @@ export interface PluginHost {
     conflict: (w: any) => Promise<any> | any
     resolveCorpus: (w: any) => any[]
     assignTopic: (work: any, groups: any) => Promise<any> | any
+    assignKind: (work: any, kind: string) => Promise<any> | any
     moveToSpace: (work: any) => Promise<any> | any
   }
   workbench: {
@@ -182,6 +183,7 @@ export function bindPluginHost({ desk, noe, assertSpace, dialogs }: PluginHostDe
       conflict: (w: any) => noe?.conflict?.(w),
       resolveCorpus: (w: any) => desk?.resolveCorpus?.(w) || [],
       assignTopic: (work: any, groups: any) => dialogs?.assignTopic?.(work, groups),
+      assignKind: (work: any, kind: string) => desk?.assignKind?.(work, kind),
       moveToSpace: (work: any) => dialogs?.moveToSpace?.(work),
     },
 
@@ -225,7 +227,7 @@ export function getPluginHost(): PluginHost {
       assertSpace: () => {},
       spaces: { list: () => [], current: () => null, defaultId: () => '', setDefault: () => {}, mount: failUnbound, open: failUnbound, rename: failUnbound, unmount: failUnbound },
       sessions: { activeId: () => null, ideasCount: () => 0, listForSpace: () => [], listArchived: async () => [], archive: failUnbound, restore: failUnbound, deleteArchived: failUnbound, rename: failUnbound, fork: failUnbound },
-      works: { current: () => null, knownInSpace: () => [], listInSpace: () => [], listAll: () => [], gallery: () => [], name: () => '未命名文稿', create: failUnbound, delete: failUnbound, complete: failUnbound, reopen: failUnbound, setStage: failUnbound, open: failUnbound, read: failUnbound, rename: failUnbound, versions: failUnbound, saveSnapshot: failUnbound, checkCites: failUnbound, conflict: failUnbound, resolveCorpus: () => [], assignTopic: failUnbound, moveToSpace: failUnbound },
+      works: { current: () => null, knownInSpace: () => [], listInSpace: () => [], listAll: () => [], gallery: () => [], name: () => '未命名文稿', create: failUnbound, delete: failUnbound, complete: failUnbound, reopen: failUnbound, setStage: failUnbound, open: failUnbound, read: failUnbound, rename: failUnbound, versions: failUnbound, saveSnapshot: failUnbound, checkCites: failUnbound, conflict: failUnbound, resolveCorpus: () => [], assignTopic: failUnbound, assignKind: failUnbound, moveToSpace: failUnbound },
       workbench: { spaceId: 'workbench:default', tasks: () => [], completed: () => [], checkout: failUnbound, clearCompleted: failUnbound, complete: failUnbound, setStage: failUnbound },
       corpus: { list: () => [] },
       editor: { outline: () => {}, find: () => {}, toggleKind: () => {}, flushRaw: () => {} },

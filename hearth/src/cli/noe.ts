@@ -1359,7 +1359,7 @@ rl.on('line', line => {
     try {
       // 11y-1: publish.status & sanitizeForPublish
       const pubStatus: any = await k11y.call('publish.status', {})
-      const expectedPlatformIds = ['wechat_mp', 'zhihu', 'xiaohongshu', 'weibo', 'x']
+      const expectedPlatformIds = ['wechat_mp', 'zhihu', 'bilibili_article', 'douyin', 'xiaohongshu', 'weibo', 'x', 'jike']
       const actualPlatformIds = Array.isArray(pubStatus?.platforms) ? pubStatus.platforms.map((p: any) => p.id) : []
       const pubFieldsOk = pubStatus?.enabled === true
         && pubStatus?.target === 'auto'
@@ -1445,11 +1445,143 @@ rl.on('line', line => {
 
       ok(
         pubFieldsOk && sanitizeOk && qrOk && pbbp2Ok && routingOk,
-        '11y Publish 与 IM Bots 插件接线：5 平台状态、[@q-...] 剥离、89B 微信 QR SVG、PBBP2 编解码及双模路由均通过'
+        '11y Publish 与 IM Bots 插件接线：8 平台状态、[@q-...] 剥离、89B 微信 QR SVG、PBBP2 编解码及双模路由均通过'
       )
     } finally {
       await k11y.dispose()
       rmSync(root11y, {recursive: true, force: true})
+    }
+
+    // 11z. Batch 4: 4 work categories (+ script), corpus media saveMedia/POSIX relPath/orphan cleanup, 8-platform publish categories & dispatchBatch validation, wecom webhookHint redaction
+    const root11z = mkdtempSync(join(tmpdir(), 'hearth-selftest-11z-'))
+    const data11z = join(root11z, 'data')
+    const space11z = join(root11z, 'space')
+    mkdirSync(data11z, {recursive: true})
+    mkdirSync(space11z, {recursive: true})
+    const k11z = await createKernel({
+      dataDir: data11z,
+      hostDir: root11z,
+      credentials: 'env',
+      transport: {send: () => {}, onMessage: () => {}},
+      defaults: {provider: 'offline'},
+    })
+    try {
+      // 11z-1: Work kinds (article, image_text, video, short_post, script) create, read, list filter, and update
+      const sp11z: any = await k11z.call('space.mount', {path: space11z, name: 'B4 分类空间'})
+      const kindsToCheck = ['article', 'image_text', 'video', 'short_post', 'script'] as const
+      const createdByKind: Record<string, any> = {}
+      for (const kd of kindsToCheck) {
+        const w: any = await k11z.call('work.create', {spaceId: sp11z.id, title: `分类测试-${kd}`, kind: kd, body: `正文-${kd}`})
+        const r: any = await k11z.call('work.read', {spaceId: sp11z.id, workId: w.id})
+        const l: any = await k11z.call('work.list', {spaceId: sp11z.id, kind: kd})
+        createdByKind[kd] = {w, r, l}
+      }
+      const kindReadOk = kindsToCheck.every(kd =>
+        createdByKind[kd].w.kind === kd
+        && createdByKind[kd].r.kind === kd
+        && createdByKind[kd].l.total === 1
+        && createdByKind[kd].l.items[0]?.id === createdByKind[kd].w.id
+      )
+      const mutatedWork: any = await k11z.call('work.write', {
+        spaceId: sp11z.id,
+        workId: createdByKind.article.w.id,
+        expectVersion: createdByKind.article.r.version,
+        meta: {kind: 'image_text'},
+      })
+      const mutatedRead: any = await k11z.call('work.read', {spaceId: sp11z.id, workId: createdByKind.article.w.id})
+      const kindUpdateOk = mutatedWork.kind === 'image_text' && mutatedRead.kind === 'image_text'
+
+      // 11z-2: Corpus image/video saveMedia, POSIX relPath, dynamic absPath, stripped absPath on disk, default summary, mediaType filter, and orphan cleanup (preserving shared refs)
+      const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='
+      const savedImg: any = await k11z.call('corpus.saveMedia', {dataUrl: pngDataUrl, fileName: '封面图.png', mime: 'image/png'})
+      const tmpMp4 = join(root11z, 'sample-clip.mp4')
+      writeFileSync(tmpMp4, Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]))
+      const savedVid: any = await k11z.call('corpus.saveMedia', {sourcePath: tmpMp4, fileName: '短视频样例.mp4', mime: 'video/mp4'})
+      const saveMediaOk = savedImg.relPath.startsWith('corpus-media/')
+        && !savedImg.relPath.includes('\\')
+        && savedImg.absPath === join(root11z, savedImg.relPath)
+        && existsSync(savedImg.absPath)
+        && savedVid.relPath.startsWith('corpus-media/')
+        && !savedVid.relPath.includes('\\')
+        && savedVid.absPath === join(root11z, savedVid.relPath)
+        && existsSync(savedVid.absPath)
+
+      const cImg1: any = await k11z.call('corpus.add', {
+        text: '',
+        mediaType: 'image',
+        media: {relPath: savedImg.relPath, mime: savedImg.mime, fileName: '封面图.png', size: savedImg.size},
+      })
+      const cImg2Base: any = await k11z.call('corpus.add', {text: '共享图片引用'})
+      const cImg2: any = await k11z.call('corpus.update', {
+        ref: cImg2Base.id,
+        mediaType: 'image',
+        media: {relPath: savedImg.relPath, mime: savedImg.mime, fileName: '封面图.png', size: savedImg.size},
+      })
+      const cVid: any = await k11z.call('corpus.add', {
+        text: '',
+        mediaType: 'video',
+        media: {relPath: savedVid.relPath, mime: savedVid.mime, fileName: '短视频样例.mp4', size: savedVid.size},
+      })
+      const cTxt: any = await k11z.call('corpus.add', {text: '纯文字语料'})
+      const rawCorpusOnDisk = JSON.parse(readFileSync(join(root11z, 'corpus.json'), 'utf8'))
+      const noAbsOnDisk = Array.isArray(rawCorpusOnDisk)
+        && rawCorpusOnDisk.every((it: any) => !it?.media || !('absPath' in it.media))
+      const listText: any = await k11z.call('corpus.list', {mediaType: 'text'})
+      const listImage: any = await k11z.call('corpus.list', {mediaType: 'image'})
+      const listVideo: any = await k11z.call('corpus.list', {mediaType: 'video'})
+      const summaryAndFilterOk = cImg1.text === '封面图'
+        && cImg1.media?.absPath === savedImg.absPath
+        && cVid.text === '短视频样例'
+        && cVid.media?.absPath === savedVid.absPath
+        && noAbsOnDisk
+        && listText.total === 1 && listText.items[0]?.id === cTxt.id
+        && listImage.total === 2
+        && listVideo.total === 1 && listVideo.items[0]?.id === cVid.id
+
+      await k11z.call('corpus.remove', {ref: cImg1.id})
+      const sharedKeptOk = existsSync(savedImg.absPath)
+      await k11z.call('corpus.remove', {ref: cImg2.id})
+      const imgCleanedOk = !existsSync(savedImg.absPath)
+      await k11z.call('corpus.remove', {ref: cVid.id})
+      const vidCleanedOk = !existsSync(savedVid.absPath)
+
+      // 11z-3: publish.status 8 platforms with categories & publish.dispatchBatch validation
+      const pubStatus11z: any = await k11z.call('publish.status', {})
+      const validCats = new Set(['article', 'image_text', 'video', 'short_post'])
+      const pubCatsOk = Array.isArray(pubStatus11z?.platforms)
+        && pubStatus11z.platforms.length === 8
+        && pubStatus11z.platforms.every((p: any) => Array.isArray(p.categories) && p.categories.length > 0 && p.categories.every((c: string) => validCats.has(c)))
+      let emptyBatchRejected = false
+      try {
+        await k11z.call('publish.dispatchBatch', {items: []})
+      } catch (e: any) {
+        emptyBatchRejected = e?.code === 'E_INVALID'
+      }
+      let missingBatchRejected = false
+      try {
+        await k11z.call('publish.dispatchBatch', {})
+      } catch (e: any) {
+        missingBatchRejected = e?.code === 'E_INVALID'
+      }
+
+      // 11z-4: im.status wecom webhookHint redaction
+      const secretKey = 'secret-demo-key-9876'
+      const secretWebhook = `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=${secretKey}`
+      await k11z.ctx.imBots.wecomSave({webhookUrl: secretWebhook, enabled: true})
+      const imStatus11z: any = await k11z.call('im.status', {})
+      const imSerialized = JSON.stringify(imStatus11z)
+      const wecomHintOk = imStatus11z?.wecom?.configured === true
+        && imStatus11z.wecom.webhookHint === '…key=****9876'
+        && !imSerialized.includes(secretKey)
+        && !imSerialized.includes(secretWebhook)
+
+      ok(
+        kindReadOk && kindUpdateOk && saveMediaOk && summaryAndFilterOk && sharedKeptOk && imgCleanedOk && vidCleanedOk && pubCatsOk && emptyBatchRejected && missingBatchRejected && wecomHintOk,
+        '11z Batch 4：作品 4 分类+script 读写筛选、语料 saveMedia/POSIX 路径/写盘脱 absPath/默认摘要/过滤与共享引用安全清理、8 平台 categories 与 dispatchBatch 校验、企微 webhookHint 脱敏均通过'
+      )
+    } finally {
+      await k11z.dispose()
+      rmSync(root11z, {recursive: true, force: true})
     }
 
   } finally {

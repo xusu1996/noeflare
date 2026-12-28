@@ -24,7 +24,7 @@ const makeScriptTimecodePlugin = (getWork, getRate) => new Plugin({
  props: {
   decorations(state) {
    const w = getWork()
-   if (w?.kind !== 'script') return DecorationSet.empty
+   if (w?.kind !== 'script' && w?.kind !== 'video') return DecorationSet.empty
    const rate = Math.max(120, Number(getRate?.()) || 240)
    const decos = []
    let chars = 0
@@ -246,10 +246,19 @@ export function createStudio(api){
  }
  const updateStats=()=>{
   const w=work()
-  const isScript=w.kind==='script'
+  const isScript=w.kind==='script'||w.kind==='video'
   const rate=Math.max(120,Number(api.rate?.())||240)
   const totalSec=(count*60)/rate
-  $('#studio')?.classList.toggle('is-script',isScript)
+  const studioEl=$('#studio')
+  const wasScript=!!studioEl?.classList.contains('is-script')
+  studioEl?.classList.toggle('is-script',isScript)
+  if(wasScript!==isScript&&editor&&!editor.isDestroyed){
+   queueMicrotask(()=>{
+    if(editor&&!editor.isDestroyed){
+     editor.view.dispatch(editor.state.tr.setMeta(scriptTimecodeKey,Date.now()))
+    }
+   })
+  }
   $('#stats').textContent=count+' 字'
   $('#stats').title='点击查看字数与预计时长'
   const timeBtn=$('#speakTime')
@@ -584,11 +593,12 @@ export function createStudio(api){
  }
  const toggleKind=()=>{
   const w=work()
-  w.kind=w.kind==='script'?'article':'script'
+  const isScriptLike=w.kind==='script'||w.kind==='video'
+  w.kind=isScriptLike?'article':'script'
   updateStats()
   refreshTimecodes()
   sync(true)
-  toast(w.kind==='script'?`已开启口播计时模式（按 ${api.rate?.()||240} 字/分钟实时估算）`:'已切回文章模式')
+  toast(!isScriptLike?`已开启口播计时模式（按 ${api.rate?.()||240} 字/分钟实时估算）`:'已切回文章模式')
  }
  action($('#stats'),()=>{
   const rate=Math.max(120,Number(api.rate?.())||240)
