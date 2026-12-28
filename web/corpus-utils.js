@@ -18,7 +18,66 @@ export const CORPUS_FIELDS = [
   'text', 'context', 'source', 'sourceType',
   'originApp', 'originBundleID', 'originTitle', 'originUrl',
   'createdAt', 'form', 'topic', 'tags',
+  'mediaType', 'media',
 ]
+
+export const WORK_CATEGORIES = [
+  ['all', '全部'],
+  ['article', '文章'],
+  ['image_text', '图文'],
+  ['video', '视频'],
+  ['short_post', '短文'],
+]
+
+export function workCategoryOf(kind) {
+  if (kind === 'script' || kind === 'video') return 'video'
+  if (kind === 'image_text') return 'image_text'
+  if (kind === 'short_post') return 'short_post'
+  return 'article'
+}
+
+export function workCategoryLabel(kind) {
+  const cat = workCategoryOf(kind)
+  return ({
+    article: '文章',
+    image_text: '图文',
+    video: '视频',
+    short_post: '短文',
+  })[cat] || '文章'
+}
+
+export const CORPUS_MEDIA_TYPES = [
+  ['all', '全部'],
+  ['text', '短内容'],
+  ['image', '图片'],
+  ['video', '短视频'],
+]
+
+export function getCorpusMediaType(q) {
+  const t = q?.mediaType
+  if (t === 'image' || t === 'video' || t === 'text') return t
+  const mime = String(q?.media?.mime || '').toLowerCase()
+  if (mime.startsWith('video/')) return 'video'
+  if (mime.startsWith('image/')) return 'image'
+  return 'text'
+}
+
+export function corpusMediaLabel(type) {
+  if (type === 'image') return '图片'
+  if (type === 'video') return '短视频'
+  return '短内容'
+}
+
+export function formatDuration(sec) {
+  const n = Number(sec)
+  if (!Number.isFinite(n) || n <= 0) return ''
+  const total = Math.round(n)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const pad = v => String(v).padStart(2, '0')
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`
+}
 
 /**
  * Normalize corpus tags: accepts string[] or comma/whitespace-separated string.

@@ -57,7 +57,7 @@ export function Sidebar({
   const widgets = getSidebarWidgets()
 
   const counts = {
-    articles: visibleWorks().length + (noe.connected ? (noe.allMaterials?.length || 0) : 0),
+    articles: visibleWorks().length,
     corpus: d.corpus.length,
     automations: (noe.automations || []).filter(a => a.enabled).length,
   }
