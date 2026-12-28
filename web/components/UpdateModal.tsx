@@ -1,0 +1,180 @@
+import React from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
+import { Download, ExternalLink, FolderOpen, RefreshCw, Sparkles, X } from 'lucide-react'
+import { desk as d } from '../services/desk.js'
+
+export interface UpdateState {
+  status: 'idle' | 'checking' | 'available' | 'up-to-date' | 'error'
+  currentVersion: string
+  latestVersion: string
+  releaseName?: string
+  notes?: string
+  publishedAt?: string
+  releaseUrl?: string
+  asset?: { name: string; url: string; size?: number } | null
+  checkedAt?: number
+  downloading?: boolean
+  progress?: number
+  downloadedBytes?: number
+  totalBytes?: number
+  downloadedPath?: string
+  error?: string
+}
+
+function formatSize(bytes?: number) {
+  const n = Number(bytes) || 0
+  if (n <= 0) return ''
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function formatDate(iso?: string) {
+  if (!iso) return ''
+  const dt = new Date(iso)
+  if (Number.isNaN(dt.getTime())) return ''
+  return dt.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
+}
+
+export function UpdateModal({
+  open,
+  onOpenChange,
+  state,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  state: UpdateState | null
+}) {
+  if (!state) return null
+  const downloading = !!state.downloading
+  const downloaded = !!state.downloadedPath
+  const pct = Math.max(0, Math.min(100, Number(state.progress) || 0))
+  const sizeLabel = formatSize(state.asset?.size || state.totalBytes)
+  const dateLabel = formatDate(state.publishedAt)
+
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="nf-radix-backdrop" />
+        <Dialog.Content className="nf-radix-dialog nf-settings-dialog nf-update-dialog">
+          <div className="nf-sd-head">
+            <div className="nf-sd-title-wrap">
+              <span className="nf-update-head-ico" aria-hidden="true">
+                <Sparkles size={16} />
+              </span>
+              <div>
+                <Dialog.Title className="nf-sd-title">
+                  发现新版本 {state.latestVersion ? `v${state.latestVersion}` : ''}
+                </Dialog.Title>
+                <div className="nf-sd-sub">
+                  当前 v{state.currentVersion}
+                  {dateLabel ? ` · 发布于 ${dateLabel}` : ''}
+                  {sizeLabel ? ` · ${sizeLabel}` : ''}
+                </div>
+              </div>
+            </div>
+            <Dialog.Close asChild>
+              <button type="button" className="nf-sd-close" aria-label="关闭">
+                <X size={16} />
+              </button>
+            </Dialog.Close>
+          </div>
+
+          <div className="nf-sd-body nf-update-body">
+            {state.releaseName && state.releaseName !== state.latestVersion && (
+              <div className="nf-update-release-name">{state.releaseName}</div>
+            )}
+
+            <div className="nf-update-notes">
+              {state.notes
+                ? state.notes
+                : '包含最新功能优化与稳定性修复，建议更新至最新版本。'}
+            </div>
+
+            {downloading && (
+              <div className="nf-update-progress-wrap" role="status">
+                <div className="nf-update-progress-head">
+                  <span>正在下载安装包…</span>
+                  <span>
+                    {pct}%
+                    {state.totalBytes ? ` (${formatSize(state.downloadedBytes)} / ${formatSize(state.totalBytes)})` : ''}
+                  </span>
+                </div>
+                <div className="nf-update-progress-bar">
+                  <div className="nf-update-progress-fill" style={{ width: `${pct}%` }} />
+                </div>
+              </div>
+            )}
+
+            {downloaded && !downloading && (
+              <div className="nf-update-ready-tip">
+                安装包已下载完成，点击下方按钮打开后按提示拖入「应用程序」覆盖即可（本地文稿与语料不受影响）。
+              </div>
+            )}
+
+            {state.error && (
+              <div className="nf-update-error" role="alert">
+                {state.error}
+              </div>
+            )}
+          </div>
+
+          <div className="nf-sd-foot">
+            <div className="nf-sd-foot-left">
+              <button
+                type="button"
+                className="nf-btn-soft"
+                onClick={() => d.openUpdateRelease?.()}
+              >
+                <ExternalLink size={13} />
+                <span>发布页</span>
+              </button>
+            </div>
+            <div className="nf-sd-foot-right">
+              <button
+                type="button"
+                className="nf-btn-soft"
+                onClick={() => onOpenChange(false)}
+              >
+                稍后
+              </button>
+              {state.asset?.url ? (
+                <button
+                  type="button"
+                  className="nf-btn-pill-primary"
+                  disabled={downloading}
+                  onClick={() => d.downloadUpdate?.()}
+                >
+                  {downloading ? (
+                    <>
+                      <RefreshCw size={13} className="nf-spin" />
+                      <span>下载中 {pct}%</span>
+                    </>
+                  ) : downloaded ? (
+                    <>
+                      <FolderOpen size={13} />
+                      <span>打开安装包</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download size={13} />
+                      <span>下载并安装</span>
+                    </>
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="nf-btn-pill-primary"
+                  onClick={() => d.openUpdateRelease?.()}
+                >
+                  <ExternalLink size={13} />
+                  <span>前往下载</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+}

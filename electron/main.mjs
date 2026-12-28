@@ -11,6 +11,7 @@ import { FuelCaptureBridge } from './capture-bridge.mjs'
 import { seedStarterData } from './starter-seed.mjs'
 import { CHANNEL_INFO } from './channel.mjs'
 import { buildDocxBuffer } from './docx-exporter.mjs'
+import { createUpdater } from './updater.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = join(__dirname, '..')
@@ -2305,6 +2306,14 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
     case 'theme':
       nativeTheme.themeSource = body.night ? 'dark' : 'light'
       return true
+    case 'updateState':
+      return ensureUpdater().getState()
+    case 'updateCheck':
+      return await ensureUpdater().check({ force: body.force !== false })
+    case 'updateDownload':
+      return await ensureUpdater().downloadAndOpen()
+    case 'updateOpenRelease':
+      return ensureUpdater().openReleasePage()
     default:
       throw new Error('暂不支持此操作：' + op)
   }
@@ -2312,6 +2321,24 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
 
 // ---------------- App Lifecycle ----------------
 const attachedBrowserWcs = new Set()
+let updater = null
+let updateCheckTimer = null
+
+function ensureUpdater() {
+  if (!updater) {
+    updater = createUpdater({
+      currentVersion: CHANNEL_INFO.version,
+      dataDir: DATA_DIR,
+      repo: process.env.NOEFLARE_UPDATE_REPO || 'xusu1996/noeflare',
+      getDownloadsDir: () => app.getPath('downloads'),
+      openPath: p => shell.openPath(p),
+      showItemInFolder: p => shell.showItemInFolder(p),
+      openExternal: u => shell.openExternal(u),
+      onStateChange: st => sendAppEvent('update-state', st),
+    })
+  }
+  return updater
+}
 
 app.whenReady().then(() => {
   seedIfNeeded()
@@ -2332,8 +2359,16 @@ app.whenReady().then(() => {
   ensureHearth()
   ensureCorpusWatcher()
   ensureCaptureBridge()
+  ensureUpdater()
   createWindow()
   setupTrayAndShortcuts()
+
+  if (!isSmokeMode) {
+    updateCheckTimer = setTimeout(() => {
+      ensureUpdater().check({ force: false }).catch(() => {})
+    }, 5000)
+    updateCheckTimer.unref?.()
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -2341,6 +2376,7 @@ app.whenReady().then(() => {
 })
 
 app.on('will-quit', () => {
+  if (updateCheckTimer) { clearTimeout(updateCheckTimer); updateCheckTimer = null }
   if (corpusWatchTimer) { clearTimeout(corpusWatchTimer); corpusWatchTimer = null }
   try { corpusDirWatcher?.close() } catch {}
   corpusDirWatcher = null

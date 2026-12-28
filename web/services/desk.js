@@ -53,6 +53,7 @@ const normalizeWorkKind = k => WORK_KINDS.has(k) ? k : 'article'
 
 let studio, deskMeta = { schema: 1, active: '' }, db, revision = 0, saved = 0, metaDirty = false, task = null, delay
 let corpusDrawerApi = null
+let updateState = null
 const META_KEYS = new Set(['schema', 'active', 'theme', 'typography', 'bio', 'defaultSpace', 'lastSpace', 'hearthSetup'])
 
 function makeDbProxy() {
@@ -797,7 +798,18 @@ export async function finishBoot() {
       else if (ev.type === 'browser-open-url' && ev.url) {
         signal('open-browser-tab', { url: ev.url, title: ev.title || '' })
       }
+      else if (ev.type === 'update-state') {
+        const { type: _t, ...nextState } = ev
+        updateState = nextState
+        notify()
+      }
     })
+    call('updateState').then(st => {
+      if (st && typeof st === 'object') {
+        updateState = st
+        notify()
+      }
+    }).catch(() => {})
   }
 
   // Boot Hearth (Cordis 4) kernel
@@ -993,6 +1005,29 @@ export const desk = {
   get corpus() { return getCorpus() },
   get quotes() { return getCorpus() },
   get studio() { return studio },
+  get updateState() { return updateState },
+  async checkUpdate(force = true) {
+    if (!native) return null
+    const st = await call('updateCheck', { force })
+    if (st && typeof st === 'object') {
+      updateState = st
+      notify()
+    }
+    return st
+  },
+  async downloadUpdate() {
+    if (!native) return null
+    const st = await call('updateDownload')
+    if (st && typeof st === 'object') {
+      updateState = st
+      notify()
+    }
+    return st
+  },
+  openUpdateRelease() {
+    if (!native) return false
+    return call('updateOpenRelease')
+  },
   openWork, create, copy, workMenu, openWorkMenu: workMenu, exportsMenu, openExportsMenu: exportsMenu, flush,
   gallery() {
     if (!noe.connected) return db.works.filter(x => x.status !== 'trash' && !x.unmaterialized)

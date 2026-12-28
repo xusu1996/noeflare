@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  PanelLeft, Plus, ChevronLeft, ChevronRight, ChevronDown, Ellipsis, MessageSquare, Sparkles, Archive, RotateCcw, Trash2
+  PanelLeft, Plus, ChevronLeft, ChevronRight, ChevronDown, Ellipsis, MessageSquare, Sparkles, Archive, RotateCcw, Trash2, Download
 } from 'lucide-react'
 import { IconSettings } from './AppIcon.jsx'
+import { UpdateModal } from './components/UpdateModal.tsx'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { BrandMark, PartnerAvatar, parsePartnerAvatar } from './BrandMark.jsx'
@@ -106,7 +107,10 @@ export function Sidebar({
   const [partnerDir, setPartnerDir] = useState(1)
   const [archivedSessions, setArchivedSessions] = useState([])
   const [archivedOpen, setArchivedOpen] = useState(false)
+  const [updateModalOpen, setUpdateModalOpen] = useState(false)
   const renameInputRef = useRef(null)
+  const updateState = d.updateState
+  const hasNewUpdate = updateState?.status === 'available' && !!updateState?.latestVersion
 
   const refreshArchived = React.useCallback(async (sid = partnerSpaceId) => {
     if (!noe.connected || !sid) {
@@ -673,8 +677,30 @@ export function Sidebar({
         </MotionSwitch>
       </div>
 
-      {/* ── Zone 3: Bottom Fixed User Card (Untouched) ── */}
+      {/* ── Zone 3: Bottom Fixed User Card (+ Lightweight Update Pill when available) ── */}
       <div className="nf-side-foot">
+        {hasNewUpdate && (
+          <div className="nf-update-pill-wrap">
+            <button
+              type="button"
+              className={'nf-update-pill' + (updateState.downloading ? ' is-downloading' : '')}
+              aria-label={`发现新版本 ${updateState.latestVersion}`}
+              onClick={() => setUpdateModalOpen(true)}
+            >
+              <Download size={13} />
+              <span>
+                {updateState.downloading
+                  ? `下载中 ${updateState.progress || 0}%`
+                  : updateState.downloadedPath
+                    ? '安装新版本'
+                    : '新版本'}
+              </span>
+              <span className="nf-update-tooltip" role="tooltip">
+                新版本：{updateState.latestVersion}
+              </span>
+            </button>
+          </div>
+        )}
         <button type="button" className="nf-user-card" onClick={() => onOpenSettings('general')} title={`打开设置 (${fmtShortcut('⌘,')})`}>
           <span
             className="nf-avatar"
@@ -689,6 +715,12 @@ export function Sidebar({
           <IconSettings size={15} className="nf-user-gear" />
         </button>
       </div>
+
+      <UpdateModal
+        open={updateModalOpen}
+        onOpenChange={setUpdateModalOpen}
+        state={updateState}
+      />
     </>
   )
 }

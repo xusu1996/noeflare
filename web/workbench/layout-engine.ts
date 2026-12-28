@@ -13,7 +13,7 @@
 import { stopAllColumnSprings } from '../motion.js'
 
 export const MIN_SIDEBAR = 180
-export const MAX_SIDEBAR = 420
+export const MAX_SIDEBAR = 300
 export const DEFAULT_SIDEBAR = 236
 export const SNAP_SIDEBAR = 115
 

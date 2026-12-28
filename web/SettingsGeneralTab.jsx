@@ -1,11 +1,14 @@
 import React, { useState } from 'react'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, Download, RefreshCw } from 'lucide-react'
 import { desk as d } from './services/desk.js'
 import { isWin, fmtShortcut } from './platform.js'
 import { SegmentedControl } from './Primitives.jsx'
 import { MotionCollapse } from './motion.js'
 import { getActiveAccount } from './OnboardingGate.jsx'
 import { SplashGallery } from './SplashGallery.jsx'
+import { UpdateModal } from './components/UpdateModal.tsx'
+import { useWorkbenchVersion } from './workbench/store.js'
+import { toast } from './ui.js'
 
 export function SettingsGeneralTab({
   displayName, setDisplayName,
@@ -15,7 +18,31 @@ export function SettingsGeneralTab({
   captureInfo,
   updatePref, patchKernel, onClose,
 }) {
+  useWorkbenchVersion()
   const activeAcc = getActiveAccount(d.prefs)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [updateModalOpen, setUpdateModalOpen] = useState(false)
+  const appInfo = d.appInfo || { displayName: 'NoefLare', version: '' }
+  const updateState = d.updateState
+  const hasNewUpdate = updateState?.status === 'available' && !!updateState?.latestVersion
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true)
+    try {
+      const st = await d.checkUpdate?.(true)
+      if (st?.status === 'available') {
+        setUpdateModalOpen(true)
+      } else if (st?.status === 'up-to-date') {
+        toast(`当前已是最新版本 v${st.currentVersion}`)
+      } else if (st?.error) {
+        toast(st.error)
+      }
+    } catch (e) {
+      toast(e?.message || '检查更新失败')
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }
 
   return (
     <>
@@ -145,6 +172,54 @@ export function SettingsGeneralTab({
           </div>
         </div>
       </div>
+
+      <h3 className="nf-group-label">软件版本与更新</h3>
+      <div className="nf-card">
+        <div className="nf-card-row">
+          <div className="nf-card-meta">
+            <span className="nf-label">
+              {appInfo.displayName || 'NoefLare'} {appInfo.version ? `v${appInfo.version}` : ''}
+            </span>
+            <span className="nf-desc">
+              {hasNewUpdate
+                ? `发现新版本 v${updateState.latestVersion}，点击即可下载安装`
+                : updateState?.status === 'error' && updateState?.error
+                  ? updateState.error
+                  : updateState?.checkedAt
+                    ? '当前已是最新版本（启动时自动静默检查更新）'
+                    : '启动时自动静默检查 GitHub Releases 新版本'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {hasNewUpdate ? (
+              <button
+                type="button"
+                className="nf-btn-pill-primary"
+                onClick={() => setUpdateModalOpen(true)}
+              >
+                <Download size={13} />
+                <span>更新到 v{updateState.latestVersion}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="nf-btn-soft"
+                disabled={checkingUpdate || updateState?.status === 'checking'}
+                onClick={handleCheckUpdate}
+              >
+                <RefreshCw size={13} className={(checkingUpdate || updateState?.status === 'checking') ? 'nf-spin' : ''} />
+                <span>{checkingUpdate ? '检查中…' : '检查更新'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <UpdateModal
+        open={updateModalOpen}
+        onOpenChange={setUpdateModalOpen}
+        state={updateState}
+      />
     </>
   )
 }

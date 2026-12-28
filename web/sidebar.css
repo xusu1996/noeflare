@@ -676,6 +676,140 @@ body:not(.platform-darwin) .nf-side-top { padding-left: 12px; }
   background: color-mix(in srgb, #dc2626 12%, transparent);
   color: #dc2626;
 }
+
+/* Lightweight Bottom Update Pill (DSH / Codex style) & Update Dialog */
+.nf-update-pill-wrap {
+  padding: 0 2px 6px;
+  display: flex;
+  align-items: center;
+}
+.nf-update-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8.5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #3662d9;
+  background: rgba(54, 98, 217, 0.11);
+  border: 1px solid rgba(54, 98, 217, 0.2);
+  transition: background-color var(--dur-fast), border-color var(--dur-fast), transform var(--dur-fast);
+}
+:root[data-theme="night"] .nf-update-pill {
+  color: #7ea6ff;
+  background: rgba(126, 166, 255, 0.14);
+  border-color: rgba(126, 166, 255, 0.26);
+}
+.nf-update-pill:hover {
+  background: rgba(54, 98, 217, 0.17);
+  border-color: rgba(54, 98, 217, 0.34);
+}
+.nf-update-tooltip {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 7px);
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: #232325;
+  color: #f7f7f8;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  opacity: 0;
+  transform: translateY(3px);
+  pointer-events: none;
+  transition: opacity 140ms ease, transform 140ms ease;
+  z-index: 40;
+}
+.nf-update-pill:hover .nf-update-tooltip,
+.nf-update-pill:focus-visible .nf-update-tooltip {
+  opacity: 1;
+  transform: translateY(0);
+}
+.nf-update-dialog {
+  width: min(460px, 92vw);
+}
+.nf-update-head-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(54, 98, 217, 0.12);
+  color: #3662d9;
+  flex: none;
+}
+:root[data-theme="night"] .nf-update-head-ico {
+  background: rgba(126, 166, 255, 0.16);
+  color: #7ea6ff;
+}
+.nf-update-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.nf-update-release-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.nf-update-notes {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--pale);
+  border: 1px solid var(--line-soft);
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.nf-update-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.nf-update-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+}
+.nf-update-progress-bar {
+  height: 6px;
+  border-radius: 99px;
+  background: var(--line-soft);
+  overflow: hidden;
+}
+.nf-update-progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: #3662d9;
+  transition: width 180ms ease;
+}
+.nf-update-ready-tip {
+  font-size: 12px;
+  line-height: 1.55;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #16a34a 10%, transparent);
+  color: var(--ink);
+}
+.nf-update-error {
+  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #dc2626 10%, transparent);
+  color: #dc2626;
+}
 .nf-topic-row {
   position: relative;
   display: flex;
