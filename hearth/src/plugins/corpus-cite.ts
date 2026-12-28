@@ -314,10 +314,11 @@ export const corpusCitePlugin = {
       async run(args, t) {
         const text = args.text ?? (await ctx.works.read(t.spaceId, needWork(t, args.workId))).body
         const r = await ctx.cite.check(text)
-        return {ok: r.ok, items: r.items.map(i => ({qid: i.qid, quote: i.quote, status: i.status, hint: i.hint}))}
+        const issueCount = r.items.filter(i => !['ok', 'ok-context', 'reference'].includes(i.status)).length
+        return {allMatched: r.ok, issueCount, items: r.items.map(i => ({qid: i.qid, quote: i.quote, status: i.status, hint: i.hint}))}
       },
       summarize: (_a, r) => r
-        ? (r.ok ? `核对 ${r.items.length} 处引用，全部一致` : `核对引用：有 ${r.items.filter((i: any) => !['ok', 'ok-context', 'reference'].includes(i.status)).length} 处问题`)
+        ? (r.allMatched ? `核对 ${r.items.length} 处引用，全部一致` : `核对引用：有 ${r.issueCount ?? r.items.filter((i: any) => !['ok', 'ok-context', 'reference'].includes(i.status)).length} 处问题`)
         : '核对引用',
     })
 

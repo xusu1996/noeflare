@@ -290,16 +290,17 @@ export function WorkSessionSheet({
       },
       null,
       {
-        label: '归档此会话',
-        icon: 'archive',
+        label: '删除此会话',
+        icon: 'trash',
         cls: 'danger',
         onClick: async () => {
-          if (!await dialog('归档此会话？', `「${sessionTitle}」将移入已归档，不影响创作页正文。`, '归档')) return
+          if (!await dialog('删除此会话？', `确定删除「${sessionTitle}」吗？删除后无法恢复，不影响创作页正文。`, '删除')) return
           await rpc('session.archive', { spaceId: g.spaceId, sessionId: r.id })
+          await rpc('session.deleteArchived', { spaceId: g.spaceId, sessionId: r.id })
           await listSessions(g)
           noe.refreshSessions?.(g.spaceId).catch(() => {})
           onSelectSessionId(null)
-          toast('已归档会话')
+          toast('已删除会话')
         }
       }
     ], true)

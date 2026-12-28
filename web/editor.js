@@ -43,12 +43,23 @@ const makeScriptTimecodePlugin = (getWork, getRate) => new Plugin({
  }
 })
 
+const MISSING_CITE_TITLE='引用的语料不在当前库中（可在设置 → 存储空间导入，或正常编辑）'
+
 const Citation=Mark.create({
  name:'corpusMark',excludes:'corpusMark',inclusive:false,
+ addOptions:()=>({resolve:null}),
  addAttributes:()=>({qid:{default:null,parseHTML:node=>node.getAttribute('data-qid'),renderHTML:a=>({'data-qid':a.qid})}}),
- addMarkView:()=>({mark})=>{
-  const dom=el('span',null,'nf-corpus-mark');dom.dataset.qid=mark.attrs.qid
-  return {dom,contentDOM:dom,ignoreMutation:m=>m.type==='attributes'&&m.target===dom&&m.attributeName==='class'}
+ addMarkView(){
+  const resolve=this.options.resolve
+  return ({mark})=>{
+   const qid=mark.attrs.qid
+   const dom=el('span',null,'nf-corpus-mark');dom.dataset.qid=qid
+   if(resolve && !resolve(qid)){
+    dom.classList.add('is-missing')
+    dom.title=MISSING_CITE_TITLE
+   }
+   return {dom,contentDOM:dom,ignoreMutation:m=>m.type==='attributes'&&m.target===dom&&(m.attributeName==='class'||m.attributeName==='title')}
+  }
  },
  parseHTML:()=>[{tag:'span.nf-corpus-mark[data-qid]'},{tag:'span.shiju-mark[data-qid]'}],
  renderHTML:({HTMLAttributes})=>['span',mergeAttributes({class:'nf-corpus-mark'},HTMLAttributes),0]
@@ -254,6 +265,22 @@ export function createStudio(api){
   $('#undo').disabled=editingMD||!editor?.can().undo()
   $('#redo').disabled=editingMD||!editor?.can().redo()
  }
+ const hasCorpus=qid=>{
+  if(!qid)return true
+  if(api.lookup?.(qid))return true
+  const lower=String(qid).toLowerCase()
+  return !!api.quotes?.().some(q=>q?.id===qid||String(q?.qid||'').toLowerCase()===lower)
+ }
+ const refreshMissingMarks=()=>{
+  if(!body)return
+  for(const node of all('#body .nf-corpus-mark[data-qid]')){
+   const missing=!hasCorpus(node.dataset.qid)
+   node.classList.toggle('is-missing',missing)
+   if(missing)node.title=MISSING_CITE_TITLE
+   else node.removeAttribute('title')
+  }
+ }
+ window.addEventListener('corpus-loaded',refreshMissingMarks)
  function sync(changed=false){
   const draft=work()
   const ids=used(draft.doc)
@@ -264,6 +291,7 @@ export function createStudio(api){
   }
   count=Array.from(plainText(draft.doc).replace(/\s/g,'')).length
   updateStats()
+  refreshMissingMarks()
   if(changed)api.changed(ids)
   else api.usage(ids)
  }
@@ -486,7 +514,7 @@ export function createStudio(api){
    extensions:[
     StarterKit.configure({heading:{levels:[1,2,3]},dropcursor:false,
      link:{openOnClick:false,autolink:false,linkOnPaste:false,protocols:['https','http']}}),
-    Citation,ImageBlock,Callout,SimpleTable,SimpleTableRow,SimpleTableHeader,SimpleTableCell,
+    Citation.configure({resolve:hasCorpus}),ImageBlock,Callout,SimpleTable,SimpleTableRow,SimpleTableHeader,SimpleTableCell,
     TaskList,TaskItem.configure({nested:true}),Highlight,
     Placeholder.configure({placeholder:'开始写作，输入 / 插入格式、图片、表格或 AI 块，@ 引用语料…',showOnlyCurrent:false})
    ],

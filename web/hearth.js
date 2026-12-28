@@ -52,10 +52,14 @@ async function loadCorpus() {
     tags.set(q.id.toLowerCase(), q.qid)
     corpusByQid.set(q.qid, q)
   }
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('corpus-loaded'))
 }
 
 function ref(id) {
-  return tags.get(id.toLowerCase()) || 'q-' + id.replace(/-/g, '').slice(0, 8).toLowerCase()
+  const raw = String(id || '')
+  const lower = raw.toLowerCase()
+  if (/^q-[0-9a-z]{4,32}$/i.test(raw)) return tags.get(lower) || lower
+  return tags.get(lower) || 'q-' + raw.replace(/-/g, '').slice(0, 8).toLowerCase()
 }
 
 export function manuscript(x) {
@@ -80,7 +84,7 @@ export function manuscript(x) {
     n.content = kids
   }
   walk(doc)
-  const body = toMarkdown(doc).replace(/\\\[@(q-[0-9a-f]{4,32})\\\]/gi, '[@$1]')
+  const body = toMarkdown(doc).replace(/\\\[@(q-[0-9a-z]{4,32})\\\]/gi, '[@$1]')
   return (x.noHeading && x.originalTitle === x.title ? '' : '# ' + safeName(x.title) + '\n\n') + body.trimEnd() + '\n'
 }
 
@@ -91,7 +95,7 @@ function fromWork(w, x) {
   if (x.hlink?.version === w.version && x.doc) return
   const sources = { ...x.sources }
   let doc = fromMarkdown(raw)
-  const token = /([「“"『])([^」”"』\n]+)([」”"』])\s*\[@(q-[a-f0-9]{4,32})\]/gi
+  const token = /(?:「([^」\n]{1,600})」|『([^』\n]{1,600})』|“([^”\n]{1,600})”|"([^"\n]{1,600})")\s*\[@(q-[0-9a-z]{4,32})\]/gi
   function walk(n) {
     if (!n.content || n.type === 'codeBlock') return
     n.content = n.content.flatMap(t => {
@@ -99,11 +103,12 @@ function fromWork(w, x) {
       if (t.marks?.some(m => m.type === 'code')) return [t]
       const parts = []; let i = 0
       for (const m of t.text.matchAll(token)) {
-        const q = corpusByQid.get(m[4].toLowerCase()) || Object.values(sources).find(s => ref(s.id) === m[4].toLowerCase())
-        if (!q) continue
-        sources[q.id] = d.corpus.find(c => c.id === q.id) || q
+        const quote = m[1] ?? m[2] ?? m[3] ?? m[4]
+        const rawQid = m[5].toLowerCase()
+        const q = corpusByQid.get(rawQid) || Object.values(sources).find(s => ref(s.id) === rawQid)
+        if (q) sources[q.id] = d.corpus.find(c => c.id === q.id) || q
         if (m.index > i) parts.push({ ...t, text: t.text.slice(i, m.index) })
-        parts.push({ ...t, text: m[2], marks: [...(t.marks || []), { type: 'corpusMark', attrs: { qid: q.id } }] })
+        parts.push({ ...t, text: quote, marks: [...(t.marks || []), { type: 'corpusMark', attrs: { qid: q ? q.id : rawQid } }] })
         i = m.index + m[0].length
       }
       if (i < t.text.length) parts.push({ ...t, text: t.text.slice(i) })

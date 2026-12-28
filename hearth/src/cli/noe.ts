@@ -1306,6 +1306,42 @@ rl.on('line', line => {
       rmSync(root11w, {recursive: true, force: true})
     }
 
+    // 11x. Paired citation quotes (nested inner quotes) and cite_check tool result contract (never ok:false execution crash)
+    const root11x = mkdtempSync(join(tmpdir(), 'hearth-selftest-11x-'))
+    const data11x = join(root11x, 'data')
+    mkdirSync(data11x, {recursive: true})
+    const k11x = await createKernel({
+      dataDir: data11x,
+      hostDir: root11x,
+      credentials: 'env',
+      transport: {send: () => {}, onMessage: () => {}},
+      defaults: {provider: 'offline'},
+    })
+    try {
+      const c11x: any = await k11x.call('corpus.add', {text: '外层“内层”引文。'})
+      const nestedCite: any = await k11x.call('cite.check', {text: `前文「外层“内层”引文。」[@${c11x.qid}]后文。`})
+      const missToolOutcome = await k11x.ctx.tools.execute({
+        id: 'c_11x_miss',
+        name: 'cite_check',
+        args: {text: `「外层“内层”引文。」[@${c11x.qid}] 以及「不存在的引文」[@q-deadbeef]`},
+      }, tDraft)
+      ok(
+        nestedCite?.ok === true &&
+        nestedCite?.items?.length === 1 &&
+        nestedCite.items[0].status === 'ok' &&
+        nestedCite.items[0].quote === '外层“内层”引文。' &&
+        missToolOutcome.ok === true &&
+        !missToolOutcome.error &&
+        missToolOutcome.result?.allMatched === false &&
+        missToolOutcome.result?.issueCount === 1 &&
+        missToolOutcome.result?.items?.length === 2,
+        '11x 嵌套引号引用解析与 cite.check 工具契约：内层双引号完整匹配为 ok，存在缺失引用时工具执行 ok=true 且 allMatched=false'
+      )
+    } finally {
+      await k11x.dispose()
+      rmSync(root11x, {recursive: true, force: true})
+    }
+
   } finally {
     await kernel.dispose()
     rmSync(root, {recursive: true, force: true})

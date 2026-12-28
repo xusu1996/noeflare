@@ -17,8 +17,8 @@ export interface CiteItem {
   hint?: string
 }
 
-// 「原话」[@q-xxxx] — also accepts “…”, "…", 『…』.
-const QUOTED = /([「“"『])([^」”"』\n]{1,600})([」”"』])\s*\[@(q-[0-9a-z]{4,32})\]/gi
+// 「原话」[@q-xxxx] — paired quotes so inner quotes (e.g. 「…“…”…」) are preserved.
+const QUOTED = /(?:「([^」\n]{1,600})」|『([^』\n]{1,600})』|“([^”\n]{1,600})”|"([^"\n]{1,600})")\s*\[@(q-[0-9a-z]{4,32})\]/gi
 const MARKER = /\[@(q-[0-9a-z]{4,32})\]/gi
 
 const norm = (s: string) => s.normalize('NFKC').replace(/\s+/g, '').replace(/[。．.！!？?…]+$/u, '')
@@ -36,8 +36,8 @@ export class Cite extends Service {
     const items: CiteItem[] = []
     const covered = new Set<number>()
     for (const m of text.matchAll(QUOTED)) {
-      const qid = m[4].toLowerCase()
-      const quote = m[2]
+      const qid = m[5].toLowerCase()
+      const quote = m[1] ?? m[2] ?? m[3] ?? m[4]
       const markerAt = m.index! + m[0].lastIndexOf('[@')
       covered.add(markerAt)
       const entry = await this.ctx.corpus.tryGet(qid)

@@ -363,6 +363,7 @@
 .nf-inline-ai-x:hover{background:var(--pale);color:var(--ink)}
 
 #body .nf-corpus-mark,#body .shiju-mark{border-radius:2px;transition:background-color var(--dur-fast)}
+#body .nf-corpus-mark.is-missing{border-bottom:1.5px dashed color-mix(in srgb,var(--point-border) 85%,var(--faint));box-decoration-break:clone;-webkit-box-decoration-break:clone;cursor:help}
 #body.peek .nf-corpus-mark,#body.peek .shiju-mark{text-decoration:underline dashed var(--point-border);text-underline-offset:4px}
 #body .lit{background:var(--point-soft);box-shadow:inset 0 -1px var(--point);color:var(--point)}
 #tail{min-height:90px;flex:1;cursor:text}
