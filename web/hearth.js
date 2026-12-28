@@ -977,7 +977,7 @@ export const noe = {
   idea: null,
   get activeArticleId() { return getActiveWorkId() },
   set activeArticleId(v) { setActiveWorkId(v) },
-  settings: { speakingRate: 240, provider: 'magpie', policy: 'suggest', autoCompactTokens: 0, disabledSkills: [], includeSharedSkills: true },
+  settings: { speakingRate: 240, provider: 'magpie', policy: 'suggest', autoCompactTokens: 0, disabledSkills: [], includeSharedSkills: false },
   get work() { return d.current?.hlink || null },
   get linked() { return !!(noe.connected && d.current?.hlink) },
   start, reconnect, request, call, on, refresh, refreshSessions, refreshPartners, refreshAutomations, newPartnerTopic, refreshWork, sync, mark, find, localDoc, conflict,
