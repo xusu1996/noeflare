@@ -53,6 +53,8 @@ export const coreRuntimePlugin = {
           extensions: true,
           sandbox: true,
           automation: true,
+          publish: true,
+          imBots: true,
           resume: true,
           parallelTools: true,
           maxContextWindow: 1_048_576,

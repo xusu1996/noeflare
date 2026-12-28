@@ -887,19 +887,17 @@ export class PublishService extends Service {
  */
 export const publishPlugin = {
   name: 'plugin-publish',
-  inject: ['rpc', 'host', 'llm', 'settings', 'memory', 'works'],
-  apply(ctx: Context, opts: {dataDir?: string} = {}) {
-    const svc = (ctx as any).publish as PublishService | undefined
-      || (opts.dataDir ? new PublishService(ctx, {dataDir: opts.dataDir}) : undefined)
-    if (!svc) fail('E_INTERNAL', 'publishPlugin 缺少 dataDir 参数')
+  inject: ['rpc', 'publish'],
+  apply(ctx: Context, _opts: {dataDir?: string} = {}) {
+    const svc = ctx.publish
 
     const m = (name: string, handler: (p: any) => any, description?: string) =>
       ctx.rpc.method(name, handler, {description, plugin: 'plugin-publish'})
 
-    m('publish.status', () => svc!.status(), '获取多平台半自动分发状态、ego lite 探测结果与平台列表')
-    m('publish.configure', p => svc!.configure(p || {}), '更新并保存多平台分发配置（publish.json）')
-    m('publish.openPlatform', p => svc!.openPlatform(p || {}), '在 ego lite 或内置浏览器打开指定平台登录/编辑页')
-    m('publish.adapt', p => svc!.adapt(p || {}), '读取写作档案并调用模型将长文改写为适合短图文平台的标题、正文与标签')
-    m('publish.dispatch', p => svc!.dispatch(p || {}), '剥离 [@q-...] 引用标记并向 ego lite 或内置浏览器半自动填充草稿（绝不自动发布）')
+    m('publish.status', () => svc.status(), '获取多平台半自动分发状态、ego lite 探测结果与平台列表')
+    m('publish.configure', p => svc.configure(p || {}), '更新并保存多平台分发配置（publish.json）')
+    m('publish.openPlatform', p => svc.openPlatform(p || {}), '在 ego lite 或内置浏览器打开指定平台登录/编辑页')
+    m('publish.adapt', p => svc.adapt(p || {}), '读取写作档案并调用模型将长文改写为适合短图文平台的标题、正文与标签')
+    m('publish.dispatch', p => svc.dispatch(p || {}), '剥离 [@q-...] 引用标记并向 ego lite 或内置浏览器半自动填充草稿（绝不自动发布）')
   },
 }

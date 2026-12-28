@@ -840,6 +840,9 @@ async function start() {
   on('mcp/changed', rows => {
     emit('nf-ext-changed', rows)
   })
+  on('im/updated', params => {
+    window.dispatchEvent(new CustomEvent('nf-im-updated', { detail: params }))
+  })
   on('space/changed', ev => {
     window.dispatchEvent(new CustomEvent('nf-space-files-changed', { detail: ev }))
     const paths = ev?.paths

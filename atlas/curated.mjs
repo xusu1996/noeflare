@@ -168,6 +168,8 @@ export const serviceBrain = {
   mcp: 'right',
   extensions: 'right',
   automation: 'right',
+  publish: 'right',
+  imBots: 'right',
   // 通信与安全基座
   rpc: 'base',
   host: 'base',
@@ -561,6 +563,8 @@ export const pluginNotes = {
   'plugin-research-env': '外部调研与工作区沙箱插件：封装联网搜索、网页抓取、内置浏览器桥接、工作区沙箱文件检索（跨出工作区需授权）与加固版单行只读终端诊断。',
   'plugin-subagent-mcp': '专职子智能体、MCP 与外部插件垂直插件：提供可续聊子智能体（subagent.research）、多传输 MCP Hub（stdio/http + resources/prompts）与动态外部插件 RPC（ext.*）。',
   'plugin-automation': '后台定时巡检垂直插件：提供 Heartbeat 调度服务与 automation.* RPC / automation.create 工具，支持自动将巡检摘要沉淀入统一语料库。',
+  'plugin-publish': '多平台半自动分发垂直插件：提供 PublishService 与 5 个 publish.* RPC，支持 ego lite 优先与内置浏览器兜底填充草稿（剥离 [@q-…]，绝不自动点击发布）。',
+  'plugin-im-bots': '多通道 IM 机器人垂直插件：提供 ImBotsService、11 个 im.* RPC 与 im.pushWecom 工具，覆盖个人微信 iLink、飞书 PBBP2 长连接与企业微信 Webhook 双模路由。',
   'plugin-model-providers': '多模型通道注册插件：向 ctx.llm 挂载本机 Magpie 网关、DeepSeek 官方直连、Google Gemini 官方直连以及动态可配的自定义 OpenAI 兼容通道。',
 }
 
@@ -573,6 +577,8 @@ export const serviceNotes = {
   fs: '统一文件系统与观察策略引擎（移植 DeepSeek Harness dsh-tool-fs / dsh-fs-observation-policy、Codex apply_patch 与 Antigravity 批量编辑，含读后写版本锁与正文保护）',
   extensions: '轻量 Out-of-Tree 扩展加载器（扫描 plugins/*.mjs，单插件 try/catch 错误隔离，提供 list / reload / toggle）',
   automation: '后台定时巡检心跳调度服务（60s heartbeat，自动调用子智能体并可选沉淀语料）',
+  publish: '多平台半自动发布服务（支持公众号、知乎、小红书、微博、X，优先调用 ego lite，兜底内置浏览器与剪贴板）',
+  imBots: '三通道 IM 机器人服务（个人微信 iLink / 飞书 PBBP2 WS / 企业微信 Webhook，含纯 TS QR SVG 与双模路由）',
   catalog: '基于 Node 内置 SQLite FTS5 的工作区文稿高速全文索引',
   works: 'Markdown 文稿读写、段落块哈希指纹、乐观锁与历史版本快照',
   corpus: '统一语料单一真相源（corpus.json）：自动无损迁移旧版 clips.json / fuel.json 并监听外部捕捉热更新',
@@ -623,6 +629,7 @@ export const toolNotes = {
   'shell.exec': '执行本机终端命令（单行安全只读诊断免打扰，写操作与多行命令弹窗确认并在沙箱内运行，长输出自动落盘）',
   'subagent.research': '派生或续聊独立上下文窗口的专职只读子智能体（researcher / fact-checker / script-adapter）',
   'automation.create': '创建后台定时巡检任务（Heartbeat），周期性自动调研并沉淀语料摘要',
+  'im.pushWecom': '通过已配置的企业微信群机器人 Webhook 推送文本或 Markdown 消息',
   'ask_user': '在关键分歧点向作者发起结构化单选/文本提问',
   'todo.update': '在对话流中维护可视化的多步任务进度清单',
 }
@@ -851,6 +858,11 @@ export const fileOwners = {
   'hearth/src/plugins/subagent-mcp.ts': ['s-mcp', 'p-plugin-subagent-mcp'],
   'hearth/src/plugins/automation.ts': ['s-automation', 'p-plugin-automation'],
   'hearth/src/plugins/partners.ts': ['p-plugin-partners'],
+  'hearth/src/plugins/publish.ts': ['s-publish', 'p-plugin-publish'],
+  'hearth/src/plugins/im-bots.ts': ['s-imBots', 'p-plugin-im-bots'],
+  'hearth/src/mcp-servers/feishu-mcp.ts': ['s-mcp', 'p-plugin-subagent-mcp'],
+  'hearth/src/mcp-servers/mail-mime.ts': ['s-mcp', 'p-plugin-subagent-mcp'],
+  'hearth/src/mcp-servers/qq-mail-mcp.ts': ['s-mcp', 'p-plugin-subagent-mcp'],
   'hearth/src/cli/noe.ts': ['sh-cli'],
   'hearth/web/hearth-web.ts': ['md-bridge'],
   'hearth/skills/README.md': ['s-skills'],

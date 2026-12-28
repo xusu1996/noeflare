@@ -12,6 +12,8 @@ import {usageOf} from '../agent/llm.ts'
 import {spillTextIfNeeded} from '../agent/tools.ts'
 import {scanScratchArtifacts} from '../agent/loop.ts'
 import {decodeModifiedUtf7, decodeRfc2047, decodeMimeBody} from '../mcp-servers/mail-mime.ts'
+import {sanitizeForPublish} from '../plugins/publish.ts'
+import {encodeQrSvg, encodePbbp2Frame, decodePbbp2Frame} from '../plugins/im-bots.ts'
 import {execFile} from 'node:child_process'
 import {createServer} from 'node:http'
 
@@ -1340,6 +1342,114 @@ rl.on('line', line => {
     } finally {
       await k11x.dispose()
       rmSync(root11x, {recursive: true, force: true})
+    }
+
+    // 11y. Publish & IM Bots plugins: platform status, sanitizeForPublish, QR SVG, PBBP2 round-trip, and dual-mode routing
+    const root11y = mkdtempSync(join(tmpdir(), 'hearth-selftest-11y-'))
+    const data11y = join(root11y, 'data')
+    mkdirSync(data11y, {recursive: true})
+    const events11y: any[] = []
+    const k11y = await createKernel({
+      dataDir: data11y,
+      hostDir: root11y,
+      credentials: 'env',
+      transport: {send: (m: any) => { if (m?.method) events11y.push(m) }, onMessage: () => {}},
+      defaults: {provider: 'offline'},
+    })
+    try {
+      // 11y-1: publish.status & sanitizeForPublish
+      const pubStatus: any = await k11y.call('publish.status', {})
+      const expectedPlatformIds = ['wechat_mp', 'zhihu', 'xiaohongshu', 'weibo', 'x']
+      const actualPlatformIds = Array.isArray(pubStatus?.platforms) ? pubStatus.platforms.map((p: any) => p.id) : []
+      const pubFieldsOk = pubStatus?.enabled === true
+        && pubStatus?.target === 'auto'
+        && typeof pubStatus?.egoAvailable === 'boolean'
+        && JSON.stringify(actualPlatformIds) === JSON.stringify(expectedPlatformIds)
+        && pubStatus.platforms.every((p: any) => p.name && p.shortName && p.loginUrl && p.editorUrl && typeof p.maxLength === 'number' && typeof p.enabled === 'boolean')
+      const sanitized = sanitizeForPublish('前文引用了「原话内容」 [@q-abcd1234] ，以及另一句[@q-deadbeef]。\n\n\n结尾。')
+      const sanitizeOk = !sanitized.includes('[@q-') && sanitized === '前文引用了「原话内容」，以及另一句。\n\n结尾。'
+
+      // 11y-2: encodeQrSvg on realistic 89-byte WeChat URL
+      const wechatUrl = 'https://liteapp.weixin.qq.com/q/7GiQu1?qrcode=0123456789abcdef0123456789abcdef&bot_type=3'
+      const qrSvg = encodeQrSvg(wechatUrl)
+      const vbMatch = qrSvg.match(/viewBox="0 0 (\d+) (\d+)"/)
+      const qrSize = vbMatch ? Number(vbMatch[1]) : 0
+      const qrOk = Buffer.byteLength(wechatUrl, 'utf8') === 89
+        && qrSvg.length > 200
+        && qrSvg.includes('<svg')
+        && qrSvg.includes('<rect')
+        && qrSvg.includes('<path')
+        && qrSvg.includes('</svg>')
+        && !!vbMatch && vbMatch[1] === vbMatch[2] && qrSize >= 29
+
+      // 11y-3: encodePbbp2Frame / decodePbbp2Frame round-trip (uint64 SeqID/LogID, headers, payload)
+      const rawPayload = new TextEncoder().encode(JSON.stringify({event: 'im.message.receive_v1', text: '测试载荷'}))
+      const frameIn = {
+        SeqID: 9007199254740993n,
+        LogID: 1844674407370955161n,
+        service: 33554689,
+        method: 1,
+        headers: [
+          {key: 'type', value: 'event'},
+          {key: 'message_id', value: 'msg_11y_001'},
+          {key: 'sum', value: '1'},
+          {key: 'seq', value: '0'},
+        ],
+        payloadEncoding: 'json',
+        payloadType: 'application/json',
+        payload: rawPayload,
+      }
+      const frameBytes = encodePbbp2Frame(frameIn)
+      const frameOut = decodePbbp2Frame(frameBytes)
+      const pbbp2Ok = frameOut.SeqID === frameIn.SeqID
+        && frameOut.LogID === frameIn.LogID
+        && frameOut.service === frameIn.service
+        && frameOut.method === frameIn.method
+        && JSON.stringify(frameOut.headers) === JSON.stringify(frameIn.headers)
+        && frameOut.payloadEncoding === frameIn.payloadEncoding
+        && frameOut.payloadType === frameIn.payloadType
+        && !!frameOut.payload
+        && Buffer.compare(Buffer.from(frameOut.payload), Buffer.from(rawPayload)) === 0
+
+      // 11y-4: ImBotsService dual-mode routing (corpus capture vs partner:noe offline chat)
+      const replies11y: string[] = []
+      const rCorpus1 = await k11y.ctx.imBots.handleInboundMessage({
+        channel: 'wechat',
+        senderId: 'wx_owner_1',
+        text: '#灵感 这是来自微信的一条摘录',
+        reply: async (t: string) => { replies11y.push(t) },
+      })
+      const rCorpus2 = await k11y.ctx.imBots.handleInboundMessage({
+        channel: 'feishu',
+        senderId: 'ou_owner_1',
+        text: '摘：另一条值得保存的观点',
+        reply: async (t: string) => { replies11y.push(t) },
+      })
+      const rChat = await k11y.ctx.imBots.handleInboundMessage({
+        channel: 'wechat',
+        senderId: 'wx_owner_1',
+        text: '今天想聊聊写作节奏',
+        reply: async (t: string) => { replies11y.push(t) },
+      })
+      const corpusAfter11y: any = await k11y.call('corpus.list', {})
+      const corpusFile = JSON.parse(readFileSync(join(root11y, 'corpus.json'), 'utf8'))
+      const partnerSessions: any[] = await k11y.call('session.list', {spaceId: 'partner:noe', all: true})
+      const routingOk = rCorpus1.handled && rCorpus1.mode === 'corpus' && /^✓ 已收入语料库 \[@q-[0-9a-z]+\]$/.test(rCorpus1.replyText || '')
+        && rCorpus2.handled && rCorpus2.mode === 'corpus' && /^✓ 已收入语料库 \[@q-[0-9a-z]+\]$/.test(rCorpus2.replyText || '')
+        && corpusAfter11y.total === 2
+        && Array.isArray(corpusFile.items || corpusFile) && (corpusFile.items || corpusFile).length === 2
+        && rChat.handled && rChat.mode === 'chat' && !!rChat.replyText && rChat.replyText.includes('离线演示')
+        && partnerSessions.length >= 1
+        && replies11y.length === 3
+        && events11y.some(e => e.method === 'im/updated')
+
+      ok(
+        pubFieldsOk && sanitizeOk && qrOk && pbbp2Ok && routingOk,
+        '11y Publish 与 IM Bots 插件接线：5 平台状态、[@q-...] 剥离、89B 微信 QR SVG、PBBP2 编解码及双模路由均通过'
+      )
+    } finally {
+      await k11y.dispose()
+      rmSync(root11y, {recursive: true, force: true})
     }
 
   } finally {

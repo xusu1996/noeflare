@@ -26,6 +26,8 @@ import {ExtensionHost} from './extensions.ts'
 import {McpHub, subagentMcpPlugin} from '../plugins/subagent-mcp.ts'
 import {Automation, automationPlugin} from '../plugins/automation.ts'
 import {partnersPlugin} from '../plugins/partners.ts'
+import {PublishService, publishPlugin} from '../plugins/publish.ts'
+import {ImBotsService, imBotsPlugin} from '../plugins/im-bots.ts'
 import {coreRuntimePlugin} from '../plugins/core-runtime.ts'
 import {workspaceWorksPlugin} from '../plugins/workspace-works.ts'
 import {corpusCitePlugin} from '../plugins/corpus-cite.ts'
@@ -190,6 +192,8 @@ export async function createKernel(opts: KernelOptions) {
   await ctx.plugin(ExtensionHost, {dataDir: opts.dataDir})
   await ctx.plugin(McpHub, {dataDir: opts.dataDir, version})
   await ctx.plugin(Automation, {dataDir: opts.dataDir})
+  await ctx.plugin(PublishService, {dataDir: opts.dataDir})
+  await ctx.plugin(ImBotsService, {dataDir: opts.dataDir})
 
   // 2. Model Provider Plugin (Magpie 1M + DeepSeek Direct + Gemini Direct + Dynamic Custom OpenAI-compatible)
   const modelProvidersPlugin = {
@@ -259,6 +263,8 @@ export async function createKernel(opts: KernelOptions) {
   await ctx.plugin(subagentMcpPlugin)
   await ctx.plugin(automationPlugin)
   await ctx.plugin(partnersPlugin, {dataDir: opts.dataDir})
+  await ctx.plugin(publishPlugin, {dataDir: opts.dataDir})
+  await ctx.plugin(imBotsPlugin)
   await ctx.plugin(coreRuntimePlugin, {version})
 
   if (opts.transport) ctx.rpc.attach(opts.transport)
