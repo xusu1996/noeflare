@@ -4,25 +4,33 @@ import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { fmtShortcut } from './platform.js'
 import { toast } from './ui.js'
-import { SegmentedControl } from './Primitives.jsx'
 import { useWorkbenchSelector } from './workbench/store.js'
-import { M, MotionCollapse, animateEnter } from './motion.js'
+import { M, animateEnter } from './motion.js'
 import {
   CORPUS_FILTERS,
   CORPUS_FIELDS,
-  formatCorpusTime,
   formatCorpusDateGroup,
+  getCorpusTags,
+  normalizeCorpusTags,
 } from './corpus-utils.js'
 import { HighlightText, OriginNode, CorpusEditDialog, CorpusDetailBody } from './CorpusDrawerDetail.jsx'
 
 const EMPTY_SET = new Set()
+
+const fieldEquals = (key, a, b) => {
+  if (key === 'tags') {
+    const ta = normalizeCorpusTags(a)
+    const tb = normalizeCorpusTags(b)
+    return ta.length === tb.length && ta.every((v, i) => v === tb[i])
+  }
+  return a === b
+}
 
 export function CorpusDrawer() {
   const corpus = useWorkbenchSelector(() => d.corpus)
   const usedIds = useWorkbenchSelector(() => d.usedIds || EMPTY_SET)
   const [, bumpNotes] = useState(0)
 
-  const [view, setView] = useState('capsules')
   const [filter, setFilter] = useState('全部')
   const [rawSearch, setRawSearch] = useState('')
   const [activeId, setActiveId] = useState(null)
@@ -127,7 +135,7 @@ export function CorpusDrawer() {
       if (today !== dayTick) setDayTick(today)
     }
     const onPointerDown = e => {
-      if (!activeId || editState || view !== 'capsules') return
+      if (!activeId || editState) return
       const pop = popoverRef.current
       const card = cardRefs.current.get(activeId)
       if (pop?.contains(e.target) || card?.contains(e.target)) return
@@ -136,7 +144,6 @@ export function CorpusDrawer() {
     }
     const onKey = e => {
       if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || !activeId || editState) return
-      if (view === 'ledger' && !frameRef.current?.contains(e.target)) return
       e.preventDefault()
       e.stopPropagation()
       closeDetail(true)
@@ -153,7 +160,7 @@ export function CorpusDrawer() {
       document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('keydown', onKey, true)
     }
-  }, [activeId, editState, view, closeDetail, flushNotes, dayTick])
+  }, [activeId, editState, closeDetail, flushNotes, dayTick])
 
   const filtered = useMemo(() => {
     const key = term.toLowerCase()
@@ -161,7 +168,7 @@ export function CorpusDrawer() {
     const list = corpus.map(currentItem).filter(q => {
       if (q.id === activeId) return true
       if (!fn(q)) return false
-      return !key || [q.text, q.note, q.source, q.context, q.originTitle, q.originApp, q.originUrl]
+      return !key || [q.text, q.note, q.source, q.context, q.originTitle, q.originApp, q.originUrl, getCorpusTags(q).join(' ')]
         .some(v => v?.toLowerCase().includes(key))
     })
     return list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
@@ -180,7 +187,7 @@ export function CorpusDrawer() {
   const activeItem = activeId ? filtered.find(x => x.id === activeId) || null : null
 
   const positionPopover = useCallback(() => {
-    if (view !== 'capsules' || !activeId) return
+    if (!activeId) return
     const frame = frameRef.current
     const stage = stageRef.current
     const card = cardRefs.current.get(activeId)
@@ -220,20 +227,20 @@ export function CorpusDrawer() {
     inner.style.maxHeight = Math.max(44, Math.floor((flip ? above : below) - 2)) + 'px'
     const top = flip ? above + 9 - detail.offsetHeight : bounds.height - below - 9
     detail.style.top = Math.max(8, top) + 'px'
-  }, [view, activeId, activeOffsetY, closeDetail])
+  }, [activeId, activeOffsetY, closeDetail])
 
   useLayoutEffect(() => {
-    if (view !== 'capsules' || !activeItem) return
+    if (!activeItem) return
     positionPopover()
     animateEnter(popoverRef.current, { opacity: [0, 1], scale: [0.97, 1], y: [-4, 0] }, {
       type: M?.spring || 'spring',
       bounce: 0.08,
       visualDuration: 0.16,
     })
-  }, [view, activeItem?.id])
+  }, [activeItem?.id])
 
   useEffect(() => {
-    if (view !== 'capsules' || !activeItem) return
+    if (!activeItem) return
     const frame = frameRef.current
     const stage = stageRef.current
     const ro = frame ? new ResizeObserver(positionPopover) : null
@@ -243,7 +250,7 @@ export function CorpusDrawer() {
       ro?.disconnect()
       stage?.removeEventListener('scroll', positionPopover)
     }
-  }, [view, activeItem, positionPopover])
+  }, [activeItem, positionPopover])
 
   const showUsed = (id, mode) => {
     highlightedRef.current = mode === 'hover' ? id : null
@@ -261,9 +268,8 @@ export function CorpusDrawer() {
 
   const handleCardPointerDown = (e, q) => {
     const cardEl = e.currentTarget
-    const inDrawer = e.target.closest?.('.ledger-inline-drawer')
-    cardEl.draggable = !inDrawer
-    if (inDrawer || e.button !== 0 || !e.isPrimary || e.target.closest?.('button,a,input,textarea') || e.altKey || e.pointerType === 'touch' || !d.locateCorpusDrop) return
+    cardEl.draggable = true
+    if (e.button !== 0 || !e.isPrimary || e.target.closest?.('button,a,input,textarea') || e.altKey || e.pointerType === 'touch' || !d.locateCorpusDrop) return
     const pid = e.pointerId
     const source = e.target
     const value = currentItem(q)
@@ -289,7 +295,7 @@ export function CorpusDrawer() {
       if (!pill) {
         if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return
         draggingRef.current = true
-        if (view === 'capsules' && activeId !== q.id) setActiveId(null)
+        if (activeId !== q.id) setActiveId(null)
         d.onCorpusDrag?.(value)
         cardEl.classList.add('nf-carry')
         document.body.classList.add('nf-carrying')
@@ -334,7 +340,7 @@ export function CorpusDrawer() {
       document.body.classList.remove('nf-carrying')
       try {
         if (!tap && up) {
-          if (view === 'capsules') setActiveId(null)
+          setActiveId(null)
           if (!pill) { draggingRef.current = true; d.onCorpusDrag?.(value) }
           d.locateCorpusDrop(ev, true)
         }
@@ -382,9 +388,10 @@ export function CorpusDrawer() {
         const ok = await d.updateCorpusItem({ ...currentItem(item), text: ctxText })
         if (ok) { toast('已补全完整原文'); closeDetail(false) }
       },
-      onTopicBlur: async (item, next) => {
-        const ok = await d.updateCorpusItem({ ...currentItem(item), topic: next })
-        if (ok) toast(next ? `已标记 #${next}` : '已清除标签')
+      onTagsChange: async (item, nextTags) => {
+        const cleanTags = normalizeCorpusTags(nextTags)
+        const ok = await d.updateCorpusItem({ ...currentItem(item), tags: cleanTags, topic: cleanTags[0] || '' })
+        if (ok) toast(cleanTags.length ? `已更新标签（${cleanTags.length} 个）` : '已清除标签')
       },
       onAskNoe: item => { closeDetail(false); d.toChat?.(currentItem(item)) },
       onInsert: insertQuote,
@@ -448,17 +455,6 @@ export function CorpusDrawer() {
               ×
             </button>
           </label>
-          <SegmentedControl
-            ariaLabel="语料视图切换"
-            value={view}
-            onChange={next => {
-              if (next === view) return
-              if (highlightedRef.current != null) clearHighlight(highlightedRef.current)
-              closeDetail(false)
-              setView(next)
-            }}
-            options={[['capsules', '温润胶囊'], ['ledger', '极简清单']]}
-          />
         </div>
         <div className="filter-row">
           <div className="filter-tabs" role="group" aria-label="筛选">
@@ -486,16 +482,16 @@ export function CorpusDrawer() {
         {groups.length > 0 ? groups.map(([dateLabel, items]) => (
           <section key={dateLabel} className="lib-day">
             <h3 className="group-date">{dateLabel}</h3>
-            <div className={view === 'capsules' ? 'capsule-flow' : 'ledger-flow'}>
+            <div className="capsule-flow nf-drawer-list">
               {items.map(q => {
                 const isUsed = usedIds.has(q.id)
                 const isActive = activeId === q.id
-                const capsule = view === 'capsules'
+                const tags = getCorpusTags(q)
                 return (
                   <article
                     key={q.id}
                     ref={el => { if (el) cardRefs.current.set(q.id, el); else cardRefs.current.delete(q.id) }}
-                    className={(capsule ? 'capsule-item' : 'ledger-row') + (isActive ? ' is-active' : '')}
+                    className={'capsule-item nf-drawer-card' + (isActive ? ' is-active' : '')}
                     tabIndex={0}
                     draggable
                     data-id={q.id}
@@ -503,7 +499,7 @@ export function CorpusDrawer() {
                     aria-label={q.text}
                     onClick={e => {
                       if (e.currentTarget.dataset.ignoreClick) { delete e.currentTarget.dataset.ignoreClick; e.preventDefault(); return }
-                      if (e.target.closest?.('button,.ledger-inline-drawer')) return
+                      if (e.target.closest?.('button')) return
                       toggleCard(q, e.clientY, false)
                     }}
                     onKeyDown={e => {
@@ -522,7 +518,7 @@ export function CorpusDrawer() {
                     }}
                     onPointerDown={e => handleCardPointerDown(e, q)}
                     onDragStart={e => {
-                      if (!e.dataTransfer || e.target.closest?.('.ledger-inline-drawer')) { e.preventDefault(); return }
+                      if (!e.dataTransfer) { e.preventDefault(); return }
                       const val = currentItem(q)
                       const ghost = ghostRef.current
                       if (ghost) {
@@ -536,62 +532,34 @@ export function CorpusDrawer() {
                       e.dataTransfer.setData('text/plain', val.text || '')
                       draggingRef.current = true
                       d.onCorpusDrag?.(val)
-                      if (view === 'capsules') setActiveId(null)
+                      setActiveId(null)
                     }}
                     onDragEnd={() => { draggingRef.current = false; d.onCorpusDrag?.(null) }}
                   >
-                    {capsule ? (
-                      <>
-                        <div className="capsule-top-row">
-                          <p className="capsule-text"><HighlightText value={q.text} term={term} /></p>
-                          <button type="button" className="capsule-quick-add" title="追加到正文末尾" aria-label="追加到正文末尾" onClick={e => { e.stopPropagation(); insertQuote(q) }}>+</button>
-                        </div>
-                        <div className="capsule-origin-row">
-                          <OriginNode q={q} term={term} withDot onOpen={item => d.origin?.(currentItem(item))} />
-                          <button
-                            type="button"
-                            className="used-badge"
-                            hidden={!isUsed}
-                            title="定位正文里的引用"
-                            onClick={e => { e.stopPropagation(); showUsed(q.id, 'click') }}
-                            onMouseEnter={() => showUsed(q.id, 'hover')}
-                            onMouseLeave={() => clearHighlight(q.id)}
-                            onFocus={() => showUsed(q.id, 'hover')}
-                            onBlur={() => clearHighlight(q.id)}
-                          >已用</button>
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        <div className="ledger-rail">
-                          <span className="source-dot" data-type={q.sourceType || 'screen'} />
-                          <time>{formatCorpusTime(q)}</time>
-                        </div>
-                        <div className="ledger-body">
-                          <p className="ledger-text"><HighlightText value={q.text} term={term} /></p>
-                          <div className="ledger-origin-line">
-                            <OriginNode q={q} term={term} withDot={false} onOpen={item => d.origin?.(currentItem(item))} />
-                            <button
-                              type="button"
-                              className="used-badge"
-                              hidden={!isUsed}
-                              title="定位正文里的引用"
-                              onClick={e => { e.stopPropagation(); showUsed(q.id, 'click') }}
-                              onMouseEnter={() => showUsed(q.id, 'hover')}
-                              onMouseLeave={() => clearHighlight(q.id)}
-                              onFocus={() => showUsed(q.id, 'hover')}
-                              onBlur={() => clearHighlight(q.id)}
-                            >已用</button>
-                          </div>
-                        </div>
-                        <button type="button" className="capsule-quick-add" title="追加到正文末尾" aria-label="追加到正文末尾" onClick={e => { e.stopPropagation(); insertQuote(q) }}>+</button>
-                        <MotionCollapse open={isActive} className="ledger-inline-drawer">
-                          <div className="ledger-inner">
-                            <CorpusDetailBody {...detailPropsFor(q)} />
-                          </div>
-                        </MotionCollapse>
-                      </>
-                    )}
+                    <div className="capsule-top-row">
+                      <p className="capsule-text"><HighlightText value={q.text} term={term} /></p>
+                      <button type="button" className="capsule-quick-add" title="追加到正文末尾" aria-label="追加到正文末尾" onClick={e => { e.stopPropagation(); insertQuote(q) }}>+</button>
+                    </div>
+                    <div className="capsule-origin-row">
+                      <OriginNode q={q} term={term} withDot onOpen={item => d.origin?.(currentItem(item))} />
+                      <div className="nf-drawer-card-meta">
+                        {tags.slice(0, 2).map(tag => (
+                          <span key={tag} className="nf-drawer-tag">#{tag}</span>
+                        ))}
+                        {tags.length > 2 && <span className="nf-drawer-tag">+{tags.length - 2}</span>}
+                        <button
+                          type="button"
+                          className="used-badge"
+                          hidden={!isUsed}
+                          title="定位正文里的引用"
+                          onClick={e => { e.stopPropagation(); showUsed(q.id, 'click') }}
+                          onMouseEnter={() => showUsed(q.id, 'hover')}
+                          onMouseLeave={() => clearHighlight(q.id)}
+                          onFocus={() => showUsed(q.id, 'hover')}
+                          onBlur={() => clearHighlight(q.id)}
+                        >已用</button>
+                      </div>
+                    </div>
                   </article>
                 )
               })}
@@ -626,7 +594,7 @@ export function CorpusDrawer() {
         )}
       </div>
 
-      {view === 'capsules' && activeItem && (
+      {activeItem && (
         <div ref={popoverRef} className="anchored-popover" role="dialog" aria-label="摘录详情">
           <div className="popover-caret" />
           <div className="popover-inner">
@@ -646,7 +614,7 @@ export function CorpusDrawer() {
             const orig = editState.q
             const cur = currentItem(d.corpus.find(x => x.id === orig.id))
             if (!cur) throw Error('这条摘录已移除。')
-            if (CORPUS_FIELDS.some(k => cur[k] !== orig[k])) {
+            if (CORPUS_FIELDS.some(k => !fieldEquals(k, cur[k], orig[k]))) {
               throw Error('摘录已更改，请复制需要的文字后重新打开。')
             }
             if (!await saveNote(orig.id)) throw Error('请先保存备注，再试一次。')
