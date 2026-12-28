@@ -503,21 +503,6 @@ export function NoeCenter({
       )}
       <button
         type="button"
-        className="nf-btn-soft"
-        title="开启新话题（旧话题保留供检索）"
-        onClick={() => run(async () => {
-          const res = await noe.newPartnerTopic?.(partner.id)
-          const nextSid = res?.session?.id || res?.activeSessionId || ''
-          if (nextSid) onSelectPartnerSession?.(partner.id, nextSid)
-          toast(`已与 ${partner.name} 开启新话题`)
-          focusInput()
-        })}
-      >
-        <Plus size={13} />
-        <span>新话题</span>
-      </button>
-      <button
-        type="button"
         className={'nf-icon-btn nf-panel-toggle' + (partnerPanelOpen ? ' on' : '')}
         title={partnerPanelOpen ? '收起右侧多标签面板' : `展开右侧多标签面板${partnerTabCount > 0 ? ` (${partnerTabCount})` : ''}`}
         aria-label="切换右侧多标签面板"

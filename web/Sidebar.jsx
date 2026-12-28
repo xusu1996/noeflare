@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  PanelLeft, Plus, ChevronLeft, ChevronRight, Ellipsis, MessageSquare, Sparkles
+  PanelLeft, Plus, ChevronLeft, ChevronRight, ChevronDown, Ellipsis, MessageSquare, Sparkles, Archive, RotateCcw, Trash2
 } from 'lucide-react'
 import { IconSettings } from './AppIcon.jsx'
 import { desk as d } from './services/desk.js'
@@ -104,14 +104,36 @@ export function Sidebar({
   const [renamingId, setRenamingId] = useState('')
   const [renameDraft, setRenameDraft] = useState('')
   const [partnerDir, setPartnerDir] = useState(1)
+  const [archivedSessions, setArchivedSessions] = useState([])
+  const [archivedOpen, setArchivedOpen] = useState(false)
   const renameInputRef = useRef(null)
 
+  const refreshArchived = React.useCallback(async (sid = partnerSpaceId) => {
+    if (!noe.connected || !sid) {
+      setArchivedSessions([])
+      return []
+    }
+    try {
+      const list = await noe.request('session.listArchived', { spaceId: sid })
+      const rows = Array.isArray(list) ? list : []
+      setArchivedSessions(rows)
+      return rows
+    } catch {
+      return []
+    }
+  }, [partnerSpaceId])
+
   useEffect(() => {
-    if (!noe.connected || !activePartner?.id) return
+    setArchivedOpen(false)
+    if (!noe.connected || !activePartner?.id) {
+      setArchivedSessions([])
+      return
+    }
     if (!Array.isArray(noe.partnerSessionsByPartner?.[activePartner.id])) {
       noe.listPartnerSessions?.(activePartner.id).catch(() => {})
     }
-  }, [noe.connected, activePartner?.id])
+    refreshArchived(partnerSpaceId)
+  }, [noe.connected, activePartner?.id, partnerSpaceId, refreshArchived])
 
   useEffect(() => {
     if (renamingId) {
@@ -212,7 +234,7 @@ export function Sidebar({
       }
       const ok = await dialog(
         '归档此对话？',
-        `「${session.title || '未命名对话'}」将从当前列表中归档移除。`,
+        `「${session.title || '未命名对话'}」将移入底部「已归档」列表，随时可恢复或彻底删除。`,
         '归档'
       )
       if (!ok) return
@@ -221,13 +243,49 @@ export function Sidebar({
         sessionId: session.id,
       })
       const remaining = await noe.listPartnerSessions?.(activePartner.id)
-      await noe.refreshPartners?.().catch(() => {})
+      await Promise.all([
+        noe.refreshPartners?.().catch(() => {}),
+        refreshArchived(partnerSpaceId),
+      ])
       if (effectiveSessionId === session.id) {
         const nextRow = (remaining || []).find(item => item.id !== session.id)
         if (nextRow?.id) onSelectPartnerSession?.(activePartner.id, nextRow.id)
         else onSelectPartnerSession?.(activePartner.id, '')
       }
-      toast('已归档对话')
+      toast('已归档对话，可在列表底部「已归档」中恢复')
+    })
+  }
+
+  const restoreArchivedTopic = session => {
+    run(async () => {
+      await noe.request('session.restore', {
+        spaceId: partnerSpaceId,
+        sessionId: session.id,
+      })
+      await Promise.all([
+        noe.listPartnerSessions?.(activePartner.id).catch(() => {}),
+        noe.refreshPartners?.().catch(() => {}),
+        refreshArchived(partnerSpaceId),
+      ])
+      onSelectPartnerSession?.(activePartner.id, session.id)
+      toast(`已恢复对话「${session.title || '未命名对话'}」`)
+    })
+  }
+
+  const deleteArchivedTopic = session => {
+    run(async () => {
+      const ok = await dialog(
+        '彻底删除已归档对话？',
+        `将永久删除「${session.title || '未命名对话'}」，无法恢复（已收入语料库的素材不受影响）。`,
+        '彻底删除'
+      )
+      if (!ok) return
+      await noe.request('session.deleteArchived', {
+        spaceId: partnerSpaceId,
+        sessionId: session.id,
+      })
+      await refreshArchived(partnerSpaceId)
+      toast('已彻底删除对话')
     })
   }
 
@@ -560,6 +618,54 @@ export function Sidebar({
                     </div>
                   )
                 })
+              )}
+
+              {archivedSessions.length > 0 && (
+                <div className="nf-archived-sec">
+                  <button
+                    type="button"
+                    className={'nf-archived-toggle' + (archivedOpen ? ' open' : '')}
+                    aria-expanded={archivedOpen}
+                    onClick={() => setArchivedOpen(v => !v)}
+                  >
+                    {archivedOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    <Archive size={12} />
+                    <span>已归档</span>
+                    <em>{archivedSessions.length}</em>
+                  </button>
+
+                  {archivedOpen && (
+                    <div className="nf-archived-list" role="list" aria-label="已归档对话">
+                      {archivedSessions.map(s => (
+                        <div key={s.id} role="listitem" className="nf-archived-row">
+                          <span className="nf-archived-title" title={s.title || '未命名对话'}>
+                            {s.title || '未命名对话'}
+                          </span>
+                          <div className="nf-archived-acts">
+                            <button
+                              type="button"
+                              className="nf-archived-act"
+                              title="恢复对话"
+                              aria-label="恢复对话"
+                              onClick={() => restoreArchivedTopic(s)}
+                            >
+                              <RotateCcw size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="nf-archived-act danger"
+                              title="彻底删除"
+                              aria-label="彻底删除"
+                              onClick={() => deleteArchivedTopic(s)}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>
