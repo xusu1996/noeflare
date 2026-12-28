@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Send, Sparkles, Image as ImageIcon, X, CheckCircle2, AlertCircle, Globe, Loader2, RotateCcw } from 'lucide-react'
+import { Send, Sparkles, Image as ImageIcon, X, Check, CheckCircle2, AlertCircle, Globe, Loader2, RotateCcw } from 'lucide-react'
 import { getPluginHost } from '../workbench/plugin-host.js'
 import { noe } from '../hearth.js'
 import { used } from '../editor.js'
@@ -432,7 +432,7 @@ const CITE_MARKER_RE = /[ \t]*\[@q-[0-9a-z]{4,32}\]/gi
 const FALLBACK_PUBLISH_PLATFORMS = [
   { id: 'wechat_mp', name: '微信公众号', shortName: '公众号', kind: 'longform', categories: ['article'], maxLength: 20000, supportsHtml: true, supportsImages: true, description: '登录公众号后台后新建图文，自动填充标题与富文本正文' },
   { id: 'zhihu', name: '知乎专栏', shortName: '知乎', kind: 'longform', categories: ['article'], maxLength: 50000, supportsHtml: true, supportsImages: true, description: '在知乎写文章编辑器填充标题与富文本正文' },
-  { id: 'bilibili_article', name: 'B站专栏', shortName: 'B站专栏', kind: 'longform', categories: ['article', 'video'], maxLength: 50000, supportsHtml: true, supportsImages: true, description: '在 B站专栏编辑器填充标题与富文本正文' },
+  { id: 'bilibili_article', name: 'B站专栏', shortName: 'B站', kind: 'longform', categories: ['article', 'video'], maxLength: 40000, supportsHtml: true, supportsImages: true, description: '在 B站专栏编辑器填充标题与富文本正文' },
   { id: 'douyin', name: '抖音创作者', shortName: '抖音', kind: 'short', categories: ['image_text', 'article', 'video'], maxLength: 1000, supportsHtml: false, supportsImages: true, description: '支持图文作品标题、正文描述与高清配图填充' },
   { id: 'xiaohongshu', name: '小红书图文', shortName: '小红书', kind: 'short', categories: ['image_text', 'video'], maxLength: 1000, supportsHtml: false, supportsImages: true, description: '标题建议 ≤20 字、正文 ≤1000 字，支持附带高清长图' },
   { id: 'weibo', name: '微博', shortName: '微博', kind: 'short', categories: ['short_post', 'image_text'], maxLength: 2000, supportsHtml: false, supportsImages: true, description: '适合提炼观点摘要与配图短帖' },
@@ -628,7 +628,18 @@ export function PublishCenterModal({ open, detail, onClose }) {
   }
 
   function togglePlatformSelected(pid) {
-    setSelectedIds(prev => (prev.includes(pid) ? prev.filter(id => id !== pid) : [...prev, pid]))
+    setNotice(null)
+    setSelectedIds(prev => {
+      if (prev.includes(pid)) {
+        const next = prev.filter(id => id !== pid)
+        if (activeId === pid && next.length) {
+          setActiveId(next[0])
+        }
+        return next
+      }
+      setActiveId(pid)
+      return [...prev, pid]
+    })
   }
 
   function updateActiveDraft(patch) {
@@ -842,7 +853,7 @@ export function PublishCenterModal({ open, detail, onClose }) {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12, color: 'var(--muted)' }}>
                 当前稿件类型：<strong style={{ color: 'var(--ink)', fontWeight: 600 }}>{WORK_CATEGORY_LABELS[workCategory] || '文章'}</strong>
-                <span style={{ marginLeft: 8, color: 'var(--faint)' }}>勾选加入批量填充，点击平台名切换预览</span>
+                <span style={{ marginLeft: 8, color: 'var(--faint)' }}>点击平台按钮勾选或取消；多选时可在下方切换各平台预览</span>
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <button
@@ -885,63 +896,124 @@ export function PublishCenterModal({ open, detail, onClose }) {
                 const isAdapted = !!ov?.adapted
                 const isCustomized = !!ov?.customized
                 return (
-                  <div
+                  <button
                     key={p.id}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={isChecked}
+                    aria-label={`${isChecked ? '取消勾选' : '勾选'}${p.name}`}
+                    onClick={() => togglePlatformSelected(p.id)}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: 5,
-                      padding: '4px 10px 4px 8px',
+                      gap: 6,
+                      padding: '6px 11px 6px 8px',
                       borderRadius: 9,
                       fontSize: 12.5,
-                      fontWeight: isActive ? 600 : 500,
-                      border: `1px solid ${isActive ? 'var(--point-border)' : (isChecked ? 'color-mix(in srgb, var(--point) 32%, var(--line))' : 'var(--line)')}`,
-                      background: isActive ? 'var(--point-soft)' : (isChecked ? 'color-mix(in srgb, var(--point-soft) 45%, var(--paper))' : 'var(--paper)'),
-                      color: isActive ? 'var(--point)' : 'var(--ink)',
+                      fontWeight: isChecked || isActive ? 600 : 500,
+                      border: `1px solid ${isChecked ? (isActive ? 'var(--point-border)' : 'color-mix(in srgb, var(--point) 38%, var(--line))') : 'var(--line)'}`,
+                      background: isChecked ? (isActive ? 'var(--point-soft)' : 'color-mix(in srgb, var(--point-soft) 52%, var(--paper))') : 'var(--paper)',
+                      color: isChecked ? (isActive ? 'var(--point)' : 'var(--ink)') : 'var(--ink)',
+                      cursor: 'pointer',
+                      userSelect: 'none',
+                      transition: 'border-color 140ms ease, background-color 140ms ease, color 140ms ease',
                     }}
                   >
-                    <input
-                      type="checkbox"
-                      checked={isChecked}
-                      onChange={() => togglePlatformSelected(p.id)}
-                      aria-label={`勾选${p.name}`}
-                      style={{ margin: 0, width: 13.5, height: 13.5, accentColor: 'var(--point)', cursor: 'pointer' }}
-                    />
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: 14,
+                        height: 14,
+                        borderRadius: 4,
+                        flex: 'none',
+                        border: `1px solid ${isChecked ? 'var(--point)' : 'color-mix(in srgb, var(--ink) 28%, transparent)'}`,
+                        background: isChecked ? 'var(--point)' : 'var(--panel)',
+                        color: '#fff',
+                      }}
+                    >
+                      {isChecked && <Check size={10} strokeWidth={3} />}
+                    </span>
+                    <span>{p.shortName || p.name}</span>
+                    {(isAdapted || isCustomized) && (
+                      <span
+                        title={isAdapted && isCustomized ? '已 AI 适配并手动编辑' : (isAdapted ? '已 AI 适配' : '已自定义')}
+                        aria-label={isAdapted ? '已 AI 适配' : '已自定义'}
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: '50%',
+                          flex: 'none',
+                          background: isAdapted ? 'var(--ok-fg)' : 'var(--point)',
+                        }}
+                      />
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+
+            {selectedIds.length > 1 && (
+              <div
+                role="tablist"
+                aria-label="预览草稿平台切换"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 6,
+                  padding: '6px 8px',
+                  borderRadius: 9,
+                  background: 'var(--pale)',
+                  border: '1px solid var(--line-soft)',
+                }}
+              >
+                <span style={{ fontSize: 11.5, color: 'var(--muted)', marginRight: 2 }}>预览草稿</span>
+                {platforms.filter(p => selectedSet.has(p.id)).map(p => {
+                  const isPreview = p.id === activePlatform.id
+                  const ov = draftByPlatform[p.id]
+                  const isAdapted = !!ov?.adapted
+                  const isCustomized = !!ov?.customized
+                  return (
                     <button
+                      key={p.id}
                       type="button"
+                      role="tab"
+                      aria-selected={isPreview}
                       onClick={() => { setActiveId(p.id); setNotice(null) }}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
-                        gap: 5,
-                        padding: '1px 0',
-                        fontSize: 'inherit',
-                        fontWeight: 'inherit',
-                        color: 'inherit',
-                        background: 'transparent',
-                        border: 0,
+                        gap: 4,
+                        padding: '3px 9px',
+                        borderRadius: 999,
+                        fontSize: 11.5,
+                        fontWeight: isPreview ? 600 : 500,
+                        border: `1px solid ${isPreview ? 'var(--point-border)' : 'transparent'}`,
+                        background: isPreview ? 'var(--panel)' : 'transparent',
+                        color: isPreview ? 'var(--point)' : 'var(--muted)',
                         cursor: 'pointer',
                       }}
                     >
                       <span>{p.shortName || p.name}</span>
                       {(isAdapted || isCustomized) && (
                         <span
-                          title={isAdapted && isCustomized ? '已 AI 适配并手动编辑' : (isAdapted ? '已 AI 适配' : '已自定义')}
-                          aria-label={isAdapted ? '已 AI 适配' : '已自定义'}
+                          aria-hidden="true"
                           style={{
-                            width: 6,
-                            height: 6,
+                            width: 5,
+                            height: 5,
                             borderRadius: '50%',
-                            flex: 'none',
                             background: isAdapted ? 'var(--ok-fg)' : 'var(--point)',
                           }}
                         />
                       )}
                     </button>
-                  </div>
-                )
-              })}
-            </div>
+                  )
+                })}
+              </div>
+            )}
 
             <div style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span>

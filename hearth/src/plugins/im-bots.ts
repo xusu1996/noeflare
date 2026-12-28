@@ -834,7 +834,7 @@ function formatWebhookHint(rawUrl: string | null): string {
     const u = new URL(rawUrl)
     const key = (u.searchParams.get('key') || '').trim()
     if (key) {
-      if (key.length < 4) return '…key=****'
+      if (key.length <= 4) return '…key=****'
       return `…key=****${key.slice(-4)}`
     }
     const clean = `${u.hostname}${u.pathname}`.replace(/\/+$/, '')

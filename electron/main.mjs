@@ -240,6 +240,18 @@ function normalizeCorpusItem(c) {
 }
 
 let corpusMigrated = false
+function stripCorpusRuntimeFields(items) {
+  return (Array.isArray(items) ? items : []).map(item => {
+    if (!item || typeof item !== 'object') return item
+    const { qid: _qid, media, ...rest } = item
+    if (media && typeof media === 'object') {
+      const { absPath: _absPath, ...cleanMedia } = media
+      return { ...rest, media: cleanMedia }
+    }
+    return rest
+  })
+}
+
 function ensureCorpusMigrated() {
   if (corpusMigrated) return
   corpusMigrated = true
@@ -267,7 +279,7 @@ function ensureCorpusMigrated() {
   }
   if (byId.size > 0 || !hasCanonical) {
     const merged = [...byId.values()].sort((a, b) => b.createdAt - a.createdAt)
-    writeAtomic(CORPUS_FILE, merged)
+    writeAtomic(CORPUS_FILE, stripCorpusRuntimeFields(merged))
   }
 }
 
@@ -363,11 +375,12 @@ function ensureCorpusWatcher() {
 }
 
 function saveClips(clips) {
-  const serialized = JSON.stringify(clips, null, 2)
-  writeAtomic(CORPUS_FILE, clips)
+  const cleanClips = stripCorpusRuntimeFields(clips)
+  const serialized = JSON.stringify(cleanClips, null, 2)
+  writeAtomic(CORPUS_FILE, cleanClips)
   lastCorpusDigest = crypto.createHash('sha1').update(serialized).digest('hex')
   if (existsSync(LEGACY_CLIPS_FILE)) {
-    try { writeAtomic(LEGACY_CLIPS_FILE, clips) } catch {}
+    try { writeAtomic(LEGACY_CLIPS_FILE, cleanClips) } catch {}
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('corpus:updated', clips)
