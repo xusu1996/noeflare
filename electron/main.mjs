@@ -812,6 +812,55 @@ function ensureHearth() {
           'window.__noeflareExtractBrowserPage ? window.__noeflareExtractBrowserPage() : Promise.reject(new Error("右侧内置浏览器当前没有打开网页"))'
         )
       }
+      if (method === 'host/browserPublishFill') {
+        const cleanText = String(params.text || '')
+        const cleanHtml = String(params.html || '')
+        if (cleanText || cleanHtml) {
+          if (cleanHtml) clipboard.write({ text: cleanText, html: cleanHtml })
+          else clipboard.writeText(cleanText)
+        }
+        const targetUrl = String(params.url || '')
+        let loadedInfo = null
+        if (targetUrl) {
+          sendAppEvent('browser-open-url', { url: targetUrl, title: String(params.platformId || ''), switchTab: true })
+          loadedInfo = await waitForBrowserReady(targetUrl, 8000)
+        }
+        if (!mainWindow || mainWindow.isDestroyed()) {
+          return {
+            ok: true,
+            url: targetUrl,
+            filledTitle: false,
+            filledBody: false,
+            clipboardCopied: true,
+            message: '主窗口不可用，正文已复制到系统剪贴板。',
+          }
+        }
+        const payload = {
+          platformId: String(params.platformId || ''),
+          url: targetUrl,
+          title: String(params.title || ''),
+          html: cleanHtml,
+          text: cleanText,
+          supportsHtml: !!params.supportsHtml,
+        }
+        let fillRes = null
+        try {
+          fillRes = await mainWindow.webContents.executeJavaScript(
+            `window.__noeflareFillBrowserPage ? window.__noeflareFillBrowserPage(${JSON.stringify(payload)}) : Promise.resolve({ ok: false, filledTitle: false, filledBody: false, message: "内置浏览器尚未就绪，正文已复制到剪贴板" })`
+          )
+        } catch (e) {
+          fillRes = { ok: false, filledTitle: false, filledBody: false, message: e?.message || '页面填充失败，正文已复制到剪贴板' }
+        }
+        return {
+          ok: true,
+          url: loadedInfo?.url || targetUrl,
+          filledTitle: !!fillRes?.filledTitle,
+          filledBody: !!fillRes?.filledBody,
+          needsLogin: !!fillRes?.needsLogin,
+          clipboardCopied: true,
+          message: fillRes?.message || '已打开目标页面并复制到剪贴板兜底（不会自动点击发布按钮）。',
+        }
+      }
       if (method === 'host/browserCapture') {
         if (!mainWindow || mainWindow.isDestroyed()) throw new Error('主窗口不可用')
         const activeState = await mainWindow.webContents.executeJavaScript('window.__noeflareBrowserState ? window.__noeflareBrowserState() : null').catch(() => null)

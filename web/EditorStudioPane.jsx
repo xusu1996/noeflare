@@ -1,5 +1,5 @@
 import React from 'react'
-import { MessageSquare, PanelLeft, X, Check } from 'lucide-react'
+import { MessageSquare, PanelLeft, X, Check, Send } from 'lucide-react'
 import { IconCorpus } from './AppIcon.jsx'
 import { ErrorBoundary } from './Primitives.jsx'
 import { desk as d } from './services/desk.js'
@@ -114,6 +114,25 @@ export const EditorStudioPane = React.memo(function EditorStudioPane({
           >
             <IconCorpus size={13} />
             <span>语料匣</span>
+          </button>
+          <button
+            id="publishWorkBtn"
+            type="button"
+            className="nf-ed-publish-btn"
+            title="多平台半自动分发（自动剥离引用标记，绝不自动点击发布）"
+            onClick={() => {
+              const cur = d.current
+              window.dispatchEvent(new CustomEvent('open-publish-modal', {
+                detail: {
+                  workId: cur?.hlink?.id || '',
+                  spaceId: cur?.hlink?.spaceId || cur?.spaceId || '',
+                  title: cur?.title || '',
+                },
+              }))
+            }}
+          >
+            <Send size={13} />
+            <span>分发</span>
           </button>
           <span className="nf-ed-sep" aria-hidden="true" />
           <button

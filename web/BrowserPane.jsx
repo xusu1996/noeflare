@@ -69,8 +69,118 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterTabApi }) {
     try { return wv.getWebContentsId() } catch { return null }
   }
 
+  const fillPage = async (payload) => {
+    const wv = wvRef.current
+    if (!wv || typeof wv.executeJavaScript !== 'function') {
+      return { ok: false, filledTitle: false, filledBody: false, message: '内置浏览器尚未就绪，正文已复制到剪贴板' }
+    }
+    // Intentionally NEVER clicks any publish/post/send/submit button.
+    const script = `(() => {
+      const p = ${JSON.stringify(payload || {})};
+      const isVisible = (el) => {
+        if (!el || !(el instanceof HTMLElement)) return false;
+        const r = el.getBoundingClientRect();
+        const st = window.getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && st.visibility !== "hidden" && st.display !== "none";
+      };
+      const setNativeValue = (el, val) => {
+        if (!el) return false;
+        el.focus();
+        const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        if (setter) setter.call(el, val);
+        else el.value = val;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        return true;
+      };
+      const pickFirst = (selectors) => {
+        for (const sel of selectors) {
+          const list = [...document.querySelectorAll(sel)];
+          const hit = list.find(isVisible);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      const titleSelectorsByPlatform = {
+        wechat_mp: ['#title', 'textarea[placeholder*="标题"]', 'input[placeholder*="标题"]', '#js_title'],
+        zhihu: ['textarea[placeholder*="请输入标题"]', 'input[placeholder*="标题"]', 'textarea.Input'],
+        xiaohongshu: ['input[placeholder*="填写标题"]', 'input[placeholder*="标题"]'],
+        weibo: [],
+        x: [],
+      };
+      const bodySelectorsByPlatform = {
+        wechat_mp: ['.ProseMirror[contenteditable="true"]', '#ueditor_0', '[contenteditable="true"].rich_media_content', 'div[contenteditable="true"]'],
+        zhihu: ['.public-DraftEditor-content[contenteditable="true"]', '.ProseMirror[contenteditable="true"]', '[contenteditable="true"]'],
+        xiaohongshu: ['.tiptap[contenteditable="true"]', '.ProseMirror[contenteditable="true"]', '.ql-editor[contenteditable="true"]', '[contenteditable="true"]', 'textarea[placeholder*="正文"]'],
+        weibo: ['textarea[placeholder*="有什么新鲜事"]', 'textarea'],
+        x: ['[data-testid="tweetTextarea_0"][contenteditable="true"]', '[role="textbox"][contenteditable="true"]', '[contenteditable="true"]'],
+      };
+      const titleEl = p.title ? pickFirst(titleSelectorsByPlatform[p.platformId] || ['input[placeholder*="标题"]', 'textarea[placeholder*="标题"]']) : null;
+      let filledTitle = false;
+      if (titleEl && p.title) {
+        if (titleEl.tagName === "INPUT" || titleEl.tagName === "TEXTAREA") {
+          filledTitle = setNativeValue(titleEl, p.title);
+        } else if (titleEl.isContentEditable) {
+          titleEl.focus();
+          document.execCommand("selectAll", false);
+          filledTitle = document.execCommand("insertText", false, p.title);
+          titleEl.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }
+      const bodyEl = (p.html || p.text) ? pickFirst(bodySelectorsByPlatform[p.platformId] || ['[contenteditable="true"]', 'textarea']) : null;
+      let filledBody = false;
+      if (bodyEl && (p.html || p.text)) {
+        if (bodyEl.tagName === "TEXTAREA" || bodyEl.tagName === "INPUT") {
+          filledBody = setNativeValue(bodyEl, p.text || "");
+        } else if (bodyEl.isContentEditable) {
+          bodyEl.focus();
+          try {
+            const dt = new DataTransfer();
+            if (p.supportsHtml && p.html) dt.setData("text/html", p.html);
+            dt.setData("text/plain", p.text || "");
+            const evt = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
+            bodyEl.dispatchEvent(evt);
+            filledBody = true;
+          } catch {}
+          if ((bodyEl.textContent || "").trim().length < Math.min(4, (p.text || "").trim().length)) {
+            try {
+              if (p.supportsHtml && p.html) filledBody = document.execCommand("insertHTML", false, p.html) || filledBody;
+              else filledBody = document.execCommand("insertText", false, p.text || "") || filledBody;
+              bodyEl.dispatchEvent(new Event("input", { bubbles: true }));
+            } catch {}
+          }
+        }
+      }
+      const hasPassword = !!pickFirst(['input[type="password"]']);
+      const loginHint = /login|signin|passport/i.test(String(location.href || ""));
+      const needsLogin = (hasPassword || loginHint) && !filledTitle && !filledBody;
+      return { ok: filledTitle || filledBody, filledTitle, filledBody, needsLogin };
+    })()`
+    try {
+      const res = await wv.executeJavaScript(script, true)
+      if (res?.needsLogin) {
+        const message = '目标页面需要登录，正文已复制到剪贴板，登录后可直接粘贴'
+        toast(message)
+        return { ...res, message }
+      }
+      if (!res?.filledTitle && !res?.filledBody) {
+        const message = '未识别到可编辑输入框，正文已复制到剪贴板，请直接粘贴'
+        toast(message)
+        return { ...(res || {}), ok: false, filledTitle: false, filledBody: false, message }
+      }
+      const message = '已填充到内置浏览器草稿（不会自动点击发布按钮），正文也已备份到剪贴板'
+      toast(message)
+      return { ...res, message }
+    } catch {
+      const message = '自动填充失败，正文已复制到剪贴板，请直接粘贴'
+      toast(message)
+      return { ok: false, filledTitle: false, filledBody: false, message }
+    }
+  }
+
   useEffect(() => {
-    onRegisterTabApi(tab.id, { extractPage, getWebContentsId })
+    onRegisterTabApi(tab.id, { extractPage, getWebContentsId, fillPage })
     return () => onRegisterTabApi(tab.id, null)
   }, [tab.id])
 
@@ -250,7 +360,26 @@ export function BrowserPane({ tabs, activeTabId, onUpdateTab }) {
         return fn()
       }
     })
-    return () => registerActiveBrowserReader(null)
+    window.__noeflareFillBrowserPage = async (payload) => {
+      if (!tabs.length) {
+        const message = '右侧内置浏览器当前没有打开网页，正文已复制到剪贴板'
+        toast(message)
+        return { ok: false, filledTitle: false, filledBody: false, message }
+      }
+      const activeFn = tabApis.current.get(activeTabId)?.fillPage
+      const values = [...tabApis.current.values()]
+      const fn = activeFn || values[values.length - 1]?.fillPage
+      if (!fn) {
+        const message = '内置浏览器尚未就绪，正文已复制到剪贴板'
+        toast(message)
+        return { ok: false, filledTitle: false, filledBody: false, message }
+      }
+      return fn(payload)
+    }
+    return () => {
+      registerActiveBrowserReader(null)
+      delete window.__noeflareFillBrowserPage
+    }
   }, [tabs, activeTabId])
 
   const registerTabApi = (id, api) => {

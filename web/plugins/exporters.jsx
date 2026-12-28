@@ -1,4 +1,9 @@
+import React, { useEffect, useMemo, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import * as Dialog from '@radix-ui/react-dialog'
+import { Send, Sparkles, Image as ImageIcon, X, CheckCircle2, AlertCircle, Globe, Loader2 } from 'lucide-react'
 import { getPluginHost } from '../workbench/plugin-host.js'
+import { noe } from '../hearth.js'
 import { used } from '../editor.js'
 import { plainText, exportMarkdown, fromMarkdown } from '../markdown.js'
 import { toast, openMenu, run } from '../ui.js'
@@ -375,6 +380,19 @@ registerUIPlugin({
       icon: 'download',
       children: ctx => getExporters({ ...ctx, onlyGroup: 'file' }),
     },
+    {
+      id: 'work-publish-center',
+      group: 'export',
+      order: 20,
+      label: '多平台分发…',
+      icon: 'globe',
+      onClick: ctx => openPublishModal({
+        work: ctx.work,
+        workId: ctx.work?.hlink?.id || '',
+        spaceId: ctx.work?.hlink?.spaceId || ctx.work?.spaceId || '',
+        title: ctx.host?.works?.name?.(ctx.work) || ctx.work?.title || '',
+      }),
+    },
   ],
   editorTools: [
     {
@@ -385,10 +403,425 @@ registerUIPlugin({
       icon: 'download',
       children: ctx => getExporters(ctx),
     },
+    {
+      id: 'editor-publish-center',
+      group: '交付与导出',
+      order: 20,
+      label: '多平台分发…',
+      icon: 'globe',
+      onClick: ctx => openPublishModal({
+        work: ctx.work,
+        workId: ctx.work?.hlink?.id || '',
+        spaceId: ctx.work?.hlink?.spaceId || ctx.work?.spaceId || '',
+        title: ctx.host?.works?.name?.(ctx.work) || ctx.work?.title || '',
+      }),
+    },
   ],
   commands: [
     { id: 'export.pdf', label: '导出当前文稿为 PDF', shortcut: '', onRun: () => run(() => runExportDocument(getPluginHost().works.current(), 'pdf')) },
     { id: 'export.png', label: '导出当前文稿为 PNG 长图', shortcut: '', onRun: () => run(() => runExportDocument(getPluginHost().works.current(), 'png')) },
     { id: 'export.docx', label: '导出当前文稿为 Word (.docx)', shortcut: '', onRun: () => run(() => runExportDocument(getPluginHost().works.current(), 'docx')) },
+    { id: 'publish.open', label: '多平台分发…', shortcut: '', onRun: () => openPublishModal({}) },
   ],
 })
+
+const CITE_MARKER_RE = /[ \t]*\[@q-[0-9a-z]{4,32}\]/gi
+
+const FALLBACK_PUBLISH_PLATFORMS = [
+  { id: 'wechat_mp', name: '微信公众号', shortName: '公众号', kind: 'longform', maxLength: 20000, supportsHtml: true, description: '登录公众号后台后新建图文，自动填充标题与富文本正文' },
+  { id: 'zhihu', name: '知乎专栏', shortName: '知乎', kind: 'longform', maxLength: 50000, supportsHtml: true, description: '在知乎写文章编辑器填充标题与富文本正文' },
+  { id: 'xiaohongshu', name: '小红书图文', shortName: '小红书', kind: 'short', maxLength: 1000, supportsHtml: false, description: '标题建议 ≤20 字、正文 ≤1000 字，支持附带高清长图' },
+  { id: 'weibo', name: '微博', shortName: '微博', kind: 'short', maxLength: 2000, supportsHtml: false, description: '适合提炼观点摘要与配图短帖' },
+  { id: 'x', name: 'X / Twitter', shortName: 'X', kind: 'short', maxLength: 280, supportsHtml: false, description: '单条建议控制在 280 字符内，长文可先由 Noe 改写' },
+]
+
+function stripCiteMarkers(raw) {
+  const s = String(raw ?? '')
+  const matches = s.match(CITE_MARKER_RE) || []
+  const cleaned = s
+    .replace(CITE_MARKER_RE, '')
+    .replace(/[ \t]+([，。！？；：、,.!?;:])/g, '$1')
+    .replace(/^[ \t]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return { cleaned, removedCount: matches.length }
+}
+
+function openPublishModal(detail = {}) {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent('open-publish-modal', { detail }))
+}
+
+export function PublishCenterModal({ open, detail, onClose }) {
+  const [platforms, setPlatforms] = useState(FALLBACK_PUBLISH_PLATFORMS)
+  const [platformId, setPlatformId] = useState('wechat_mp')
+  const [engineInfo, setEngineInfo] = useState({ target: 'auto', egoAvailable: false, egoPath: null, taskSpaceName: 'noeflare-publish', connected: false })
+  const [title, setTitle] = useState('')
+  const [body, setBody] = useState('')
+  const [removedMarkers, setRemovedMarkers] = useState(0)
+  const [images, setImages] = useState([])
+  const [targetWork, setTargetWork] = useState(null)
+  const [busyAdapt, setBusyAdapt] = useState(false)
+  const [busyImage, setBusyImage] = useState(false)
+  const [busyDispatch, setBusyDispatch] = useState(false)
+  const [notice, setNotice] = useState(null)
+
+  const activePlatform = useMemo(
+    () => platforms.find(p => p.id === platformId) || platforms[0] || FALLBACK_PUBLISH_PLATFORMS[0],
+    [platforms, platformId],
+  )
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    setNotice(null)
+    setImages([])
+    setBusyAdapt(false)
+    setBusyImage(false)
+    setBusyDispatch(false)
+
+    const host = getPluginHost()
+    ;(async () => {
+      try {
+        const w = await resolveExportWork(detail?.work || host.works.current())
+        if (cancelled) return
+        setTargetWork(w || null)
+        const rawTitle = detail?.title ?? (w ? host.works.name(w) : '')
+        let rawBody = ''
+        if (typeof detail?.markdown === 'string') rawBody = detail.markdown
+        else if (typeof detail?.content === 'string') rawBody = detail.content
+        else if (w?.doc) rawBody = exportMarkdown(w, [], false)
+        const t = stripCiteMarkers(rawTitle)
+        const b = stripCiteMarkers(rawBody)
+        setTitle(t.cleaned)
+        setBody(b.cleaned)
+        setRemovedMarkers(t.removedCount + b.removedCount)
+      } catch (e) {
+        if (!cancelled) {
+          setNotice({ type: 'error', text: `读取文稿失败：${e?.message || String(e)}` })
+        }
+      }
+
+      try {
+        const st = await noe.request('publish.status', {})
+        if (cancelled || !st) return
+        if (Array.isArray(st.platforms) && st.platforms.length) setPlatforms(st.platforms)
+        setEngineInfo({
+          target: st.target || 'auto',
+          egoAvailable: !!st.egoAvailable,
+          egoPath: st.egoPath || null,
+          taskSpaceName: st.taskSpaceName || 'noeflare-publish',
+          connected: true,
+        })
+      } catch {
+        if (!cancelled) {
+          setEngineInfo(prev => ({ ...prev, connected: false }))
+        }
+      }
+    })()
+
+    return () => { cancelled = true }
+  }, [open, detail])
+
+  const liveClean = useMemo(() => stripCiteMarkers(body), [body])
+
+  async function handleAdapt() {
+    if (busyAdapt) return
+    setBusyAdapt(true)
+    setNotice(null)
+    try {
+      const res = await noe.request('publish.adapt', {
+        platformId,
+        workId: detail?.workId || targetWork?.hlink?.id || '',
+        spaceId: detail?.spaceId || targetWork?.hlink?.spaceId || targetWork?.spaceId || '',
+        title,
+        content: liveClean.cleaned,
+      })
+      if (res?.title !== undefined) setTitle(res.title)
+      const tagsLine = Array.isArray(res?.tags) && res.tags.length
+        ? '\n\n' + res.tags.map(t => `#${String(t).replace(/^#+/, '')}`).join(' ')
+        : ''
+      if (res?.text) setBody(String(res.text).trim() + tagsLine)
+      setNotice({ type: 'ok', text: `Noe 已按「${activePlatform.name}」风格改写完成（${res?.model || '默认模型'}）。` })
+    } catch (e) {
+      setNotice({ type: 'error', text: e?.message || '智能改写失败，请检查模型供应商设置' })
+    } finally {
+      setBusyAdapt(false)
+    }
+  }
+
+  async function handleGenerateLongImage() {
+    if (busyImage) return
+    const host = getPluginHost()
+    const w = targetWork || host.works.current()
+    if (!w) {
+      setNotice({ type: 'error', text: '当前没有可生成长图的文稿' })
+      return
+    }
+    setBusyImage(true)
+    setNotice(null)
+    try {
+      const res = await runExportDocument(w, 'png', { silent: true })
+      if (res?.cancelled) return
+      if (!res?.ok || !res?.filePath) {
+        setNotice({ type: 'error', text: '长图生成失败或已取消' })
+        return
+      }
+      setImages(prev => (prev.includes(res.filePath) ? prev : [...prev, res.filePath]))
+      setNotice({ type: 'ok', text: '已生成高清长图并加入配图列表。' })
+    } catch (e) {
+      setNotice({ type: 'error', text: e?.message || '生成长图失败' })
+    } finally {
+      setBusyImage(false)
+    }
+  }
+
+  async function handleDispatch() {
+    if (busyDispatch) return
+    const t = stripCiteMarkers(title)
+    const b = stripCiteMarkers(body)
+    if (!t.cleaned && !b.cleaned) {
+      setNotice({ type: 'error', text: '请先填写标题或正文' })
+      return
+    }
+    setBusyDispatch(true)
+    setNotice(null)
+    try {
+      const res = await noe.request('publish.dispatch', {
+        platformId,
+        title: t.cleaned,
+        markdown: b.cleaned,
+        text: b.cleaned,
+        images,
+      })
+      const engineLabel = res?.engine === 'ego' ? 'ego lite' : '内置浏览器'
+      setNotice({
+        type: res?.needsLogin ? 'warn' : 'ok',
+        text: res?.message || `已发送到 ${engineLabel} 填充「${activePlatform.name}」草稿（不会自动点击发布按钮）。`,
+      })
+      toast(res?.message || `已发送到 ${engineLabel}`)
+    } catch (e) {
+      setNotice({ type: 'error', text: e?.message || '发送到浏览器失败，请确认发布服务已就绪' })
+    } finally {
+      setBusyDispatch(false)
+    }
+  }
+
+  const engineHint = engineInfo.target === 'builtin'
+    ? '内置浏览器（剪贴板兜底）'
+    : (engineInfo.egoAvailable ? `ego lite 优先（${engineInfo.taskSpaceName}）` : '内置浏览器兜底（未检测到 ego lite）')
+
+  return (
+    <Dialog.Root open={open} onOpenChange={v => { if (!v) onClose() }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="nf-radix-backdrop" />
+        <Dialog.Content className="nf-radix-dialog nf-settings-dialog" style={{ width: 'min(680px, 94vw)' }}>
+          <div className="nf-sd-head">
+            <div className="nf-sd-title-wrap">
+              <Globe size={18} style={{ color: 'var(--point)', flex: 'none' }} />
+              <div>
+                <Dialog.Title className="nf-sd-title">多平台半自动分发</Dialog.Title>
+                <div className="nf-sd-sub">通道：{engineHint} · 仅填充草稿，不会替你点击最终发布按钮</div>
+              </div>
+            </div>
+            <Dialog.Close asChild>
+              <button type="button" className="nf-sd-close" aria-label="关闭"><X size={16} /></button>
+            </Dialog.Close>
+          </div>
+
+          <div className="nf-sd-body" style={{ gap: 12 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }} role="tablist" aria-label="目标平台">
+              {platforms.map(p => {
+                const active = p.id === platformId
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => { setPlatformId(p.id); setNotice(null) }}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: 9,
+                      fontSize: 12.5,
+                      fontWeight: active ? 600 : 500,
+                      border: `1px solid ${active ? 'var(--point-border)' : 'var(--line)'}`,
+                      background: active ? 'var(--point-soft)' : 'var(--paper)',
+                      color: active ? 'var(--point)' : 'var(--ink)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {p.name}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span>{activePlatform.description}</span>
+              {(removedMarkers > 0 || liveClean.removedCount > 0) && (
+                <span style={{ color: 'var(--ok-fg)', background: 'var(--ok-bg)', borderRadius: 999, padding: '2px 8px', fontSize: 11, flex: 'none' }}>
+                  已剥离 {removedMarkers + liveClean.removedCount} 处引用标记
+                </span>
+              )}
+            </div>
+
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12, color: 'var(--muted)' }}>
+              <span>标题{activePlatform.id === 'x' || activePlatform.id === 'weibo' ? '（该平台可选）' : ''}</span>
+              <input
+                value={title}
+                onChange={e => setTitle(e.target.value)}
+                placeholder="输入分发标题…"
+              />
+            </label>
+
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12, color: 'var(--muted)' }}>
+              <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>正文预览与编辑（已自动清理 [@q-…] 标记）</span>
+                <span style={{ fontVariantNumeric: 'tabular-nums', color: liveClean.cleaned.length > activePlatform.maxLength ? 'var(--point)' : 'var(--faint)' }}>
+                  {liveClean.cleaned.length} / {activePlatform.maxLength}
+                </span>
+              </span>
+              <textarea
+                rows={9}
+                value={body}
+                onChange={e => setBody(e.target.value)}
+                placeholder="正文内容…"
+                style={{ fontFamily: 'inherit', fontSize: 13 }}
+              />
+            </label>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <button
+                type="button"
+                className="nf-btn-soft"
+                onClick={handleAdapt}
+                disabled={busyAdapt || busyDispatch}
+              >
+                {busyAdapt ? <Loader2 size={13} className="nf-spin" /> : <Sparkles size={13} />}
+                <span>Noe 智能生成短图文</span>
+              </button>
+              <button
+                type="button"
+                className="nf-btn-soft"
+                onClick={handleGenerateLongImage}
+                disabled={busyImage || busyDispatch}
+              >
+                {busyImage ? <Loader2 size={13} className="nf-spin" /> : <ImageIcon size={13} />}
+                <span>生成文章长图作为配图</span>
+              </button>
+            </div>
+
+            {images.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {images.map(imgPath => {
+                  const name = String(imgPath).split(/[\\/]/).pop() || imgPath
+                  return (
+                    <span
+                      key={imgPath}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        fontSize: 11.5,
+                        padding: '3px 8px',
+                        borderRadius: 999,
+                        background: 'var(--pale)',
+                        border: '1px solid var(--line-soft)',
+                        color: 'var(--ink)',
+                      }}
+                    >
+                      <ImageIcon size={11} />
+                      <span>{name}</span>
+                      <button
+                        type="button"
+                        aria-label="移除配图"
+                        onClick={() => setImages(prev => prev.filter(x => x !== imgPath))}
+                        style={{ display: 'inline-flex', color: 'var(--muted)', padding: 0, cursor: 'pointer' }}
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  )
+                })}
+              </div>
+            )}
+
+            {notice && (
+              <div
+                role="status"
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                  padding: '8px 11px',
+                  borderRadius: 9,
+                  fontSize: 12.5,
+                  lineHeight: 1.5,
+                  background: notice.type === 'error' ? 'var(--point-soft)' : (notice.type === 'warn' ? 'var(--pale)' : 'var(--ok-bg)'),
+                  color: notice.type === 'error' ? 'var(--point)' : (notice.type === 'warn' ? 'var(--ink)' : 'var(--ok-fg)'),
+                  border: `1px solid ${notice.type === 'error' ? 'var(--point-border)' : 'var(--line-soft)'}`,
+                }}
+              >
+                {notice.type === 'error' ? <AlertCircle size={14} style={{ marginTop: 2, flex: 'none' }} /> : <CheckCircle2 size={14} style={{ marginTop: 2, flex: 'none' }} />}
+                <span>{notice.text}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="nf-sd-foot" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 20px 16px', borderTop: '1px solid var(--line-soft)' }}>
+            <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+              填充后请手动核对排版与配图，由你本人点击发布
+            </span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" className="nf-btn-soft" onClick={onClose}>取消</button>
+              <button
+                type="button"
+                className="nf-btn-soft accent"
+                onClick={handleDispatch}
+                disabled={busyDispatch}
+              >
+                {busyDispatch ? <Loader2 size={13} className="nf-spin" /> : <Send size={13} />}
+                <span>发送到浏览器填充</span>
+              </button>
+            </div>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+}
+
+function PublishCenterHost() {
+  const [state, setState] = useState({ open: false, detail: null })
+
+  useEffect(() => {
+    const onOpen = e => setState({ open: true, detail: e?.detail || {} })
+    window.addEventListener('open-publish-modal', onOpen)
+    return () => window.removeEventListener('open-publish-modal', onOpen)
+  }, [])
+
+  return (
+    <PublishCenterModal
+      open={state.open}
+      detail={state.detail}
+      onClose={() => setState({ open: false, detail: null })}
+    />
+  )
+}
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__nfPublishHostMounted) {
+  window.__nfPublishHostMounted = true
+  const mount = () => {
+    if (document.getElementById('nf-publish-modal-root')) return
+    const el = document.createElement('div')
+    el.id = 'nf-publish-modal-root'
+    document.body.appendChild(el)
+    createRoot(el).render(<PublishCenterHost />)
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', mount, { once: true })
+  } else {
+    mount()
+  }
+}
