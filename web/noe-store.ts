@@ -1028,11 +1028,12 @@ function finish(r: NoeRecord, ev: any): void {
       : ev.reason === 'limit'
         ? '已到达本轮处理上限。'
         : ''
-  if (r.swarmState) {
+  if (r.swarmState && (r.swarmState.runId === ev.runId || (!r.swarmState.runId && r.swarmState.status === 'running'))) {
     const now = Date.now()
     const failed = ev.reason === 'error'
     r.swarmState = {
       ...r.swarmState,
+      runId: r.swarmState.runId || ev.runId || '',
       status: failed ? 'error' : 'done',
       updatedAt: now,
       tasks: r.swarmState.tasks.map(t =>
@@ -1070,21 +1071,28 @@ function runEvent(kind: string, ev: any): void {
     if (startedMode === 'swarm') {
       const now = ev.ts || Date.now()
       const existing = r.swarmState
+      const reuseExisting = !!(
+        existing &&
+        (existing.runId === ev.runId || (!existing.runId && existing.status === 'running'))
+      )
+      const lastUserEv = [...(r.events || [])].reverse().find((e: any) => e?.type === 'user' && e.text)
+      const nextGoal = (reuseExisting && existing?.goal)
+        || cleanUserGoalText(r.pendingText || lastUserEv?.text || '')
+        || r.summary?.title
+        || '蜂巢并行协同'
       r.swarmState = {
-        goal: existing?.goal || cleanUserGoalText(r.pendingText || '') || r.summary?.title || '蜂巢并行协同',
+        goal: nextGoal,
         workMode: 'swarm',
         runId: ev.runId || '',
         status: 'running',
-        startedAt: existing?.startedAt || now,
+        startedAt: (reuseExisting && existing?.startedAt) ? existing.startedAt : now,
         updatedAt: now,
-        tasks: existing && existing.runId === ev.runId ? existing.tasks : [],
-        feed: existing && existing.runId === ev.runId ? existing.feed : [],
+        tasks: reuseExisting && existing ? existing.tasks : [],
+        feed: reuseExisting && existing ? existing.feed : [],
       }
       if (String(ev.spaceId || '').startsWith('partner:')) {
         signal('swarm-dock-auto-open', { spaceId: ev.spaceId, sessionId: ev.sessionId, reason: 'started' })
       }
-    } else if (r.swarmState && r.swarmState.runId !== ev.runId && startedMode) {
-      r.swarmState = { ...r.swarmState, workMode: startedMode, runId: ev.runId || '' }
     }
     load(r).then(() => {
       r.pendingText = ''
@@ -1126,9 +1134,20 @@ function runEvent(kind: string, ev: any): void {
     const roleName = String(ev.roleName || '')
     const status: 'running' | 'done' | 'error' =
       ev.status === 'done' ? 'done' : ev.status === 'error' ? 'error' : 'running'
-    const taskTitle = String(ev.task || ev.summary || ev.step || '专职协同子任务').trim()
-    const stepText = String(ev.step || '').trim()
-    const summaryText = String(ev.summary || stepText || taskTitle).trim()
+    const rawStepNum = typeof ev.step === 'number' && Number.isFinite(ev.step) && ev.step > 0
+      ? Math.floor(ev.step)
+      : (typeof ev.step === 'string' && /^\d+$/.test(ev.step.trim()) ? Math.max(0, parseInt(ev.step.trim(), 10)) : 0)
+    const rawStepLabel = typeof ev.step === 'string' && !/^\d+$/.test(ev.step.trim()) ? ev.step.trim() : ''
+    const rawSummary = String(ev.summary || '').trim()
+    const taskTitle = String(ev.task || rawSummary || rawStepLabel || '专职协同子任务').trim()
+    const summaryText = rawSummary || rawStepLabel || (status === 'done' ? '已完成' : status === 'error' ? '执行失败' : taskTitle)
+    const stepDisplay = status === 'done'
+      ? '已完成'
+      : status === 'error'
+        ? '执行失败'
+        : rawSummary
+          ? (rawStepNum > 0 ? `第 ${rawStepNum} 步 · ${rawSummary}` : rawSummary)
+          : (rawStepLabel || (rawStepNum > 0 ? `第 ${rawStepNum} 步` : '执行中'))
     const artifactsCount = typeof ev.artifactsCount === 'number' && Number.isFinite(ev.artifactsCount)
       ? Math.max(0, ev.artifactsCount)
       : 0
@@ -1139,14 +1158,17 @@ function runEvent(kind: string, ev: any): void {
           subagentId: subId,
           role,
           roleName,
-          step: stepText,
+          step: rawStepNum || rawStepLabel || '',
           status,
           summary: summaryText,
         }
-    if (summaryText) r.activity = summaryText
+    if (rawSummary || rawStepLabel) r.activity = rawSummary || rawStepLabel
 
     const prevSwarm = r.swarmState
-    const sameRun = !!(prevSwarm && (!prevSwarm.runId || prevSwarm.runId === ev.runId))
+    const sameRun = !!(
+      prevSwarm &&
+      (prevSwarm.runId === ev.runId || (!prevSwarm.runId && prevSwarm.status === 'running'))
+    )
     const baseTasks = sameRun ? [...prevSwarm.tasks] : []
     const baseFeed = sameRun ? [...prevSwarm.feed] : []
     const idx = baseTasks.findIndex(t => t.subagentId === subId)
@@ -1157,7 +1179,7 @@ function runEvent(kind: string, ev: any): void {
         role,
         roleName,
         task: taskTitle,
-        step: stepText || (status === 'done' ? '已完成' : '执行中'),
+        step: stepDisplay,
         status,
         summary: summaryText,
         startedAt: Number(ev.startedAt || now),
@@ -1171,9 +1193,9 @@ function runEvent(kind: string, ev: any): void {
         role: role || prevTask.role,
         roleName: roleName || prevTask.roleName,
         task: ev.task ? String(ev.task).trim() : prevTask.task,
-        step: stepText || (status === 'done' ? '已完成' : status === 'error' ? '执行失败' : prevTask.step),
+        step: stepDisplay || prevTask.step,
         status,
-        summary: summaryText || prevTask.summary,
+        summary: rawSummary || rawStepLabel || prevTask.summary,
         updatedAt: now,
         artifactsCount: Math.max(prevTask.artifactsCount, artifactsCount),
       }
@@ -1183,7 +1205,7 @@ function runEvent(kind: string, ev: any): void {
       status === 'done' ? 'done'
         : status === 'error' ? 'error'
           : isNewTask ? 'dispatch' : 'step'
-    const entryText = entryKind === 'dispatch' ? taskTitle : (summaryText || stepText || taskTitle)
+    const entryText = entryKind === 'dispatch' ? taskTitle : (rawSummary || stepDisplay || taskTitle)
     const lastEntry = baseFeed[baseFeed.length - 1]
     if (!lastEntry || lastEntry.subagentId !== subId || lastEntry.kind !== entryKind || lastEntry.text !== entryText) {
       baseFeed.push({
@@ -1200,7 +1222,7 @@ function runEvent(kind: string, ev: any): void {
 
     const modeFromEv: WorkMode = ev.workMode
       ? normalizeWorkMode(ev.workMode)
-      : (baseTasks.length >= 2 ? 'swarm' : (prevSwarm?.workMode || 'subagent'))
+      : (baseTasks.length >= 2 ? 'swarm' : ((sameRun && prevSwarm?.workMode) ? prevSwarm.workMode : 'subagent'))
     const anyRunning = baseTasks.some(t => t.status === 'running')
     const lastUserEv = [...(r.events || [])].reverse().find((e: any) => e?.type === 'user' && e.text)
     const fallbackGoal = cleanUserGoalText(r.pendingText || lastUserEv?.text || '') || r.summary?.title || '多工位协同任务'
@@ -1208,7 +1230,7 @@ function runEvent(kind: string, ev: any): void {
     r.swarmState = {
       goal: (sameRun && prevSwarm?.goal) ? prevSwarm.goal : fallbackGoal,
       workMode: modeFromEv,
-      runId: ev.runId || prevSwarm?.runId || '',
+      runId: ev.runId || (sameRun ? prevSwarm?.runId : '') || '',
       status: anyRunning ? 'running' : (baseTasks.every(t => t.status === 'error') ? 'error' : 'done'),
       startedAt: (sameRun && prevSwarm?.startedAt) ? prevSwarm.startedAt : Number(ev.startedAt || now),
       updatedAt: now,

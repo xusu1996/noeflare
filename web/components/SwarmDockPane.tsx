@@ -167,6 +167,9 @@ export function SwarmDockPane({ spaceId, sessionId, partnerName = 'Noe' }: Swarm
                 <div className="nf-swarm-card-list">
                   {runningTasks.map(t => {
                     const roleMeta = resolveSubagentRole(t.role, t.roleName)
+                    const liveStepText = /^\d+$/.test(String(t.step || '').trim())
+                      ? (t.summary ? `第 ${t.step} 步 · ${t.summary}` : `第 ${t.step} 步`)
+                      : (t.step || t.summary)
                     return (
                       <div key={t.subagentId} className="nf-swarm-task-card is-running">
                         <div className="nf-swarm-task-top">
@@ -175,8 +178,8 @@ export function SwarmDockPane({ spaceId, sessionId, partnerName = 'Noe' }: Swarm
                           <span className="nf-swarm-task-time">{formatClock(t.updatedAt)}</span>
                         </div>
                         <div className="nf-swarm-task-title">{t.task}</div>
-                        {(t.step || t.summary) && (
-                          <div className="nf-swarm-task-step">{t.step || t.summary}</div>
+                        {liveStepText && (
+                          <div className="nf-swarm-task-step">{liveStepText}</div>
                         )}
                       </div>
                     )
