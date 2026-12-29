@@ -132,7 +132,7 @@ export function UpdateModal({
               </div>
             )}
 
-            {(readyToInstall || downloaded) && !downloading && !staging && (
+            {(readyToInstall || downloaded) && !downloading && !staging && !state.error && (
               <div className="nf-update-ready-tip">
                 {readyTip}
               </div>
@@ -164,7 +164,16 @@ export function UpdateModal({
               >
                 稍后
               </button>
-              {state.asset?.url ? (
+              {state.error && !readyToInstall && !isAuto ? (
+                <button
+                  type="button"
+                  className="nf-btn-pill-primary"
+                  onClick={() => d.openUpdateRelease?.()}
+                >
+                  <ExternalLink size={13} />
+                  <span>前往发布页下载</span>
+                </button>
+              ) : state.asset?.url ? (
                 <button
                   type="button"
                   className="nf-btn-pill-primary"

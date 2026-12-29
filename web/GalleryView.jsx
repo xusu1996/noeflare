@@ -466,7 +466,7 @@ function CorpusInspectDialog({ q, refs, allTags, onClose }) {
                 d.toChat(d.corpus.find(item => item.id === q.id) || q)
               }}
             >
-              <IconNoeSpark size={13} />问 Noe
+              <IconNoeSpark size={13} />问 Susie
             </button>
             <div className="nf-inspect-foot-right">
               <button type="button" className="soft" disabled={busy} onClick={onClose}>取消</button>

@@ -6,7 +6,7 @@ import {
   FilePlus2, Shield, Brain, FolderOpen, Layers,
   Check, Undo2, TriangleAlert, Plug
 } from 'lucide-react'
-import { IconCorpus } from './AppIcon.jsx'
+import { IconNoeSpark, IconCorpus } from './AppIcon.jsx'
 import { BrandMark } from './BrandMark.jsx'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'

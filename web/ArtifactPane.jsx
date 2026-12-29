@@ -229,7 +229,7 @@ function SingleArtifactTab({ tab, isActive, onBack }) {
         )}
 
         <button type="button" className="nf-art-btn" onClick={handleAskNoe} title="将此文件送给 Noe 分析">
-          <IconNoeSpark size={12} /><span>问 Noe</span>
+          <IconNoeSpark size={12} /><span>问 Susie</span>
         </button>
 
         <button type="button" className="nf-icon-btn" title="刷新预览" onClick={() => setRev(Date.now())}>
