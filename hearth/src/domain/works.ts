@@ -4,6 +4,7 @@ import {join, dirname, basename} from 'node:path'
 import {fail} from '../core/errors.ts'
 import {atomicWrite, exists, sha, uuid, validName, sanitizeFileStem, KeyedMutex, withFileLock, now} from '../core/util.ts'
 import {FrontMatter, splitFrontMatter, joinFrontMatter, toBlocks, titleOf, type Block} from './markdown.ts'
+import {isDefaultHomeSpace, type StorageSlots} from './storage-slots.ts'
 
 declare module 'cordis' {
   interface Context {
@@ -64,6 +65,15 @@ export function parseWorkFile(rel: string, text: string): WorkMeta & {body: stri
 
 const sanitize = (title: string) => sanitizeFileStem(title, '未命名', 80)
 
+function defaultHomeWorkFolder(kind: WorkKind, title: string): string {
+  const cleanTitle = title.trim()
+  if (/^(AGENTS|NOEFLARE)$/i.test(cleanTitle)) return ''
+  if (kind === 'image_text') return '作品/图文'
+  if (kind === 'video' || kind === 'script') return '作品/视频'
+  if (kind === 'short_post') return '作品/短文'
+  return '作品/文章'
+}
+
 /**
  * Works are Markdown files inside a Space. The file is the single source of
  * truth for the text; every kernel write is version-checked, atomic, and
@@ -111,14 +121,23 @@ export class Works extends Service {
   }
 
   async create(spaceId: string, input: {title: string, kind?: WorkKind, folder?: string, body?: string, parent?: string, topic?: string, status?: WorkStatus}) {
-    const folder = (input.folder || '').replace(/^\/+|\/+$/g, '')
+    let folder = (input.folder || '').replace(/^\/+|\/+$/g, '')
     if (folder && !folder.split('/').every(validName)) fail('E_INVALID', '文件夹名称无效')
     const title = (input.title || '').trim() || '未命名'
+    const resolvedKind: WorkKind = input.kind || 'article'
+    if (!folder) {
+      const spaceRoot = await this.ctx.spaces.root(spaceId)
+      const slots = this.ctx.get('storageSlots') as StorageSlots | undefined
+      const isHome = slots ? slots.isDefaultHomeSpace(spaceRoot) : isDefaultHomeSpace(spaceRoot)
+      if (isHome) {
+        folder = defaultHomeWorkFolder(resolvedKind, title)
+      }
+    }
     const base = sanitize(title)
     const id = 'w-' + uuid().replace(/-/g, '').slice(0, 12)
     const front = new FrontMatter()
     front.set('id', id)
-    front.set('kind', input.kind || 'article')
+    front.set('kind', resolvedKind)
     front.set('status', input.status || 'draft')
     if (input.topic) front.set('topic', input.topic)
     if (input.parent) front.set('parent', input.parent)

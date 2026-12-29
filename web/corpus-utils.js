@@ -1,25 +1,13 @@
 /**
- * Shared Corpus Filtering, Formatting & Highlighting Utilities (web/corpus-utils.js)
+ * Shared Raw Materials ("原料库") & Works Library Filtering, Formatting & Highlighting Utilities (web/corpus-utils.js)
  *
  * Used by both `CorpusDrawer.jsx` (right-side drawer) and `GalleryView.jsx`
- * (full-screen corpus library) to eliminate duplicate formatting and filter logic.
+ * (full-screen raw materials & works library) to eliminate duplicate formatting and filter logic.
  */
 
-export const CORPUS_FILTERS = {
-  '全部': () => true,
-  '有备注': q => !!q.note?.trim(),
-  '屏幕捕捉': q => ['screen', 'image'].includes(q.sourceType),
-  '网页': q => q.sourceType === 'web',
-  'AI 对话': q => q.sourceType === 'ai',
-  '手动': q => q.sourceType === 'manual',
-}
-
-export const CORPUS_FIELDS = [
-  'text', 'context', 'source', 'sourceType',
-  'originApp', 'originBundleID', 'originTitle', 'originUrl',
-  'createdAt', 'form', 'topic', 'tags',
-  'mediaType', 'media',
-]
+const AUDIO_EXT_RE = /\.(mp3|wav|m4a|flac|aac|ogg|opus)$/i
+const IMAGE_EXT_RE = /\.(png|jpg|jpeg|webp|gif|svg|avif|bmp)$/i
+const VIDEO_EXT_RE = /\.(mp4|mov|webm|m4v|mkv)$/i
 
 export const WORK_CATEGORIES = [
   ['all', '全部'],
@@ -27,6 +15,7 @@ export const WORK_CATEGORIES = [
   ['image_text', '图文'],
   ['video', '视频'],
   ['short_post', '短文'],
+  ['series', '系列'],
 ]
 
 export function workCategoryOf(kind) {
@@ -48,25 +37,68 @@ export function workCategoryLabel(kind) {
 
 export const CORPUS_MEDIA_TYPES = [
   ['all', '全部'],
-  ['text', '短内容'],
-  ['image', '图片'],
-  ['video', '短视频'],
+  ['text', '语料'],
+  ['image', '图料'],
+  ['video', '视频'],
+  ['audio', '音频'],
+  ['other', '其他'],
 ]
 
 export function getCorpusMediaType(q) {
   const t = q?.mediaType
-  if (t === 'image' || t === 'video' || t === 'text') return t
+  if (t === 'image' || t === 'video' || t === 'audio' || t === 'other' || t === 'text') return t
   const mime = String(q?.media?.mime || '').toLowerCase()
   if (mime.startsWith('video/')) return 'video'
   if (mime.startsWith('image/')) return 'image'
+  if (mime.startsWith('audio/')) return 'audio'
+  const cand = String(q?.media?.relPath || q?.media?.fileName || q?.media?.externalUrl || '').split(/[?#]/)[0]
+  if (cand) {
+    if (AUDIO_EXT_RE.test(cand)) return 'audio'
+    if (IMAGE_EXT_RE.test(cand)) return 'image'
+    if (VIDEO_EXT_RE.test(cand)) return 'video'
+    if (/\.[a-z0-9][a-z0-9._-]{0,15}$/i.test(cand) && (q?.media?.relPath || q?.media?.fileName)) return 'other'
+  }
+  if (q?.media?.relPath) return 'other'
   return 'text'
 }
 
 export function corpusMediaLabel(type) {
-  if (type === 'image') return '图片'
-  if (type === 'video') return '短视频'
-  return '短内容'
+  if (type === 'image') return '图料'
+  if (type === 'video') return '视频'
+  if (type === 'audio') return '音频'
+  if (type === 'other') return '其他'
+  return '语料'
 }
+
+export function corpusFileExtBadge(q) {
+  const cand = String(q?.media?.fileName || q?.media?.relPath || q?.media?.externalUrl || '').split(/[?#]/)[0]
+  const m = cand.match(/\.([a-z0-9]{1,8})$/i)
+  if (m) return m[1].toUpperCase()
+  const mime = String(q?.media?.mime || '').toLowerCase()
+  if (mime.includes('pdf')) return 'PDF'
+  if (mime.includes('html')) return 'HTML'
+  if (mime.includes('json')) return 'JSON'
+  if (mime.includes('markdown')) return 'MD'
+  if (mime.includes('audio')) return 'AUDIO'
+  return 'FILE'
+}
+
+export const CORPUS_FILTERS = {
+  '全部': () => true,
+  '语料': q => getCorpusMediaType(q) === 'text',
+  '图料': q => getCorpusMediaType(q) === 'image',
+  '视频': q => getCorpusMediaType(q) === 'video',
+  '音频': q => getCorpusMediaType(q) === 'audio',
+  '其他': q => getCorpusMediaType(q) === 'other',
+  '有备注': q => !!q.note?.trim(),
+}
+
+export const CORPUS_FIELDS = [
+  'text', 'context', 'source', 'sourceType',
+  'originApp', 'originBundleID', 'originTitle', 'originUrl',
+  'createdAt', 'form', 'topic', 'tags',
+  'mediaType', 'media',
+]
 
 export function formatDuration(sec) {
   const n = Number(sec)
@@ -141,11 +173,14 @@ export function formatCorpusDateGroup(ts) {
 
 export function formatCorpusOriginLabel(q) {
   if (!q) return '本地'
-  if (q.source === '屏幕摘录' || q.source === '燃料捕捉' || q.source === '语料捕捉') return '屏幕捕捉'
+  if (q.source === '屏幕摘录' || q.source === '燃料捕捉' || q.source === '语料捕捉' || q.source === '原料捕捉') return '屏幕捕捉'
   return q.source || q.originApp || ({
     web: '网页',
     ai: 'AI 对话',
-    image: '图片识字',
+    image: '图料录入',
+    video: '视频原料',
+    audio: '音频原料',
+    file: '本地文件',
     screen: '屏幕捕捉',
     manual: '手动录入',
   }[q.sourceType]) || '本地'
@@ -154,12 +189,15 @@ export function formatCorpusOriginLabel(q) {
 export function formatCorpusOriginFull(q) {
   const kindFallback = {
     screen: '屏幕捕捉',
-    image: '图片识字',
+    image: '图料录入',
+    video: '视频原料',
+    audio: '音频原料',
+    file: '本地文件',
     web: '网页',
     ai: 'AI 对话',
     manual: '手动录入',
-  }[q?.sourceType] || '本地语料'
-  const rawSrc = q?.source === '屏幕摘录' || q?.source === '燃料捕捉' || q?.source === '语料捕捉'
+  }[q?.sourceType] || '本地原料'
+  const rawSrc = q?.source === '屏幕摘录' || q?.source === '燃料捕捉' || q?.source === '语料捕捉' || q?.source === '原料捕捉'
     ? kindFallback
     : (q?.source?.trim() || q?.originApp?.trim() || kindFallback)
   const title = q?.originTitle?.trim() || ''
@@ -170,8 +208,8 @@ export function formatCorpusOriginFull(q) {
 export function canJumpCorpusOrigin(q, isNative) {
   if (!q) return false
   const app = q.originBundleID || q.originApp || (
-    q.sourceType !== 'image' &&
-    !['燃料捕捉', '屏幕摘录', '手动录入', 'AI 对话', '网页阅读', '本地摘录'].includes(q.source) &&
+    !['image', 'video', 'audio', 'file'].includes(q.sourceType) &&
+    !['燃料捕捉', '屏幕摘录', '语料捕捉', '原料捕捉', '手动录入', 'AI 对话', '网页阅读', '本地摘录', '文件夹自动收录'].includes(q.source) &&
     q.source
   )
   return !!(q.originUrl || (isNative && app))

@@ -5,6 +5,7 @@ import {basename, isAbsolute, join, parse, relative, resolve, sep} from 'node:pa
 import {homedir} from 'node:os'
 import {fail} from '../core/errors.ts'
 import {exists, readJSON, writeJSON, shortId, now, safeResolve, KeyedMutex} from '../core/util.ts'
+import {isDefaultHomeSpace, type StorageSlots} from './storage-slots.ts'
 
 declare module 'cordis' {
   interface Context {
@@ -107,6 +108,10 @@ export class Spaces extends Service {
   }
 
   private get registryPath() { return join(this.dataDir, 'spaces.json') }
+  private isHomeSpacePath(spacePath: string): boolean {
+    const slots = this.ctx.get('storageSlots') as StorageSlots | undefined
+    return slots ? slots.isDefaultHomeSpace(spacePath) : isDefaultHomeSpace(spacePath)
+  }
   private partnerRoot(id: string) { return join(this.dataDir, 'partners', id.slice(8)) }
   private workbenchRoot() { return join(this.dataDir, 'workbench') }
   private sandboxesRoot() { return join(this.dataDir, 'sandboxes') }
@@ -420,6 +425,7 @@ export class Spaces extends Service {
   /** Walk the space for text documents. Hidden folders and private state are skipped. */
   async scan(id: string): Promise<ScannedFile[]> {
     const root = await this.root(id)
+    const isHome = this.isHomeSpacePath(root)
     const out: ScannedFile[] = []
     const walk = async (dir: string, depth: number) => {
       if (depth > 8 || out.length >= SCAN_LIMIT) return
@@ -429,6 +435,7 @@ export class Spaces extends Service {
         if (e.name.startsWith('.')) continue
         const full = join(dir, e.name)
         if (e.isDirectory()) {
+          if (depth === 0 && isHome && e.name === '原料') continue
           if (!SKIP_DIRS.has(e.name)) await walk(full, depth + 1)
         } else if (e.isFile() && TEXT_EXT.test(e.name)) {
           const st = await stat(full).catch(() => null)
@@ -446,12 +453,14 @@ export class Spaces extends Service {
 
   async folders(id: string) {
     const root = await this.root(id)
+    const isHome = this.isHomeSpacePath(root)
     const out: string[] = []
     const walk = async (dir: string, depth: number) => {
       if (depth > 6) return
       const entries = await readdir(dir, {withFileTypes: true}).catch(() => [])
       for (const e of entries) {
         if (!e.isDirectory() || e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue
+        if (depth === 0 && isHome && e.name === '原料') continue
         const full = join(dir, e.name)
         out.push(relative(root, full).split(sep).join('/'))
         await walk(full, depth + 1)
@@ -504,6 +513,7 @@ export class Spaces extends Service {
         if (!rel) return
         const segs = rel.split(sep)
         if (segs.some(p => p.startsWith('.') || p === 'node_modules')) return
+        if (segs[0] === '原料' && this.isHomeSpacePath(r.path)) return
         const p = this.pendingChanges.get(r.id) || {timer: undefined as any, paths: new Set<string>()}
         p.paths.add(segs.join('/'))
         clearTimeout(p.timer)

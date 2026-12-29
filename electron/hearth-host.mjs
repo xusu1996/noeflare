@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import crypto from 'node:crypto'
 
@@ -33,10 +34,32 @@ export class HearthHost {
     return { cmd: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } }
   }
 
+  _syncStorageSlotRoots() {
+    try {
+      const defaultHome = resolve(join(homedir(), 'Documents', 'Susie'))
+      this.authorizedRoots.add(defaultHome)
+      for (const candidate of [join(this.dataDir, 'hearth', 'storage-slots.json'), join(this.dataDir, 'storage-slots.json')]) {
+        if (!existsSync(candidate)) continue
+        const raw = JSON.parse(readFileSync(candidate, 'utf8'))
+        if (typeof raw?.homeRoot === 'string' && isAbsolute(raw.homeRoot.trim())) {
+          this.authorizedRoots.add(resolve(raw.homeRoot.trim()))
+        }
+        if (raw?.overrides && typeof raw.overrides === 'object') {
+          for (const val of Object.values(raw.overrides)) {
+            if (typeof val === 'string' && isAbsolute(val.trim())) {
+              this.authorizedRoots.add(resolve(val.trim()))
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
   start() {
     if (this.child || this.stopping) return
     const hearthData = join(this.dataDir, 'hearth')
     mkdirSync(hearthData, { recursive: true })
+    this._syncStorageSlotRoots()
     const entry = join(this.rootDir, 'hearth', 'dist', 'hearth.mjs')
     const { cmd, env } = this._nodeExecutable()
     const child = spawn(cmd, [entry, 'serve', '--data-dir', hearthData, '--host-dir', this.dataDir], {
@@ -124,6 +147,7 @@ export class HearthHost {
   }
 
   defaultSpace(documentsDir) {
+    // Single top-level home root only; never pre-create empty `原料/` or `作品/` subfolders on boot.
     const target = join(documentsDir, 'Susie')
     mkdirSync(target, { recursive: true })
     return this._grant(target, '默认空间', false)
@@ -199,6 +223,13 @@ export class HearthHost {
       this.grants.delete(p)
       this.authorizedRoots.add(grant.path)
       params = { path: grant.path, name: grant.name, create: grant.create }
+    } else if (msg.method === 'corpus.setFolder' && typeof params.folderPath === 'string' && params.folderPath.trim()) {
+      const p = resolve(String(params.folderPath).trim())
+      const grant = this.grants.get(p)
+      if (!grant || grant.expires < Date.now()) throw new Error('请重新选择具体的原料库文件夹。')
+      this.grants.delete(p)
+      this.authorizedRoots.add(grant.path)
+      params = { folderPath: grant.path }
     }
     const kernelId = ++this.seq
     this.pending.set(kernelId, { pageId: msg.id, method: msg.method })

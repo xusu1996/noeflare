@@ -31,7 +31,7 @@ export function speakingStats(text: string, rate: number) {
 }
 
 /**
- * Cordis Vertical Plugin: Unified Corpus ("语料库") & Verbatim Citation Guard (`Cite`).
+ * Cordis Vertical Plugin: Unified Raw Materials Library ("原料库") & Verbatim Citation Guard (`Cite`).
  * Replaces legacy split `fuel.*` / `clips.json` architecture with a single canonical `corpus.*` surface.
  */
 export const corpusCitePlugin = {
@@ -58,17 +58,21 @@ export const corpusCitePlugin = {
       return ctx.corpus.batchTag({ids: p.ids, addTags: p.addTags, removeTags: p.removeTags})
     }
     const handleBacklinks = (p: any) => ctx.corpus.backlinks(str(p.spaceId, 'spaceId'), str(p.qid || p.ref, 'qid'))
+    const handleStorageInfo = () => ctx.corpus.storageInfo()
+    const handleSetFolder = (p: any) => ctx.corpus.setFolder(p?.folderPath ?? null)
 
-    m('corpus.list', handleList, '分页列出与筛选语料库')
-    m('corpus.get', handleGet, '按 ID 或 [@q-…] 读取单条语料')
-    m('corpus.search', handleSearch, '在语料库中按关键词与二元分词检索')
-    m('corpus.add', handleAdd, '向统一语料库新增一条语料')
-    m('corpus.saveMedia', handleSaveMedia, '保存图片或短视频语料媒体到 corpus-media 目录')
-    m('corpus.update', handleUpdate, '更新语料原文、主题标签或备注')
-    m('corpus.remove', handleRemove, '从语料库删除一条语料')
-    m('corpus.batchRemove', handleBatchRemove, '批量删除多条语料')
-    m('corpus.batchTag', handleBatchTag, '批量增删多条语料的标签')
-    m('corpus.backlinks', handleBacklinks, '反查某条语料被当前空间哪些文稿引用')
+    m('corpus.list', handleList, '分页列出与筛选原料库')
+    m('corpus.get', handleGet, '按 ID 或 [@q-…] 读取单条原料')
+    m('corpus.search', handleSearch, '在原料库中按关键词与二元分词检索')
+    m('corpus.add', handleAdd, '向统一原料库新增一条原料')
+    m('corpus.saveMedia', handleSaveMedia, '保存图料、视频、音频或其他文件到原料库目录')
+    m('corpus.update', handleUpdate, '更新原料原文、主题标签或备注')
+    m('corpus.remove', handleRemove, '从原料库删除一条原料')
+    m('corpus.batchRemove', handleBatchRemove, '批量删除多条原料')
+    m('corpus.batchTag', handleBatchTag, '批量增删多条原料的标签')
+    m('corpus.backlinks', handleBacklinks, '反查某条原料被当前空间哪些文稿引用')
+    m('corpus.storageInfo', handleStorageInfo, '获取原料库当前本地存储目录与默认状态')
+    m('corpus.setFolder', handleSetFolder, '设置或恢复默认原料库本地存储目录')
 
     // ---- cite.check RPC ----
     m('cite.check', async p => {
@@ -81,17 +85,17 @@ export const corpusCitePlugin = {
       name: 'corpus.list',
       plugin: 'plugin-corpus-cite',
       risk: 'read',
-      description: '分页列出作者全局语料库里的语料（带 qid、原文摘要、备注、来源、标签 tags/topic、媒体类型 mediaType、捕捉时间与当前空间被引用次数 usedCount）。可按 topic、tag、tags、sourceType、mediaType（text / image / video）或仅看有备注/未引用筛选。',
+      description: '分页列出作者全局原料库里的原料（带 qid、原文摘要、备注、来源、标签 tags/topic、媒体类型 mediaType、捕捉时间与当前空间被引用次数 usedCount）。可按 topic、tag、tags、sourceType、mediaType（text / image / video / audio / other）或仅看有备注/未引用筛选。',
       parameters: {
         type: 'object',
         properties: {
           topic: {type: 'string', description: '按主题标签筛选（模糊匹配任意标签）'},
           tag: {type: 'string', description: '按单个标签精确筛选'},
           tags: {type: 'array', items: {type: 'string'}, description: '按多个标签任一匹配筛选'},
-          sourceType: {type: 'string', description: 'screen / image / video / web / ai / manual / file'},
-          mediaType: {type: 'string', enum: ['text', 'image', 'video'], description: '按语料类型筛选：text（文字）/ image（图片）/ video（短视频）'},
-          hasNote: {type: 'boolean', description: '仅看有备注的语料'},
-          onlyUnused: {type: 'boolean', description: '仅看尚未被当前空间稿件引用的语料'},
+          sourceType: {type: 'string', description: 'screen / image / video / audio / web / ai / manual / file'},
+          mediaType: {type: 'string', enum: ['text', 'image', 'video', 'audio', 'other'], description: '按原料类型筛选：text（语料）/ image（图料）/ video（视频）/ audio（音频）/ other（其他）'},
+          hasNote: {type: 'boolean', description: '仅看有备注的原料'},
+          onlyUnused: {type: 'boolean', description: '仅看尚未被当前空间稿件引用的原料'},
           limit: {type: 'integer', minimum: 1, maximum: 100},
           offset: {type: 'integer', minimum: 0},
         },

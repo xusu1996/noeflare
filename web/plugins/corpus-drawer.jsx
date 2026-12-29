@@ -7,15 +7,15 @@ import { registerUIPlugin } from '../workbench/registry.js'
 
 registerUIPlugin({
   id: 'ui-plugin-corpus-drawer',
-  name: '统一语料库与抽屉',
-  description: '注册「语料库」导航、写作台右侧语料抽屉插槽、全屏语料总库视图、引用核查工具与对话轨迹入库徽章。',
+  name: '统一原料库与抽屉',
+  description: '注册「原料库」导航、写作台右侧原料抽屉插槽、全屏原料总库视图、引用核查工具与对话轨迹入库徽章。',
   slots: ['sidebar.nav', 'canvas.drawer', 'full.view', 'chat.trace', 'work.menu', 'editor.tool'],
   kernelPlugins: ['plugin-corpus-cite'],
   nav: [
-    { id: 'corpus', label: '语料库', order: 20, icon: IconCorpus, mode: 'corpus', matchModes: ['corpus'], countKey: 'corpus' },
+    { id: 'corpus', label: '原料库', order: 20, icon: IconCorpus, mode: 'corpus', matchModes: ['corpus'], countKey: 'corpus' },
   ],
   canvasDrawers: [
-    { id: 'corpus', label: '语料', icon: IconCorpus, component: CorpusDrawer },
+    { id: 'corpus', label: '原料', icon: IconCorpus, component: CorpusDrawer },
   ],
   fullViews: [
     { mode: 'corpus', component: GalleryView },
@@ -50,15 +50,15 @@ registerUIPlugin({
         <div key={idx} className={'nf-trow' + (s.ok ? '' : ' is-soft-err')}>
           <span className="nf-trow-ico"><IconCorpus size={13} /></span>
           <span className="nf-trow-main">
-            <span className="nf-trow-kind">语料库</span>
+            <span className="nf-trow-kind">原料库</span>
             <span className="nf-trow-sep">·</span>
-            <span className="nf-trow-desc">{s.summary || '已收录至语料库'}</span>
+            <span className="nf-trow-desc">{s.summary || '已收录至原料库'}</span>
           </span>
         </div>
       ),
     },
   ],
   commands: [
-    { id: 'corpus.search', label: '检索语料', shortcut: fmtShortcut('⌥⇧L'), onRun: wb => wb.focusCorpusSearch?.() },
+    { id: 'corpus.search', label: '检索原料', shortcut: fmtShortcut('⌥⇧L'), onRun: wb => wb.focusCorpusSearch?.() },
   ],
 })

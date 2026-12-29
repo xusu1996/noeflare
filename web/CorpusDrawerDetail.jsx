@@ -4,6 +4,7 @@ import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { used } from './editor.js'
 import { M, animateEnter, animateExit, cancelAnim } from './motion.js'
+import { fileManagerName } from './platform.js'
 import { buildLocalPreviewUrl } from './ArtifactPane.jsx'
 import {
   formatCorpusTime,
@@ -14,8 +15,16 @@ import {
   getCorpusTags,
   normalizeCorpusTags,
   getCorpusMediaType,
+  corpusFileExtBadge,
   formatDuration,
 } from './corpus-utils.js'
+
+function formatFileBytes(bytes) {
+  if (!bytes) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
 
 export function HighlightText({ value, term, context = false }) {
   const segs = splitHighlightSegments(value, term, context)
@@ -163,7 +172,7 @@ export function CorpusEditDialog({ item, deleting, onClose, onConfirm }) {
       {deleting ? (
         <>
           <p>{previewText}</p>
-          <p>将从语料库移除原文和备注。已插入的正文会保留。</p>
+          <p>将从原料库移除原文和备注。已插入的正文会保留。</p>
         </>
       ) : (
         <>
@@ -303,7 +312,7 @@ export function CorpusDetailBody({
         <div className="nf-drawer-detail-media is-image">
           <img
             src={mediaUrl}
-            alt={q.text || q.media?.fileName || '图片语料'}
+            alt={q.text || q.media?.fileName || '图料'}
             loading="lazy"
             onError={() => setMediaBroken(true)}
           />
@@ -328,16 +337,68 @@ export function CorpusDetailBody({
               className="nf-drawer-video-link"
               onClick={() => onOpenOrigin?.({ ...q, originUrl: q.originUrl || q.media?.externalUrl })}
             >
-              <span>▶ {q.media?.fileName || '打开外部短视频'}</span>
+              <span>▶ {q.media?.fileName || '打开外部视频'}</span>
               {duration && <time>{duration}</time>}
               <span className="origin-arrow">↗</span>
             </button>
           ) : (
             <div className="nf-drawer-media-badge is-video">
-              <span>▶ 短视频</span>
+              <span>▶ 视频</span>
               {duration && <time>{duration}</time>}
             </div>
           )}
+        </div>
+      )}
+      {mediaType === 'audio' && (
+        <div className="nf-drawer-detail-media is-audio">
+          {mediaUrl && !mediaBroken ? (
+            <div className="nf-drawer-audio-wrap">
+              <div className="nf-drawer-audio-head">
+                <span>♪ {q.media?.fileName || '音频原料'}</span>
+                {duration && <time>{duration}</time>}
+              </div>
+              <audio
+                src={mediaUrl}
+                preload="metadata"
+                controls
+                onError={() => setMediaBroken(true)}
+              />
+            </div>
+          ) : (
+            <div className="nf-drawer-media-badge is-audio">
+              <span>♪ {q.media?.fileName || '音频原料'}</span>
+              {duration && <time>{duration}</time>}
+            </div>
+          )}
+        </div>
+      )}
+      {mediaType === 'other' && (
+        <div className="nf-drawer-detail-media is-other">
+          <div className="nf-drawer-file-box">
+            <span className="nf-file-ext-pill">{corpusFileExtBadge(q)}</span>
+            <div className="nf-drawer-file-meta">
+              <strong>{q.media?.fileName || q.originTitle || '本地文件'}</strong>
+              {q.media?.size > 0 && <small>{formatFileBytes(q.media.size)}</small>}
+            </div>
+            {d.native && q.media?.absPath && (
+              <div className="nf-drawer-file-acts">
+                <button
+                  type="button"
+                  className="mini-act"
+                  onClick={() => d.call('openLocalPath', { path: q.media.absPath }).catch(() => {})}
+                >
+                  打开
+                </button>
+                <button
+                  type="button"
+                  className="mini-act"
+                  onClick={() => d.call('revealPath', { path: q.media.absPath }).catch(() => {})}
+                >
+                  {fileManagerName}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
       {hasExtraContext && (

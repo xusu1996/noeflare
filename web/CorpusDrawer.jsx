@@ -14,6 +14,8 @@ import {
   getCorpusTags,
   normalizeCorpusTags,
   getCorpusMediaType,
+  corpusMediaLabel,
+  corpusFileExtBadge,
   formatDuration,
 } from './corpus-utils.js'
 import { HighlightText, OriginNode, CorpusEditDialog, CorpusDetailBody } from './CorpusDrawerDetail.jsx'
@@ -52,14 +54,22 @@ function DrawerMediaThumb({ q }) {
   if (mediaType === 'image' && mediaUrl && !imgErr) {
     return (
       <div className="nf-drawer-thumb is-image">
-        <img src={mediaUrl} alt={q.text || q.media?.fileName || '图片语料'} loading="lazy" onError={() => setImgErr(true)} />
+        <img src={mediaUrl} alt={q.text || q.media?.fileName || '图料'} loading="lazy" onError={() => setImgErr(true)} />
       </div>
     )
   }
 
+  const badgeLabel = mediaType === 'video'
+    ? '▶ 视频'
+    : mediaType === 'audio'
+      ? '♪ 音频'
+      : mediaType === 'other'
+        ? corpusFileExtBadge(q)
+        : '图料'
+
   return (
     <div className={'nf-drawer-media-badge is-' + mediaType}>
-      <span>{mediaType === 'video' ? '▶ 短视频' : '图片'}</span>
+      <span>{badgeLabel}</span>
       {duration && <time>{duration}</time>}
     </div>
   )
@@ -451,8 +461,21 @@ export function CorpusDrawer() {
     }
   }
 
+  useEffect(() => {
+    const syncFromKernel = () => {
+      if (!noe.connected) return
+      noe.request('corpus.list', { limit: 1000 })
+        .then(res => {
+          if (Array.isArray(res?.items)) window.noeflareApp?.corpus?.(res.items)
+        })
+        .catch(() => {})
+    }
+    window.addEventListener('corpus-loaded', syncFromKernel)
+    return () => window.removeEventListener('corpus-loaded', syncFromKernel)
+  }, [])
+
   return (
-    <div className="nf-corpus-pane" style={{ width: '100%', height: '100%' }} aria-label="语料库">
+    <div className="nf-corpus-pane" style={{ width: '100%', height: '100%' }} aria-label="原料库">
       <div ref={frameRef} className="lib-frame">
       <div className="lib-controls">
         <div className="lib-row-1">
@@ -462,8 +485,8 @@ export function CorpusDrawer() {
               ref={searchRef}
               id="search-input"
               type="text"
-              placeholder="搜索语料原文、备注或来源…"
-              aria-label="搜索语料库"
+              placeholder="搜索原料原文、文件名、备注或来源…"
+              aria-label="搜索原料库"
               autoComplete="off"
               spellCheck={false}
               value={rawSearch}
@@ -520,7 +543,7 @@ export function CorpusDrawer() {
         </div>
       </div>
 
-      <div ref={stageRef} className="lib-stage" aria-label="语料列表">
+      <div ref={stageRef} className="lib-stage" aria-label="原料列表">
         {groups.length > 0 ? groups.map(([dateLabel, items]) => (
           <section key={dateLabel} className="lib-day">
             <h3 className="group-date">{dateLabel}</h3>
@@ -581,7 +604,7 @@ export function CorpusDrawer() {
                     <div className="capsule-top-row">
                       <div className="nf-drawer-content">
                         <DrawerMediaThumb q={q} />
-                        <p className="capsule-text"><HighlightText value={q.text || (getCorpusMediaType(q) === 'image' ? '图片语料' : getCorpusMediaType(q) === 'video' ? '短视频语料' : '')} term={term} /></p>
+                        <p className="capsule-text"><HighlightText value={q.text || q.media?.fileName || corpusMediaLabel(getCorpusMediaType(q))} term={term} /></p>
                       </div>
                       <button type="button" className="capsule-quick-add" title="追加到正文末尾" aria-label="追加到正文末尾" onClick={e => { e.stopPropagation(); insertQuote(q) }}>+</button>
                     </div>
