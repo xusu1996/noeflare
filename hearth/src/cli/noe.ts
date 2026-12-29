@@ -9,6 +9,10 @@ import {resolveModelProfile} from '../agent/deepseek.ts'
 import {isSafeReadOnlyCommand} from '../plugins/research-env.ts'
 import {validName, sanitizeFileStem} from '../core/util.ts'
 import {usageOf} from '../agent/llm.ts'
+const safeRm = (target: string) => {
+  try { rmSync(target, {recursive: true, force: true, maxRetries: 8, retryDelay: 100}) } catch { /* tolerate Windows NTFS SQLite handle delay */ }
+}
+
 import {spillTextIfNeeded} from '../agent/tools.ts'
 import {scanScratchArtifacts, isSubagentToolAllowed, normalizeSubagentRole, detectSwarmPrefix, resolveEffectiveWorkMode} from '../agent/loop.ts'
 import {decodeModifiedUtf7, decodeRfc2047, decodeMimeBody} from '../mcp-servers/mail-mime.ts'
@@ -781,7 +785,7 @@ async function selftest() {
     writeFileSync(join(scratchTestDir, 'real.json'), '{"ok":true}')
     writeFileSync(join(scratchTestDir, '.hidden'), 'skip')
     const scanned = await scanScratchArtifacts(scratchTestDir)
-    rmSync(scratchTestDir, {recursive: true, force: true})
+    safeRm(scratchTestDir)
     ok(
       wcRes.ok && !!wcRes.result?.absPath && !!wcRes.result?.workspaceRoot && wcRes.result?.charCount > 0 &&
       tdRes.ok && tdRes.result?.items?.[0]?.done === true && tdRes.result?.items?.[1]?.status === 'in_progress' && tdRes.result?.items?.[1]?.done === false &&
@@ -1322,7 +1326,7 @@ rl.on('line', line => {
       await kDef.dispose()
       await kMigV1.dispose()
       await kMigV2.dispose()
-      rmSync(root11w, {recursive: true, force: true})
+      safeRm(root11w)
     }
 
     // 11x. Paired citation quotes (nested inner quotes) and cite_check tool result contract (never ok:false execution crash)
@@ -1358,7 +1362,7 @@ rl.on('line', line => {
       )
     } finally {
       await k11x.dispose()
-      rmSync(root11x, {recursive: true, force: true})
+      safeRm(root11x)
     }
 
     // 11y. Publish & IM Bots plugins: platform status, sanitizeForPublish, QR SVG, PBBP2 round-trip, and dual-mode routing
@@ -1466,7 +1470,7 @@ rl.on('line', line => {
       )
     } finally {
       await k11y.dispose()
-      rmSync(root11y, {recursive: true, force: true})
+      safeRm(root11y)
     }
 
     // 11z. Batch 4: 4 work categories (+ script), corpus media saveMedia/POSIX relPath/orphan cleanup, 8-platform publish categories & dispatchBatch validation, wecom webhookHint redaction
@@ -1598,7 +1602,7 @@ rl.on('line', line => {
       )
     } finally {
       await k11z.dispose()
-      rmSync(root11z, {recursive: true, force: true})
+      safeRm(root11z)
     }
 
     // 12. Multi-partner CRUD + multi-topic sessions + partner route + dialogue-to-creation card + LLM semaphore + 4-role specialist subagents
@@ -2027,7 +2031,7 @@ rl.on('line', line => {
       }
     } finally {
       await k12.dispose()
-      rmSync(root12, {recursive: true, force: true})
+      safeRm(root12)
     }
 
     // 13. Pluggable Execution Engines, Session Sandbox, Unified Inbox (事项|消息) & Coordinator Hub-and-Spoke Dispatch
@@ -2155,12 +2159,12 @@ rl.on('line', line => {
       )
     } finally {
       await k13.dispose()
-      rmSync(root13, {recursive: true, force: true})
+      safeRm(root13)
     }
 
   } finally {
     await kernel.dispose()
-    rmSync(root, {recursive: true, force: true})
+    safeRm(root)
   }
 }
 
