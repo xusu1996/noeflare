@@ -66,7 +66,7 @@ export function AppShell() {
 
   const [sidebarOpen, setSidebarOpen] = useState(d.layout?.sidebarOpen !== false)
   // Cold boot lands directly on Coordinator Partner `Susie` full-screen view
-  const [mode, setMode] = useState('partner') // 'partner' | 'work' | 'works' | 'corpus' | 'roster' | 'extensions' | 'automation'
+  const [mode, setMode] = useState('partner') // 'partner' | 'work' | 'works' | 'corpus' | 'data' | 'roster' | 'extensions' | 'automation'
   const [activePartnerId, setActivePartnerId] = useState('noe')
   const [activePartnerSessionMap, setActivePartnerSessionMap] = useState({})
   const [workArtifactModal, setWorkArtifactModal] = useState(null)
@@ -297,7 +297,7 @@ export function AppShell() {
 
   useLayoutEffect(() => {
     const isPartner = mode === 'partner'
-    const isGallery = mode === 'works' || mode === 'corpus' || mode === 'automation'
+    const isGallery = mode === 'works' || mode === 'corpus' || mode === 'automation' || mode === 'data'
     const isWork = mode === 'work'
     const isHub = mode === 'roster' || mode === 'extensions'
     const isZen = isWork && zenMode && !!activeWork.workId
@@ -1187,7 +1187,7 @@ export function AppShell() {
     const ViewComp = fv.component
     if (mode === 'works' || mode === 'corpus') {
       return (
-        <ErrorBoundary name="创作空间与语料库">
+        <ErrorBoundary name="作品库与原料库">
           <ViewComp
             mode={mode}
             sidebarOpen={sidebarOpen}
@@ -1222,9 +1222,27 @@ export function AppShell() {
 
   useEffect(() => {
     const onOpenNewCreationEvt = () => setNewCreationOpen(true)
+    const onOpenWorkPreviewEvt = e => {
+      const det = e?.detail || {}
+      const wid = det.workId || det.id
+      if (!wid) return
+      openPreviewWork(det.spaceId || '', wid, det.title || det.workTitle || '未命名作品', det.spaceName || '')
+    }
+    const onFilterSeriesEvt = () => {
+      setWorksSpaceFilter('')
+      if (modeRef.current !== 'works') {
+        setMode('works')
+      }
+    }
     window.addEventListener('open-new-creation', onOpenNewCreationEvt)
-    return () => window.removeEventListener('open-new-creation', onOpenNewCreationEvt)
-  }, [])
+    window.addEventListener('susie-open-work-preview', onOpenWorkPreviewEvt)
+    window.addEventListener('susie-filter-series', onFilterSeriesEvt)
+    return () => {
+      window.removeEventListener('open-new-creation', onOpenNewCreationEvt)
+      window.removeEventListener('susie-open-work-preview', onOpenWorkPreviewEvt)
+      window.removeEventListener('susie-filter-series', onFilterSeriesEvt)
+    }
+  }, [openPreviewWork])
 
   return (
     <>
@@ -1319,7 +1337,7 @@ export function AppShell() {
 
         <div id="mainArea">
               <div id="stageBody">
-                <section id="gallerySlot" aria-label="作品库、语料库与自动化">
+                <section id="gallerySlot" aria-label="作品库、原料库、数据与自动化">
                   {galleryContent}
                 </section>
 

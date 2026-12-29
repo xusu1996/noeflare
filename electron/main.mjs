@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, copyFileSync, unlinkSync, statSync, realpathSync, watch, createReadStream } from 'node:fs'
 import { readdir as readdirAsync, lstat as lstatAsync, rm as rmAsync } from 'node:fs/promises'
 import { Readable } from 'node:stream'
+import { createRequire } from 'node:module'
 import { join, dirname, basename, extname, resolve, relative, isAbsolute } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -163,16 +164,63 @@ function normalizeCorpusMediaRel(raw) {
   return parts.join('/')
 }
 
+function resolveSafeUnderRoot(rootDir, relPath) {
+  try {
+    const absRoot = resolve(rootDir)
+    const candidateAbs = resolve(absRoot, relPath)
+    const relCheck = relative(absRoot, candidateAbs)
+    if (!relCheck || relCheck.startsWith('..') || isAbsolute(relCheck)) return ''
+    return join(absRoot, ...relPath.split('/'))
+  } catch {
+    return ''
+  }
+}
+
+function getStorageSlotsSnapshot() {
+  const slotsCfg = readJson(join(DATA_DIR, 'hearth', 'storage-slots.json'), null)
+  let defaultDocsSusie = ''
+  try { defaultDocsSusie = join(app.getPath('documents'), 'Susie') } catch {}
+  const homeRoot = (typeof slotsCfg?.homeRoot === 'string' && slotsCfg.homeRoot.trim() && isAbsolute(slotsCfg.homeRoot.trim()))
+    ? resolve(slotsCfg.homeRoot.trim())
+    : defaultDocsSusie
+  const rawOverride = slotsCfg?.overrides?.corpus || slotsCfg?.overrides?.materials || ''
+  const overrideRoot = (typeof rawOverride === 'string' && rawOverride.trim() && isAbsolute(rawOverride.trim()))
+    ? resolve(rawOverride.trim())
+    : ''
+  const defaultRawRoot = homeRoot ? join(homeRoot, '原料') : ''
+  return { slotsCfg, homeRoot, overrideRoot, defaultRawRoot }
+}
+
+function resolveCorpusMediaAbs(relPath) {
+  if (!relPath) return ''
+  if (relPath.startsWith('corpus-media/')) {
+    return resolveSafeUnderRoot(DATA_DIR, relPath)
+  }
+  const { homeRoot, overrideRoot, defaultRawRoot } = getStorageSlotsSnapshot()
+  const activeRawRoot = overrideRoot || (homeRoot && existsSync(homeRoot) ? defaultRawRoot : '')
+  if (activeRawRoot) {
+    const primary = resolveSafeUnderRoot(activeRawRoot, relPath)
+    if (primary && existsSync(primary)) return primary
+    if (defaultRawRoot && defaultRawRoot !== activeRawRoot) {
+      const fallbackDef = resolveSafeUnderRoot(defaultRawRoot, relPath)
+      if (fallbackDef && existsSync(fallbackDef)) return fallbackDef
+    }
+    const fallbackData = resolveSafeUnderRoot(DATA_DIR, relPath)
+    if (fallbackData && existsSync(fallbackData)) return fallbackData
+    if (primary) return primary
+  }
+  return resolveSafeUnderRoot(DATA_DIR, relPath)
+}
+
 function normalizeCorpusMedia(raw) {
   if (!raw || typeof raw !== 'object') return undefined
   const media = {}
   const relPath = normalizeCorpusMediaRel(raw.relPath)
   if (relPath) {
-    const candidateAbs = resolve(DATA_DIR, relPath)
-    const relCheck = relative(resolve(DATA_DIR), candidateAbs)
-    if (relCheck && !relCheck.startsWith('..') && !isAbsolute(relCheck)) {
+    const resolvedAbs = resolveCorpusMediaAbs(relPath)
+    if (resolvedAbs) {
       media.relPath = relPath
-      media.absPath = join(DATA_DIR, relPath)
+      media.absPath = resolvedAbs
     }
   }
   if (typeof raw.externalUrl === 'string' && raw.externalUrl.trim()) media.externalUrl = raw.externalUrl.trim()
@@ -187,16 +235,20 @@ function normalizeCorpusMedia(raw) {
 }
 
 function inferCorpusMediaType(rawType, media) {
-  if (rawType === 'image' || rawType === 'video' || rawType === 'text') return rawType
+  if (rawType === 'image' || rawType === 'video' || rawType === 'audio' || rawType === 'other' || rawType === 'text') return rawType
   const mime = String(media?.mime || '').toLowerCase()
   if (mime.startsWith('video/')) return 'video'
   if (mime.startsWith('image/')) return 'image'
+  if (mime.startsWith('audio/')) return 'audio'
   const candidate = String(media?.relPath || media?.fileName || media?.externalUrl || '').split(/[?#]/)[0]
   if (candidate) {
     const ext = extname(candidate).toLowerCase()
-    if (['.mp4', '.mov', '.webm', '.m4v'].includes(ext)) return 'video'
-    if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)) return 'image'
+    if (['.mp4', '.mov', '.webm', '.m4v', '.mkv'].includes(ext)) return 'video'
+    if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif', '.bmp'].includes(ext)) return 'image'
+    if (['.mp3', '.wav', '.m4a', '.flac', '.aac', '.ogg', '.opus'].includes(ext)) return 'audio'
+    if (ext && (media?.relPath || media?.fileName)) return 'other'
   }
+  if (media?.relPath) return 'other'
   return 'text'
 }
 
@@ -461,6 +513,46 @@ function igniteFeedback() {
   dockIconResetTimer = setTimeout(() => setDockIconState('rest'), 1850)
 }
 
+let _sqliteDbCtor = undefined
+function getSqliteDbCtor() {
+  if (_sqliteDbCtor !== undefined) return _sqliteDbCtor
+  try {
+    const req = createRequire(import.meta.url)
+    _sqliteDbCtor = req('node:sqlite')?.DatabaseSync || null
+  } catch {
+    _sqliteDbCtor = null
+  }
+  return _sqliteDbCtor
+}
+
+function isLinkedWorkAttachment(realTarget) {
+  const dbPath = join(DATA_DIR, 'hearth', 'media-os.sqlite')
+  if (!existsSync(dbPath)) return false
+  const DatabaseSync = getSqliteDbCtor()
+  if (!DatabaseSync) return false
+  let db = null
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true })
+    const rows = db.prepare('SELECT attachments_json FROM work_attachments').all()
+    for (const row of (rows || [])) {
+      let arr
+      try { arr = JSON.parse(String(row?.attachments_json || '[]')) } catch { continue }
+      if (!Array.isArray(arr)) continue
+      for (const p of arr) {
+        if (typeof p !== 'string' || !p.trim()) continue
+        let realItem = resolve(p.trim())
+        try { realItem = realpathSync(realItem) } catch {}
+        if (realItem === realTarget) return true
+      }
+    }
+  } catch {
+    return false
+  } finally {
+    try { db?.close() } catch {}
+  }
+  return false
+}
+
 function isAllowedLocalPath(targetPath) {
   if (!targetPath || typeof targetPath !== 'string') return false
   const abs = resolve(targetPath)
@@ -469,6 +561,15 @@ function isAllowedLocalPath(targetPath) {
   const baseName = realTarget.split(/[\\/]/).pop() || ''
   if (/^\.(env|ssh|aws|gnupg|npmrc|netrc)/i.test(baseName)) return false
   const roots = [DATA_DIR]
+  try { roots.push(join(app.getPath('documents'), 'Susie')) } catch {}
+  const { slotsCfg, homeRoot, overrideRoot } = getStorageSlotsSnapshot()
+  if (homeRoot) roots.push(homeRoot)
+  if (overrideRoot) roots.push(overrideRoot)
+  if (slotsCfg?.overrides && typeof slotsCfg.overrides === 'object') {
+    for (const v of Object.values(slotsCfg.overrides)) {
+      if (typeof v === 'string' && v.trim() && isAbsolute(v.trim())) roots.push(v.trim())
+    }
+  }
   if (hearth?.authorizedRoots) {
     for (const r of hearth.authorizedRoots) roots.push(r)
   }
@@ -478,12 +579,14 @@ function isAllowedLocalPath(targetPath) {
       if (s?.path) roots.push(s.path)
     }
   }
-  return roots.some(root => {
+  const underRoot = roots.some(root => {
     let realRoot = resolve(root)
     try { realRoot = realpathSync(realRoot) } catch {}
     const rel = relative(realRoot, realTarget)
     return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
   })
+  if (underRoot) return true
+  return isLinkedWorkAttachment(realTarget)
 }
 
 async function getFileSizeSafe(filePath) {
@@ -635,7 +738,7 @@ async function computeStorageStats() {
   try {
     const hearthEntries = await readdirAsync(hearthDir, { withFileTypes: true })
     for (const ent of hearthEntries) {
-      if (ent.isFile() && ent.name.endsWith('.json')) {
+      if (ent.isFile() && (ent.name.endsWith('.json') || ent.name.endsWith('.sqlite') || ent.name.endsWith('.sqlite-wal') || ent.name.endsWith('.sqlite-shm'))) {
         configCandidates.add(resolve(join(hearthDir, ent.name)))
       }
     }
@@ -701,14 +804,18 @@ function mimeTypeForPreview(filePath) {
     '.jpeg': 'image/jpeg',
     '.webp': 'image/webp',
     '.gif': 'image/gif',
+    '.avif': 'image/avif',
+    '.bmp': 'image/bmp',
     '.mp4': 'video/mp4',
     '.m4v': 'video/mp4',
     '.webm': 'video/webm',
     '.mov': 'video/quicktime',
+    '.mkv': 'video/x-matroska',
     '.wav': 'audio/wav',
     '.mp3': 'audio/mpeg',
     '.m4a': 'audio/mp4',
     '.ogg': 'audio/ogg',
+    '.opus': 'audio/opus',
     '.flac': 'audio/flac',
     '.aac': 'audio/aac',
     '.pdf': 'application/pdf',

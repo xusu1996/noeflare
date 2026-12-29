@@ -2162,6 +2162,262 @@ rl.on('line', line => {
       safeRm(root13)
     }
 
+    // 14. Creator OS Upgrade: StorageSlots lazy write-time dirs + external mount non-pollution + 5-category 原料库 streaming + Sidecar SQLite MediaLedger & channelsAnalyticsPlugin
+    const root14 = mkdtempSync(join(tmpdir(), 'hearth-creator-os-14-'))
+    const data14 = join(root14, 'data')
+    const host14 = join(root14, 'host')
+    const fakeHomeRoot14 = join(root14, 'SusieHome')
+    const extMount14 = join(root14, 'ExternalVault')
+    const customRaw14 = join(root14, 'CustomRawVault')
+    mkdirSync(data14, {recursive: true})
+    mkdirSync(host14, {recursive: true})
+    mkdirSync(fakeHomeRoot14, {recursive: true})
+    mkdirSync(extMount14, {recursive: true})
+    // Pre-seed a root .md file in fakeHomeRoot14 to verify existing root files remain readable in place
+    writeFileSync(join(fakeHomeRoot14, '既有根稿.md'), '# 既有根稿\n\n根目录直存稿件保持原位可读。\n')
+    const events14: any[] = []
+    const k14 = await createKernel({
+      dataDir: data14,
+      hostDir: host14,
+      credentials: 'env',
+      transport: {send: (m: any) => { if (m?.method) events14.push(m) }, onMessage: () => {}},
+      defaults: {provider: 'offline'},
+    })
+    try {
+      // 14a. StorageSlots zero-empty-dir boot, write-time lazy creation in home space, raw-materials scan isolation & external mount non-pollution
+      await k14.ctx.storageSlots.setHomeRoot(fakeHomeRoot14)
+      const homeSpace14: any = await k14.call('space.mount', {path: fakeHomeRoot14, name: '默认空间'})
+      const extSpace14: any = await k14.call('space.mount', {path: extMount14, name: '外部笔记库'})
+      const zeroEmptyDirsOnBoot = !existsSync(join(fakeHomeRoot14, '原料'))
+        && !existsSync(join(fakeHomeRoot14, '作品'))
+        && !existsSync(join(extMount14, '作品'))
+        && !existsSync(join(extMount14, '原料'))
+
+      // Default home space lazily routes works by kind ONLY on actual write
+      const wArt14: any = await k14.call('work.create', {spaceId: homeSpace14.id, title: '首页长文', kind: 'article', topic: '创作者手记', body: '长文正文。'})
+      const onlyArticleSubdirCreated = existsSync(join(fakeHomeRoot14, '作品', '文章'))
+        && !existsSync(join(fakeHomeRoot14, '作品', '图文'))
+        && !existsSync(join(fakeHomeRoot14, '作品', '视频'))
+        && !existsSync(join(fakeHomeRoot14, '作品', '短文'))
+        && !existsSync(join(fakeHomeRoot14, '原料'))
+      const wImg14: any = await k14.call('work.create', {spaceId: homeSpace14.id, title: '首页图文', kind: 'image_text', topic: '创作者手记', body: '图文正文。'})
+      const wVid14: any = await k14.call('work.create', {spaceId: homeSpace14.id, title: '首页视频', kind: 'video', body: '视频脚本。'})
+      const wShort14: any = await k14.call('work.create', {spaceId: homeSpace14.id, title: '首页短文', kind: 'short_post', body: '短文想法。'})
+
+      // Drop a raw markdown note inside <homeRoot>/原料 — must NOT be mis-scanned as a finished work in 作品库!
+      mkdirSync(join(fakeHomeRoot14, '原料', '其他'), {recursive: true})
+      const rawNote14 = join(fakeHomeRoot14, '原料', '其他', '原始素材备忘.md')
+      writeFileSync(rawNote14, '# 原始素材\n\n这是原料文件，不是成品稿。\n')
+      const homeWorks14: any = await k14.call('work.list', {spaceId: homeSpace14.id})
+      const homeFolders14: string[] = await k14.call('space.folders', {spaceId: homeSpace14.id})
+      safeRm(join(fakeHomeRoot14, '原料'))
+
+      // External user-mounted folder must NEVER be polluted with auto-created `作品/...` subfolders
+      const wExt14: any = await k14.call('work.create', {spaceId: extSpace14.id, title: '外部独立稿', kind: 'article', body: '外部目录平铺保存。'})
+      const extCleanOk = wExt14.rel === '外部独立稿.md'
+        && existsSync(join(extMount14, '外部独立稿.md'))
+        && !existsSync(join(extMount14, '作品'))
+        && !k14.ctx.storageSlots.isDefaultHomeSpace(extMount14)
+        && k14.ctx.storageSlots.isDefaultHomeSpace(fakeHomeRoot14)
+
+      ok(
+        zeroEmptyDirsOnBoot &&
+        onlyArticleSubdirCreated &&
+        wArt14.rel === '作品/文章/首页长文.md' &&
+        wImg14.rel === '作品/图文/首页图文.md' &&
+        wVid14.rel === '作品/视频/首页视频.md' &&
+        wShort14.rel === '作品/短文/首页短文.md' &&
+        homeWorks14.total === 5 &&
+        homeWorks14.items.some((w: any) => w.rel === '既有根稿.md') &&
+        !homeWorks14.items.some((w: any) => String(w.rel).startsWith('原料/')) &&
+        !homeFolders14.some(f => f === '原料' || f.startsWith('原料/')) &&
+        extCleanOk,
+        '14a StorageSlots 零空目录冷启动、默认空间按需懒建 作品/{文章,图文,视频,短文}、原料目录扫描隔离及外部挂载目录零污染均通过'
+      )
+
+      // 14b. 原料库 5 categories (text / image / video / audio / other) + streaming sourcePath saveMedia + custom folder override + auto-ingest
+      const infoDefault14: any = await k14.call('corpus.storageInfo', {})
+      const infoCustom14: any = await k14.call('corpus.setFolder', {folderPath: customRaw14})
+      const noPreCreatedRawSubdirs = !existsSync(join(customRaw14, '图料'))
+        && !existsSync(join(customRaw14, '视频'))
+        && !existsSync(join(customRaw14, '音频'))
+        && !existsSync(join(customRaw14, '其他'))
+
+      const srcDir14 = join(root14, 'staging-src')
+      mkdirSync(srcDir14, {recursive: true})
+      const srcPng = join(srcDir14, '灵感配图.png')
+      const srcMp4 = join(srcDir14, '街采片段.mp4')
+      const srcMp3 = join(srcDir14, '播客原声.mp3')
+      const srcPdf = join(srcDir14, '行业研报.pdf')
+      writeFileSync(srcPng, Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'))
+      writeFileSync(srcMp4, Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]))
+      writeFileSync(srcMp3, Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
+      writeFileSync(srcPdf, Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n'))
+
+      const smImg: any = await k14.call('corpus.saveMedia', {sourcePath: srcPng, fileName: '灵感配图.png'})
+      const onlyImgSubdirAfterFirstWrite = existsSync(join(customRaw14, '图料'))
+        && !existsSync(join(customRaw14, '音频'))
+        && !existsSync(join(customRaw14, '其他'))
+      const smVid: any = await k14.call('corpus.saveMedia', {sourcePath: srcMp4, fileName: '街采片段.mp4'})
+      const smAud: any = await k14.call('corpus.saveMedia', {sourcePath: srcMp3, fileName: '播客原声.mp3'})
+      const smOth: any = await k14.call('corpus.saveMedia', {sourcePath: srcPdf, fileName: '行业研报.pdf'})
+
+      const itemTxt: any = await k14.call('corpus.add', {text: '真正打动人的细节藏在具体动作里。', tags: ['写作', '方法']})
+      const itemImg: any = await k14.call('corpus.add', {text: '', mediaType: 'image', media: {relPath: smImg.relPath, mime: smImg.mime, fileName: '灵感配图.png', size: smImg.size}})
+      const itemVid: any = await k14.call('corpus.add', {text: '', mediaType: 'video', media: {relPath: smVid.relPath, mime: smVid.mime, fileName: '街采片段.mp4', size: smVid.size}})
+      const itemAud: any = await k14.call('corpus.add', {text: '', mediaType: 'audio', media: {relPath: smAud.relPath, mime: smAud.mime, fileName: '播客原声.mp3', size: smAud.size}})
+      const itemOth: any = await k14.call('corpus.add', {text: '', mediaType: 'other', media: {relPath: smOth.relPath, mime: smOth.mime, fileName: '行业研报.pdf', size: smOth.size}})
+
+      // Verify dropped-file auto-ingest & non-destructive removal of user-dropped files
+      const droppedWav = join(customRaw14, '音频', '现场录音.wav')
+      writeFileSync(droppedWav, Buffer.from('RIFF$\x00\x00\x00WAVEfmt ', 'binary'))
+      await (k14.ctx.corpus as any).scanAndIngestRawFolder()
+
+      const cAll14: any = await k14.call('corpus.list', {})
+      const cText14: any = await k14.call('corpus.list', {mediaType: 'text'})
+      const cImg14: any = await k14.call('corpus.list', {mediaType: 'image'})
+      const cVid14: any = await k14.call('corpus.list', {mediaType: 'video'})
+      const cAud14: any = await k14.call('corpus.list', {mediaType: 'audio'})
+      const cOth14: any = await k14.call('corpus.list', {mediaType: 'other'})
+      const droppedItem = cAud14.items.find((x: any) => x.media?.fileName === '现场录音.wav')
+      if (droppedItem) {
+        await k14.call('corpus.remove', {ref: droppedItem.id})
+      }
+      const userDroppedFilePreserved = existsSync(droppedWav)
+      const diskCorpus14 = JSON.parse(readFileSync(join(host14, 'corpus.json'), 'utf8'))
+      const diskNoAbs14 = Array.isArray(diskCorpus14) && diskCorpus14.every((it: any) => !it?.media || !('absPath' in it.media))
+
+      ok(
+        infoDefault14.folderPath === join(fakeHomeRoot14, '原料') && infoDefault14.isDefault === true &&
+        infoCustom14.folderPath === customRaw14 && infoCustom14.isDefault === false &&
+        noPreCreatedRawSubdirs && onlyImgSubdirAfterFirstWrite &&
+        smImg.relPath.startsWith('图料/') && smVid.relPath.startsWith('视频/') &&
+        smAud.relPath.startsWith('音频/') && smOth.relPath.startsWith('其他/') &&
+        itemImg.media?.absPath === join(customRaw14, smImg.relPath) &&
+        itemAud.mediaType === 'audio' && itemAud.text === '播客原声' &&
+        itemOth.mediaType === 'other' && itemOth.text === '行业研报' &&
+        cAll14.total === 6 && cText14.total === 1 && cImg14.total === 1 && cVid14.total === 1 && cAud14.total === 2 && cOth14.total === 1 &&
+        !!droppedItem && userDroppedFilePreserved && diskNoAbs14 && itemTxt.qid.startsWith('q-'),
+        '14b 原料库 5 分类（语料/图料/视频/音频/其他）、流式 sourcePath 入库、自定义位置懒建目录与拖入文件自动收录保护均通过'
+      )
+
+      // 14c. Sidecar SQLite MediaLedger + channelsAnalyticsPlugin (12 RPCs + 3 Agent Tools + zero .md file mutation)
+      const workMdPath14 = join(fakeHomeRoot14, wArt14.rel)
+      const mdBytesBefore = readFileSync(workMdPath14, 'utf8')
+
+      // Multiple accounts on the same platform (2 xiaohongshu + 1 wechat_mp)
+      const xhsA: any = await k14.call('media.account.save', {
+        platformId: 'xiaohongshu',
+        displayName: '苏西书房（主号）',
+        handle: '@susie_main',
+        followers: 12800,
+        followersDelta: 320,
+        loginStatus: 'ready',
+      })
+      const xhsB: any = await k14.call('media.account.save', {
+        platformId: 'xiaohongshu',
+        displayName: '苏西手记（副号）',
+        handle: '@susie_notes',
+        followers: 4500,
+        followersDelta: 90,
+        loginStatus: 'ready',
+      })
+      const wxAcct: any = await k14.call('media.account.save', {
+        platformId: 'wechat_mp',
+        displayName: '苏西专栏',
+        handle: 'susie_column',
+        followers: 26000,
+        followersDelta: 510,
+        loginStatus: 'ready',
+      })
+      const acctList14: any[] = await k14.call('media.account.list', {})
+
+      // Bindings + Deliverable attachments
+      const bind1: any = await k14.call('media.binding.save', {
+        workId: wArt14.id,
+        spaceId: homeSpace14.id,
+        workTitle: wArt14.title,
+        workKind: 'article',
+        accountId: wxAcct.id,
+        platformId: 'wechat_mp',
+        status: 'published',
+        publishedUrl: 'https://mp.weixin.qq.com/s/demo123',
+        views: 18500,
+        likes: 960,
+        comments: 84,
+        saves: 410,
+      })
+      const bind2: any = await k14.call('media.binding.save', {
+        workId: wArt14.id,
+        spaceId: homeSpace14.id,
+        workTitle: wArt14.title,
+        workKind: 'article',
+        accountId: xhsA.id,
+        platformId: 'xiaohongshu',
+        status: 'draft_filled',
+      })
+      const attRes14: any = await k14.call('media.work.setAttachments', {
+        workId: wArt14.id,
+        spaceId: homeSpace14.id,
+        attachments: [srcPng, srcMp4],
+      })
+      const attGet14: any = await k14.call('media.work.getAttachments', {workId: wArt14.id})
+      const forWork14: any = await k14.call('media.binding.listForWork', {workId: wArt14.id, spaceId: homeSpace14.id})
+      const map14: any = await k14.call('media.workBindingsMap', {})
+
+      // Configure schedule & run non-destructive syncNow
+      const schedCfg14: any = await k14.call('media.sync.configure', {enabled: true, dailyTime: '08:30'})
+      const syncRes14: any = await k14.call('media.sync.runNow', {})
+      const overview14: any = await k14.call('media.overview', {days: 30})
+
+      // Agent tools verification (`media.overview`, `media.bindWork`, `media.syncNow`)
+      const mediaToolCtx = {
+        spaceId: homeSpace14.id,
+        workId: wImg14.id,
+        sessionId: 'sess_media_14',
+        runId: 'r_media_14',
+        policy: 'managed' as const,
+        signal: new AbortController().signal,
+        notify: () => {},
+      }
+      const toolOv = await k14.ctx.tools.execute({id: 'tm_ov', name: 'media.overview', args: {days: 7}}, mediaToolCtx)
+      const toolBind = await k14.ctx.tools.execute({
+        id: 'tm_bw',
+        name: 'media.bindWork',
+        args: {accountId: xhsB.id, platformId: 'xiaohongshu', status: 'published', views: 4200, likes: 310},
+      }, mediaToolCtx)
+      const toolSync = await k14.ctx.tools.execute({id: 'tm_sn', name: 'media.syncNow', args: {accountId: xhsB.id}}, mediaToolCtx)
+
+      // Remove one binding and one account cleanly
+      const rmBind14: any = await k14.call('media.binding.remove', {id: bind2.id})
+      const rmAcct14: any = await k14.call('media.account.remove', {id: xhsB.id})
+      const mdBytesAfter = readFileSync(workMdPath14, 'utf8')
+
+      ok(
+        existsSync(join(data14, 'media-os.sqlite')) &&
+        acctList14.length === 3 &&
+        acctList14.filter(a => a.platformId === 'xiaohongshu').length === 2 &&
+        bind1.platformShort === '公众号' && bind1.status === 'published' &&
+        attRes14.ok && attGet14.attachments.length === 2 &&
+        forWork14.bindings.length === 2 && forWork14.attachments.length === 2 &&
+        Array.isArray(map14[wArt14.id]) && map14[wArt14.id].length === 2 && map14[wArt14.id][0].status === 'published' &&
+        schedCfg14.dailyTime === '08:30' && schedCfg14.enabled === true &&
+        syncRes14.ok === true && syncRes14.syncedCount === 3 && syncRes14.schedule.lastStatus === 'ok' &&
+        overview14.summary.accountCount === 3 && overview14.summary.platformCount === 2 &&
+        overview14.summary.totalFollowers === (12800 + 4500 + 26000) &&
+        overview14.summary.publishedBindingsCount === 1 &&
+        Array.isArray(overview14.snapshotsByAccount[wxAcct.id]) && overview14.snapshotsByAccount[wxAcct.id].length >= 1 &&
+        toolOv.ok && toolBind.ok && toolBind.result?.workId === wImg14.id && toolSync.ok &&
+        rmBind14.ok && rmAcct14.ok &&
+        events14.some(e => e.method === 'media/changed') &&
+        mdBytesBefore === mdBytesAfter,
+        '14c 外挂 SQLite 渠道账本（同平台多账号、作品去向绑定、成片封面附件、每日快照与只读同步、Agent 工具及 .md 原文零污染）全部通过'
+      )
+    } finally {
+      await k14.dispose()
+      safeRm(root14)
+    }
+
   } finally {
     await kernel.dispose()
     safeRm(root)

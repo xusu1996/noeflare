@@ -32,10 +32,10 @@ export function SettingsGeneralTab({
           <div className="nf-card-row">
             <div className="nf-acc-settings-info">
               <span className="nf-onboard-avatar sm" style={{ background: activeAcc.avatarColor || '#c84b31' }}>
-                {activeAcc.displayName.slice(0, 1)}
+                {String(activeAcc.displayName || activeAcc.name || '用').slice(0, 1)}
               </span>
               <div className="nf-card-meta">
-                <span className="nf-label">{activeAcc.displayName}</span>
+                <span className="nf-label">{activeAcc.displayName || activeAcc.name || '本地用户'}</span>
                 <span className="nf-desc">{activeAcc.handle || '本地创作者账号 · 数据仅存本机'}</span>
               </div>
             </div>

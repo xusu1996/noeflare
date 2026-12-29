@@ -6,10 +6,12 @@ import {fileURLToPath} from 'node:url'
 import {Rpc, type Transport} from '../protocol/rpc.ts'
 import {Host} from './host.ts'
 import {Settings, type KernelSettings} from './settings.ts'
+import {StorageSlots} from '../domain/storage-slots.ts'
 import {Spaces} from '../domain/spaces.ts'
 import {Catalog} from '../domain/catalog.ts'
 import {Works} from '../domain/works.ts'
 import {CorpusStore} from '../domain/corpus.ts'
+import {MediaLedger} from '../domain/media-ledger.ts'
 import {Cite} from '../domain/cite.ts'
 import {Sessions} from '../session/store.ts'
 import {Llm, openaiCompatible, scriptedProvider, type Provider} from '../agent/llm.ts'
@@ -30,6 +32,7 @@ import {inboxPlugin} from '../plugins/inbox.ts'
 import {Automation, automationPlugin} from '../plugins/automation.ts'
 import {partnersPlugin} from '../plugins/partners.ts'
 import {PublishService, publishPlugin} from '../plugins/publish.ts'
+import {channelsAnalyticsPlugin} from '../plugins/channels-analytics.ts'
 import {ImBotsService, imBotsPlugin} from '../plugins/im-bots.ts'
 import {coreRuntimePlugin} from '../plugins/core-runtime.ts'
 import {workspaceWorksPlugin} from '../plugins/workspace-works.ts'
@@ -154,6 +157,7 @@ export async function createKernel(opts: KernelOptions) {
   await ctx.plugin(Rpc)
   await ctx.plugin(Host, {credentials: opts.credentials || 'host', interactionTimeoutMs: opts.interactionTimeoutMs ?? 10 * 60 * 1000})
   await ctx.plugin(Settings, {dataDir: opts.dataDir, defaults: opts.defaults})
+  await ctx.plugin(StorageSlots, {dataDir: opts.dataDir, hostDir: sharedHostDir})
   await ctx.plugin(Spaces, {dataDir: opts.dataDir})
   await ctx.plugin(Sandbox)
   await ctx.plugin(FsEngine)
@@ -198,6 +202,7 @@ export async function createKernel(opts: KernelOptions) {
   await ctx.plugin(EnginesHub)
   await ctx.plugin(Automation, {dataDir: opts.dataDir})
   await ctx.plugin(PublishService, {dataDir: opts.dataDir})
+  await ctx.plugin(MediaLedger, {dataDir: opts.dataDir})
   await ctx.plugin(ImBotsService, {dataDir: opts.dataDir})
 
   // 2. Model Provider Plugin (Magpie 1M + DeepSeek Direct + Gemini Direct + Dynamic Custom OpenAI-compatible)
@@ -271,6 +276,7 @@ export async function createKernel(opts: KernelOptions) {
   await ctx.plugin(automationPlugin)
   await ctx.plugin(partnersPlugin, {dataDir: opts.dataDir})
   await ctx.plugin(publishPlugin, {dataDir: opts.dataDir})
+  await ctx.plugin(channelsAnalyticsPlugin)
   await ctx.plugin(imBotsPlugin)
   await ctx.plugin(coreRuntimePlugin, {version})
 
