@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   PanelLeft, Plus, ChevronLeft, ChevronRight, ChevronDown, Ellipsis,
-  MessageSquare, Sparkles, Archive, RotateCcw, Trash2, Search, LayoutList, SlidersHorizontal, UserCircle2, List,
+  MessageSquare, Sparkles, Archive, RotateCcw, Trash2, Search, LayoutList, UserCircle2, List,
   Pin, Check, X
 } from 'lucide-react'
 import { desk as d } from './services/desk.js'
@@ -532,15 +532,6 @@ export function Sidebar({
       <div className="nf-roster-bar">
         <span>伙伴（{partners.length}）</span>
         <div className="nf-roster-bar-acts">
-          <button
-            type="button"
-            className="nf-icon-btn"
-            title="管理伙伴与人设"
-            aria-label="管理伙伴"
-            onClick={() => (onOpenRoster ? onOpenRoster() : onOpenSettings?.('partners'))}
-          >
-            <SlidersHorizontal size={13} />
-          </button>
           <button
             type="button"
             className="nf-icon-btn"

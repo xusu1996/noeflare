@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import {
-  MessageSquare, PenLine, FileText, Quote, Clock, Users, Puzzle, MoreHorizontal,
+  MessageSquare, PenLine, FileText, Quote, BarChart3, Clock, Users, Puzzle, MoreHorizontal,
   Pin, RotateCcw, Download
 } from 'lucide-react'
 import { desk as d } from '../services/desk.js'
@@ -20,8 +20,8 @@ export interface LeftPrimaryRailProps {
   onOpenReleaseNotes?: () => void
 }
 
-const RAIL_SCHEMA_VERSION = 2
-const DEFAULT_PINNED = ['partner', 'work', 'corpus', 'works', 'roster', 'extensions']
+const RAIL_SCHEMA_VERSION = 3
+const DEFAULT_PINNED = ['partner', 'work', 'corpus', 'works', 'data', 'roster', 'extensions']
 
 type RailGroupId = 'workspace' | 'assets' | 'system'
 
@@ -36,14 +36,49 @@ const ALL_MODULES: RailModuleSpec[] = [
   // Group 1: Dynamic Workspaces (Dialogue <-> Creation Studio)
   { id: 'partner', label: '对话', group: 'workspace', icon: MessageSquare },
   { id: 'work', label: '创作台', group: 'workspace', icon: PenLine },
-  // Group 2: Static Asset Vaults (Input Seeds -> Output Portfolio)
-  { id: 'corpus', label: '语料库', group: 'assets', icon: Quote },
-  { id: 'works', label: '作品库', group: 'assets', icon: FileText },
+  // Group 2: Static Asset Vaults (Input Materials -> Output Portfolio -> Channel Data)
+  { id: 'corpus', label: '原料', group: 'assets', icon: Quote },
+  { id: 'works', label: '作品', group: 'assets', icon: FileText },
+  { id: 'data', label: '数据', group: 'assets', icon: BarChart3 },
   // Group 3: Team & Capability Infrastructure
   { id: 'roster', label: '伙伴', group: 'system', icon: Users },
   { id: 'extensions', label: '插件', group: 'system', icon: Puzzle },
   { id: 'automation', label: '自动化', group: 'system', icon: Clock },
 ]
+
+function migrateSchema2Pins(saved: string[]): string[] {
+  const validIds = new Set(ALL_MODULES.map(m => m.id))
+  const assetIds = new Set(ALL_MODULES.filter(m => m.group === 'assets').map(m => m.id))
+  const next: string[] = []
+  for (const raw of saved) {
+    const id = String(raw || '')
+    if (!validIds.has(id) || next.includes(id)) continue
+    next.push(id)
+  }
+  if (!next.includes('partner')) next.unshift('partner')
+  if (!next.includes('work')) {
+    const pIdx = next.indexOf('partner')
+    next.splice(pIdx + 1, 0, 'work')
+  }
+  if (!next.includes('data')) {
+    const worksIdx = next.indexOf('works')
+    if (worksIdx >= 0) {
+      next.splice(worksIdx + 1, 0, 'data')
+    } else {
+      let lastAssetIdx = -1
+      for (let i = 0; i < next.length; i++) {
+        if (assetIds.has(next[i])) lastAssetIdx = i
+      }
+      if (lastAssetIdx >= 0) {
+        next.splice(lastAssetIdx + 1, 0, 'data')
+      } else {
+        const workIdx = next.indexOf('work')
+        next.splice((workIdx >= 0 ? workIdx : 1) + 1, 0, 'data')
+      }
+    }
+  }
+  return next
+}
 
 const GROUP_ORDER: RailGroupId[] = ['workspace', 'assets', 'system']
 
@@ -64,8 +99,23 @@ export function LeftPrimaryRail({
     if (schema >= RAIL_SCHEMA_VERSION && Array.isArray(saved) && saved.length > 0) {
       return saved
     }
+    if (schema === 2 && Array.isArray(saved) && saved.length > 0) {
+      return migrateSchema2Pins(saved)
+    }
     return DEFAULT_PINNED
   })
+
+  useEffect(() => {
+    const saved = (d.layout as any)?.pinnedRailIds
+    const schema = Number((d.layout as any)?.pinnedRailSchema || 0)
+    if (schema === 2 && Array.isArray(saved) && saved.length > 0) {
+      const migrated = migrateSchema2Pins(saved)
+      setPinnedIds(migrated)
+      try {
+        (d as any).remember?.({ pinnedRailIds: migrated, pinnedRailSchema: RAIL_SCHEMA_VERSION })
+      } catch {}
+    }
+  }, [])
 
   useEffect(() => {
     let timer = 0
