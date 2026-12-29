@@ -91,7 +91,7 @@ jobs:
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           $tag = if ($env:INPUT_RELEASE_TAG) { $env:INPUT_RELEASE_TAG } else { $env:GITHUB_REF_NAME }
-          $files = @(Get-ChildItem -Path 'dist-release' -Include '*.exe','*.exe.sha256' -File | ForEach-Object { $_.FullName })
+          $files = @(Get-ChildItem -Path 'dist-release' -File | Where-Object { $_.Name -like '*.exe' -or $_.Name -like '*.exe.sha256' } | ForEach-Object { $_.FullName })
           if ($files.Count -eq 0) {
             throw "No Windows release binaries found in dist-release/"
           }
