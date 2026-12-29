@@ -237,7 +237,6 @@ export function SettingsAppearanceTab({
 
   const activeSplash = getSplashPlugin(splashPlugin)
   const splashName = activeSplash?.name || 'Susie · 入座'
-  const spThemeLabel = splashTheme === 'dark' ? '墨夜深色' : splashTheme === 'light' ? '宣纸浅色' : '跟随外观'
 
   return (
     <>
@@ -247,13 +246,13 @@ export function SettingsAppearanceTab({
         <div className="nf-card-row">
           <div className="nf-card-meta">
             <span className="nf-label">主题</span>
-            <span className="nf-desc">宣纸浅色适合白天写作，墨夜深色适合夜间阅读</span>
+            <span className="nf-desc">跟随系统自动切换昼夜，也可固定为宣纸浅色或墨夜深色</span>
           </div>
           <SegmentedControl
             ariaLabel="主题切换"
             value={theme}
             onChange={updateTheme}
-            options={[['ink', '宣纸浅色'], ['night', '墨夜深色']]}
+            options={[['auto', '跟随系统'], ['ink', '宣纸浅色'], ['night', '墨夜深色']]}
           />
         </div>
       </div>
@@ -298,7 +297,7 @@ export function SettingsAppearanceTab({
         >
           <div className="nf-card-meta">
             <span className="nf-label">启动加载动画</span>
-            <span className="nf-desc">当前：{splashName} · {spThemeLabel}</span>
+            <span className="nf-desc">当前：{splashName}</span>
           </div>
           <span className="nf-collapse-meta">
             <span>{splashOpen ? '收起' : '切换样式'}</span>
@@ -309,12 +308,10 @@ export function SettingsAppearanceTab({
           <SplashGallery
             pluginId={splashPlugin}
             eye={splashEye}
-            theme={splashTheme}
-            onChange={({ pluginId, eye, theme: spTheme }) => {
+            onChange={({ pluginId, eye }) => {
               setSplashPlugin(pluginId)
               setSplashEye(eye)
-              setSplashTheme(spTheme)
-              updatePref({ splashPlugin: pluginId, splashEye: eye, splashTheme: spTheme })
+              updatePref({ splashPlugin: pluginId, splashEye: eye, splashTheme: 'auto' })
             }}
           />
         </MotionCollapse>

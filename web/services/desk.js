@@ -650,10 +650,40 @@ function exportsMenu(anchor = $('#editOptions'), targetWork = getCurrentWork()) 
   openMenu(anchor, rows.length ? rows : ['请先启用「多格式交付导出」插件'], true)
 }
 
-function theme(next) {
-  document.documentElement.dataset.theme = next
-  syncAppThemeCache(next)
-  call('theme', { night: next === 'night' }).catch(() => {})
+let themePreference = 'auto'
+let systemThemeMql = null
+let systemThemeBound = false
+
+function resolveEffectiveTheme(pref) {
+  if (pref === 'night') return 'night'
+  if (pref === 'ink') return 'ink'
+  const isDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)')?.matches
+  return isDark ? 'night' : 'ink'
+}
+
+function applyResolvedTheme(pref) {
+  const effective = resolveEffectiveTheme(pref)
+  document.documentElement.dataset.theme = effective
+  syncAppThemeCache(pref)
+  call('theme', { mode: pref === 'auto' ? 'auto' : 'manual', night: effective === 'night' }).catch(() => {})
+}
+
+function theme(next = 'auto') {
+  const normalized = next === 'ink' || next === 'night' || next === 'auto' ? next : 'auto'
+  themePreference = normalized
+  applyResolvedTheme(normalized)
+  if (!systemThemeBound && typeof window !== 'undefined' && window.matchMedia) {
+    systemThemeBound = true
+    systemThemeMql = window.matchMedia('(prefers-color-scheme: dark)')
+    const onSysChange = () => {
+      if (themePreference === 'auto') applyResolvedTheme('auto')
+    }
+    if (typeof systemThemeMql.addEventListener === 'function') {
+      systemThemeMql.addEventListener('change', onSysChange)
+    } else if (typeof systemThemeMql.addListener === 'function') {
+      systemThemeMql.addListener(onSysChange)
+    }
+  }
 }
 
 function applyTypography() {
@@ -668,7 +698,7 @@ function applyTypography() {
 function bindEditorControls() {
   action($('#saved'), () => {
     const cur = getCurrentWork()
-    if (cur.unmaterialized) toast('输入文字或让 Noe 写作时会自动保存为本地文件')
+    if (cur.unmaterialized) toast('输入文字或让 Susie 写作时会自动保存为本地文件')
     else if (cur.herror) noe.conflict(cur)
     else save()
   })
@@ -728,7 +758,7 @@ export async function loadInitialState() {
   setCorpus(loaded.corpus || loaded.quotes || [], true)
   prefs = { ...prefs, ...(loaded.prefs || {}) }
   if (loaded.appInfo) appInfo = { ...appInfo, ...loaded.appInfo }
-  document.title = `${appInfo.displayName} · 思维燃烧`
+  document.title = appInfo.displayName || 'Susie'
   if (db.theme) syncAppThemeCache(db.theme)
   layout = loaded.layout || {}
 
@@ -740,7 +770,7 @@ export async function loadInitialState() {
     for (const v of w.versions) if (v?.doc) normalizeDocMarks(v.doc)
   }
   setCurrentWork(initialWorks.find(w => w.id === db.active && writable(w)) || recent().find(writable) || empty(), true)
-  theme(db.theme || 'ink')
+  theme(db.theme || 'auto')
   return { prefs, db, appInfo }
 }
 

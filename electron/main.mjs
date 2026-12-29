@@ -2305,7 +2305,7 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
       throw new Error('不支持的清理目标：' + target)
     }
     case 'theme':
-      nativeTheme.themeSource = body.night ? 'dark' : 'light'
+      nativeTheme.themeSource = body.mode === 'auto' ? 'system' : (body.night ? 'dark' : 'light')
       return true
     case 'updateState':
       return ensureUpdater().getState()

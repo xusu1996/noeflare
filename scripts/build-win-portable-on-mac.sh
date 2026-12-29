@@ -138,6 +138,8 @@ with zipfile.ZipFile(out_zip, 'r') as zf:
         f"{base}/resources/app/dist-web/creation-covers.webp",
         f"{base}/resources/app/dist-web/characters/01.png",
         f"{base}/resources/app/dist-web/characters/32.png",
+        f"{base}/resources/app/dist-web/splash/susie-celestial.mp4",
+        f"{base}/resources/app/dist-web/splash/susie-celestial-thumb.jpg",
         f"{base}/resources/app/hearth/dist/hearth.mjs",
         f"{base}/resources/app/native/win/ocr-worker.ps1",
         f"{base}/resources/app/assets/Susie.ico",

@@ -12,9 +12,9 @@
 </style>
 <script>
   try {
-    var _sp = JSON.parse(localStorage.getItem('noeflare.splashPrefs.v2') || '{}') || {};
     var _at = localStorage.getItem('noeflare.appTheme.v1');
-    if (_sp.theme === 'dark' || ((_sp.theme || 'auto') === 'auto' && _at === 'night')) {
+    var _sysDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    if (_at === 'night' || ((_at === 'auto' || !_at) && _sysDark)) {
       document.documentElement.setAttribute('data-boot-dark', 'true');
     }
   } catch (e) {}

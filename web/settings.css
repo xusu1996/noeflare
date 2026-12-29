@@ -157,7 +157,8 @@ body.mode-settings #app { display: none !important; }
   gap: 12px;
 }
 .nf-card-row.clickable { transition: background-color var(--dur-fast); }
-.nf-card-row.clickable:hover { background: var(--paper); }
+.nf-card-row.clickable:hover { background: color-mix(in srgb, var(--pale) 46%, var(--panel)); }
+.nf-card-row.clickable:active { transform: none; }
 .nf-card-row.is-selected { background: color-mix(in srgb, var(--point-soft) 45%, var(--panel)); }
 .nf-card-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .nf-label { font-size: 13.5px; font-weight: 400; color: var(--ink); }
@@ -340,10 +341,17 @@ body.mode-settings #app { display: none !important; }
 /* Modular Splash Plugin Picker Grid */
 .nf-splash-plugin-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+}
+.nf-splash-unified:has(> .nf-card-row) .nf-splash-plugin-grid {
   padding-bottom: 12px;
   border-bottom: 1px solid var(--line-soft);
+}
+@media (max-width: 720px) {
+  .nf-splash-plugin-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .nf-splash-plugin-card {
   display: flex;
@@ -665,6 +673,13 @@ body.mode-settings #app { display: none !important; }
 .nf-collapse-trigger {
   background: transparent;
   border: 0;
+  border-radius: 0;
+}
+.nf-collapse-trigger:active { transform: none; }
+.nf-collapse-trigger:focus-visible {
+  outline: 2px solid var(--point-border);
+  outline-offset: -2px;
+  border-radius: 13px;
 }
 .nf-collapse-meta {
   display: inline-flex;
@@ -1525,8 +1540,10 @@ body.mode-settings #app { display: none !important; }
 .nf-av-controls-col {
   flex: 1;
   min-width: 0;
+  height: 196px;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 10px;
 }
 .nf-av-shape-grid {
@@ -1538,6 +1555,7 @@ body.mode-settings #app { display: none !important; }
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
+  height: 196px;
   max-height: 196px;
   overflow-y: auto;
   padding-right: 4px;
@@ -1644,6 +1662,8 @@ body.mode-settings #app { display: none !important; }
 .nf-av-upload-box {
   display: flex;
   flex-direction: column;
+  justify-content: center;
+  height: 100%;
   gap: 7px;
 }
 .nf-av-upload-acts {

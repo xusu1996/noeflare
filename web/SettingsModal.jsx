@@ -91,7 +91,7 @@ export function SettingsView({ initialTab = 'general', onClose }) {
 
   const [displayName, setDisplayName] = useState(d.prefs.displayName || '本地用户')
   const [bio, setBio] = useState(d.db.bio || '')
-  const [theme, setTheme] = useState(d.db.theme || 'ink')
+  const [theme, setTheme] = useState(d.db.theme || 'auto')
   const [splashPlugin, setSplashPlugin] = useState(() => d.prefs.splashPlugin || getSplashPrefs().pluginId)
   const [splashEye, setSplashEye] = useState(() => d.prefs.splashEye || getSplashPrefs().eye)
   const [splashTheme, setSplashTheme] = useState(() => d.prefs.splashTheme || getSplashPrefs().theme)

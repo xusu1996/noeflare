@@ -10,15 +10,16 @@ import {
 
 /**
  * Modular Launch Splash Plugin Selector.
- * Automatically discovers every registered splash plugin (`Susie · 入座`, `小火团`, and future 3–5+ animations).
+ * Automatically discovers every registered splash plugin (`Susie · 入座`, `捧火映光`, `小火团`, and future plugins).
+ * Launch backdrop automatically follows the active app appearance theme.
  */
-export function SplashGallery({ pluginId = 'susie-seat', eye = 'rest', theme = 'auto', onChange }) {
+export function SplashGallery({ pluginId = 'susie-seat', eye = 'rest', onChange }) {
   const plugins = listSplashPlugins()
   const activePlugin = getSplashPlugin(pluginId)
-  const darkPreview = resolveSplashDark(theme)
+  const darkPreview = resolveSplashDark('auto')
 
   const update = patch => {
-    const next = saveSplashPrefs(patch)
+    const next = saveSplashPrefs({ ...patch, theme: 'auto' })
     onChange?.(next)
   }
 
@@ -63,7 +64,7 @@ export function SplashGallery({ pluginId = 'susie-seat', eye = 'rest', theme = '
                     className="soft"
                     onClick={e => {
                       e.stopPropagation()
-                      window.__replayNoefLareSplash?.({ pluginId: pl.id, eye, theme })
+                      window.__replayNoefLareSplash?.({ pluginId: pl.id, eye })
                     }}
                   >
                     <Play size={11} />
@@ -90,19 +91,6 @@ export function SplashGallery({ pluginId = 'susie-seat', eye = 'rest', theme = '
           />
         </div>
       )}
-
-      <div className="nf-card-row">
-        <div className="nf-card-meta">
-          <span className="nf-label">启动底色</span>
-          <span className="nf-desc">默认跟随当前外观主题，也可固定为宣纸浅色或墨夜深色</span>
-        </div>
-        <SegmentedControl
-          ariaLabel="启动底色"
-          value={theme}
-          onChange={v => update({ theme: v })}
-          options={[['auto', '跟随外观'], ['light', '宣纸浅色'], ['dark', '墨夜深色']]}
-        />
-      </div>
     </div>
   )
 }

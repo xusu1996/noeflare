@@ -218,7 +218,7 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
         <div className="nf-onboard-hero">
           <BrandMark size={44} variant={d.prefs?.icon || 'core'} className="nf-onboard-logo" />
           <h1>欢迎来到 {d.appInfo?.displayName || 'noeflaretest 0.98'}</h1>
-          <p>思维燃烧 · 本地优先的 AI 写作工作台{d.appInfo?.channel === 'test' ? '（隔离测试版）' : ''}</p>
+          <p>本地优先的 AI 写作工作台{d.appInfo?.channel === 'test' ? '（隔离测试版）' : ''}</p>
         </div>
 
         <div className="nf-onboard-seg">

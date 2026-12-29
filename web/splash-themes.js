@@ -69,23 +69,25 @@ export function saveSplashPrefs(patch = {}) {
 
 export function syncAppThemeCache(themeName) {
   try {
-    if (themeName === 'night' || themeName === 'ink') {
+    if (themeName === 'night' || themeName === 'ink' || themeName === 'auto') {
       localStorage.setItem(APP_THEME_KEY, themeName)
     }
   } catch {}
 }
 
 export function resolveSplashDark(prefTheme) {
-  const t = VALID_THEMES.has(prefTheme) ? prefTheme : getSplashPrefs().theme
+  const t = VALID_THEMES.has(prefTheme) ? prefTheme : 'auto'
   if (t === 'dark') return true
   if (t === 'light') return false
   const domTheme = document.documentElement?.dataset?.theme
   if (domTheme === 'night') return true
   if (domTheme === 'ink') return false
   try {
-    return localStorage.getItem(APP_THEME_KEY) === 'night'
+    const cached = localStorage.getItem(APP_THEME_KEY)
+    if (cached === 'night') return true
+    if (cached === 'ink') return false
   } catch {}
-  return false
+  return !!(typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)')?.matches)
 }
 
 function solidMonolithSvg(uid, eye = 'rest', eyeFill = '#faf9f6', allowBlink = false) {
@@ -682,11 +684,21 @@ function mountSusieSeatSplash(host = document.body, opts = {}) {
     const endCx = hasTarget ? (tRect.left + tRect.width / 2) : startCx
     const endCy = hasTarget ? (tRect.top + tRect.height / 2) : (startCy - 36)
 
+    // Keep a fixed-size invisible slot in `stage` so `Susie` wordmark & dots stay rock-steady while fading out
+    const placeholder = document.createElement('div')
+    placeholder.style.cssText = `width:${startSize}px;height:${startSize}px;flex:none;visibility:hidden;pointer-events:none;`
+    if (portrait.parentNode === stage) {
+      stage.insertBefore(placeholder, portrait)
+    }
+    overlay.appendChild(portrait)
+
     portrait.style.position = 'fixed'
     portrait.style.left = '0px'
     portrait.style.top = '0px'
     portrait.style.margin = '0'
+    portrait.style.zIndex = '2'
     portrait.style.transformOrigin = 'center center'
+    portrait.style.transform = `translate3d(${(startCx - startSize / 2).toFixed(1)}px, ${(startCy - startSize / 2).toFixed(1)}px, 0)`
 
     const exitStart = performance.now()
     const exitDur = 520
@@ -833,22 +845,121 @@ function mountEmberFlameSplash(host = document.body, opts = {}) {
   return { close, overlay }
 }
 
+/** Thumbnail for 「捧火映光」 (Gemini video) splash plugin */
+function renderCelestialThumbnail() {
+  return `<div style="width:100%;height:100%;background:#060708;overflow:hidden;display:flex;align-items:center;justify-content:center;">
+    <img src="./splash/susie-celestial-thumb.jpg" alt="捧火映光" style="width:100%;height:100%;object-fit:cover;display:block;" />
+  </div>`
+}
+
+/** Mount 「捧火映光」 cinematic video launch splash plugin */
+function mountCelestialSplash(host = document.body, opts = {}) {
+  ensureStyles()
+  const minMs = typeof opts.previewMs === 'number' ? Math.max(opts.previewMs, 2400) : 1400
+  const isPreview = typeof opts.previewMs === 'number'
+  const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+
+  const existing = document.querySelector('.nf-splash-v2, .nf-splash-seat, .nf-splash-video')
+  if (existing) existing.remove()
+
+  const overlay = document.createElement('div')
+  overlay.className = 'nf-splash-video'
+  overlay.style.cssText = `
+    position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;
+    background:#060708;cursor:pointer;user-select:none;overflow:hidden;
+    transition:opacity 0.44s cubic-bezier(0.16, 1, 0.3, 1), transform 0.48s cubic-bezier(0.16, 1, 0.3, 1);
+  `
+  overlay.setAttribute('role', 'status')
+  overlay.setAttribute('aria-label', 'Susie 载入中')
+
+  if (reduced) {
+    const img = document.createElement('img')
+    img.src = './splash/susie-celestial-poster.jpg'
+    img.alt = 'Susie'
+    img.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;'
+    overlay.appendChild(img)
+  } else {
+    const vid = document.createElement('video')
+    vid.src = './splash/susie-celestial.mp4'
+    vid.poster = './splash/susie-celestial-poster.jpg'
+    vid.autoplay = true
+    vid.muted = true
+    vid.playsInline = true
+    vid.loop = true
+    vid.preload = 'auto'
+    vid.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;'
+    overlay.appendChild(vid)
+    vid.play?.().catch(() => {})
+  }
+
+  host.appendChild(overlay)
+
+  let closed = false
+  let readyTimer = 0
+  const startedAt = performance.now()
+
+  const close = () => {
+    if (closed) return
+    closed = true
+    clearTimeout(readyTimer)
+    document.documentElement.classList.remove('nf-booting')
+    overlay.style.opacity = '0'
+    overlay.style.transform = 'scale(1.018)'
+    overlay.style.pointerEvents = 'none'
+    setTimeout(() => {
+      const v = overlay.querySelector('video')
+      if (v) { try { v.pause(); v.removeAttribute('src'); v.load() } catch {} }
+      overlay.remove()
+    }, 460)
+  }
+
+  overlay.addEventListener('click', close)
+
+  if (isPreview) {
+    readyTimer = setTimeout(close, minMs)
+  } else {
+    const checkReady = () => {
+      if (closed) return
+      const elapsed = performance.now() - startedAt
+      const appReady = document.body.dataset.ready === 'true'
+      if ((appReady && elapsed >= minMs) || elapsed >= 4500) {
+        close()
+      } else {
+        readyTimer = setTimeout(checkReady, 60)
+      }
+    }
+    readyTimer = setTimeout(checkReady, minMs)
+  }
+
+  return { close, overlay }
+}
+
 // Register built-in modular splash plugins (ordered: default first)
 registerSplashPlugin({
   id: 'susie-seat',
   name: 'Susie · 入座',
   badge: '默认',
-  description: '朱砂小苏以圆角图标稳稳现身，三颗朱点轻缓呼吸；就绪后沿弧线轻盈滑入伙伴头像位。',
+  description: '朱砂小苏圆角现身、三点呼吸，就绪后轻盈滑入头像位。',
   supportsEye: false,
   renderThumbnail: ({ dark }) => renderSusieSeatThumbnail(dark),
   mount: mountSusieSeatSplash,
 })
 
 registerSplashPlugin({
+  id: 'susie-celestial',
+  name: '捧火映光',
+  badge: '动态',
+  description: '暗金墨夜画境中双手轻捧暖焰，以高清动画载入工作台。',
+  supportsEye: false,
+  renderThumbnail: () => renderCelestialThumbnail(),
+  mount: mountCelestialSplash,
+})
+
+registerSplashPlugin({
   id: 'ember-flame',
   name: '小火团',
   badge: '经典',
-  description: '去芯一体火焰稳稳静止，背后柔光焰舌轻曳、星光与余烬徐徐升起，载入时显示「思维燃烧中...」。',
+  description: '去芯一体火焰稳稳静止，背后柔光焰舌轻曳与星光升起。',
   supportsEye: true,
   renderThumbnail: ({ eye, dark }) => renderSplashThumbnail(eye, dark),
   mount: mountEmberFlameSplash,
@@ -858,7 +969,7 @@ registerSplashPlugin({
 export function mountLaunchSplash(host = document.body, opts = {}) {
   const prefs = getSplashPrefs()
   const plugin = getSplashPlugin(opts.pluginId ?? prefs.pluginId)
-  const dark = typeof opts.dark === 'boolean' ? opts.dark : resolveSplashDark(opts.theme ?? prefs.theme)
+  const dark = typeof opts.dark === 'boolean' ? opts.dark : resolveSplashDark('auto')
   const eye = VALID_EYES.has(opts.eye) ? opts.eye : prefs.eye
   return plugin.mount(host, { ...opts, dark, eye })
 }
