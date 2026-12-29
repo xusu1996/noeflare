@@ -44,8 +44,10 @@ const staticArt = (type, state = 'rest') => {
     .replace(/<circle[^>]*class="nf-halo"[^>]*\/>/g, '')
   return 'data:image/svg+xml;base64,' + Buffer.from(clean).toString('base64')
 }
-const icons = `<link id="appLogo" rel="icon" href="${staticArt('core', 'rest')}" data-core="${staticArt('core', 'rest')}" data-match="${staticArt('match', 'rest')}">`
-const iconBootScript = `<script>window.__NF_ICON_SVGS__=${JSON.stringify(interactiveSvgs).replace(/<\//g, '<\\/')};</script>`
+const susieAvatarDataUrl = 'data:image/png;base64,' + readFileSync(join(ROOT, 'assets/Susie-Icons/avatar/avatar-256.png')).toString('base64')
+const susieDockDataUrl = 'data:image/png;base64,' + readFileSync(join(ROOT, 'assets/Susie-Icons/dock/icon-128.png')).toString('base64')
+const icons = `<link id="appLogo" rel="icon" href="${susieDockDataUrl}" data-core="${susieDockDataUrl}" data-match="${staticArt('match', 'rest')}">`
+const iconBootScript = `<script>window.__NF_ICON_SVGS__=${JSON.stringify(interactiveSvgs).replace(/<\//g, '<\\/')};window.__SUSIE_BRAND_AVATAR__=${JSON.stringify(susieAvatarDataUrl)};window.__SUSIE_DOCK_ICON__=${JSON.stringify(susieDockDataUrl)};</script>`
 
 const html = read('web/index.html')
   .replace('<!--MARK-->', () => marks)
@@ -55,7 +57,7 @@ const html = read('web/index.html')
 mkdirSync(join(ROOT, 'dist-web'), { recursive: true })
 copyFileSync(join(ROOT, 'web/assets/creation-covers.webp'), join(ROOT, 'dist-web/creation-covers.webp'))
 writeFileSync(join(ROOT, 'dist-web/index.html'), html, 'utf8')
-console.log('Built NoefLare Electron web bundle:', html.length, 'bytes -> dist-web/index.html')
+console.log('Built Susie Electron web bundle:', html.length, 'bytes -> dist-web/index.html')
 
 // Bundle Windows capture overlay as a single file (no file:// ES module CORS block in Chromium)
 const overlayBundle = await build({

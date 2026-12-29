@@ -4,7 +4,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
  * Curated partner avatar presets shared across BrandMark, Sidebar, NoeCenter & Settings.
  */
 export const AVATAR_SHAPES = [
-  { id: 'core', label: '焰心' },
+  { id: 'core', label: 'Susie' },
   { id: 'match', label: '火柴' },
   { id: 'spark', label: '星火' },
   { id: 'feather', label: '羽笔' },
@@ -149,8 +149,11 @@ export function BrandMark({ size = 22, variant = 'core', className = '', title, 
   const timerRef = useRef(null)
   const hoveringRef = useRef(false)
   const wrapRef = useRef(null)
+  const susieImg = typeof window !== 'undefined' ? (window.__SUSIE_BRAND_AVATAR__ || window.__SUSIE_DOCK_ICON__ || '') : ''
+  const useSusiePortrait = (variant === 'core' || variant === 'susie') && !!susieImg
 
   const svgMarkup = useMemo(() => {
+    if (useSusiePortrait) return ''
     const raw = window.__NF_ICON_SVGS__?.[variant] || window.__NF_ICON_SVGS__?.core || ''
     if (!raw) return ''
     const cropBox = variant === 'match' ? '22 10 76 112' : '18 10 84 100'
@@ -199,6 +202,36 @@ export function BrandMark({ size = 22, variant = 'core', className = '', title, 
     }
   }, [interactive])
 
+  if (useSusiePortrait) {
+    const isBrandTile = className.includes('nf-brand-tile') || className.includes('nf-side-logo')
+    return (
+      <span
+        ref={wrapRef}
+        className={'nf-brand-mark nf-susie-mark ' + className}
+        style={{
+          width: size,
+          height: size,
+          borderRadius: isBrandTile ? '24%' : '50%',
+          overflow: 'hidden',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          flex: 'none',
+          background: '#f53013',
+        }}
+        title={title}
+        onClick={onClick}
+      >
+        <img
+          src={susieImg}
+          alt="Susie"
+          draggable={false}
+          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+        />
+      </span>
+    )
+  }
+
   return (
     <span
       ref={wrapRef}
@@ -232,7 +265,7 @@ export function BrandMark({ size = 22, variant = 'core', className = '', title, 
  * - Uploaded local image data URL: `data:image/...`
  * - Backward-compatible initials: `initials:XX` or short text
  */
-export function PartnerAvatar({ avatar = 'core', name = 'Noe', size = 24, interactive = false, className = '' }) {
+export function PartnerAvatar({ avatar = 'core', name = 'Susie', size = 24, interactive = false, className = '' }) {
   const parsed = parsePartnerAvatar(avatar)
 
   if (parsed.kind === 'brand') {

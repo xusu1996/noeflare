@@ -224,7 +224,7 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterTabApi }) {
         const meta = {
           source: '网页阅读',
           sourceType: 'web',
-          originApp: 'NoefLare 内置浏览器',
+          originApp: 'Susie 内置浏览器',
           originTitle: sel.originTitle || tab.title,
           originUrl: sel.originUrl || tab.url,
           context: sel.context || sel.text

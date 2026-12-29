@@ -121,7 +121,7 @@ export function renderSplashThumbnail(eye = 'rest', dark = false) {
       <path d="${FLAME_PATH}" fill="url(#nfsp-th-fl)"/>
       ${eyes}
     </g>
-    <text x="110" y="90" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="${textCol}">NoefLare</text>
+    <text x="110" y="90" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="${textCol}">Susie</text>
     <text x="110" y="104" text-anchor="middle" font-family="-apple-system, PingFang SC, sans-serif" font-size="8.2" letter-spacing="1.2" fill="${subCol}">思维燃烧中...</text>
     <rect x="86" y="112" width="48" height="1.6" rx="1" fill="${dark ? 'rgba(255,255,255,0.12)' : 'rgba(31,27,24,0.10)'}"/>
     <rect x="94" y="112" width="18" height="1.6" rx="1" fill="#E85A30"/>
@@ -536,13 +536,18 @@ export function mountLaunchSplash(host = document.body, opts = {}) {
   overlay.dataset.eye = eye
   overlay.setAttribute('role', 'status')
   overlay.setAttribute('aria-label', '思维燃烧中...')
+  const susieLogo = typeof window !== 'undefined' ? (window.__SUSIE_BRAND_AVATAR__ || window.__SUSIE_DOCK_ICON__ || '') : ''
+  const splashLogoHtml = susieLogo
+    ? `<img src="${susieLogo}" alt="Susie" style="width:100%;height:100%;object-fit:cover;border-radius:24%;display:block;box-shadow:0 10px 30px rgba(210,50,24,0.22);" />`
+    : solidMonolithSvg('boot-' + Math.random().toString(36).slice(2, 7), eye, eyeFill, true)
+
   overlay.innerHTML = `
     <div class="nf-splash-v2-grain" aria-hidden="true"></div>
     <canvas class="nf-sp-back"></canvas>
     <div class="nf-splash-v2-core">
-      <div class="nf-splash-v2-logo">${solidMonolithSvg('boot-' + Math.random().toString(36).slice(2, 7), eye, eyeFill, true)}</div>
-      <div class="nf-splash-v2-word">NoefLare</div>
-      <div class="nf-splash-v2-status"><span>思维燃烧中</span><span class="nf-splash-v2-dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></div>
+      <div class="nf-splash-v2-logo">${splashLogoHtml}</div>
+      <div class="nf-splash-v2-word">Susie</div>
+      <div class="nf-splash-v2-status"><span>准备创作空间</span><span class="nf-splash-v2-dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></div>
       <div class="nf-splash-v2-bar" aria-hidden="true"></div>
     </div>
     <canvas class="nf-sp-front"></canvas>

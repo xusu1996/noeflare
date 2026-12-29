@@ -126,13 +126,13 @@ if [ "$CHECK_VERSION" -eq 1 ]; then
 fi
 
 if [ "$CHANNEL" = "release" ]; then
-  DISPLAY_NAME="NoefLare"
-  EXEC_NAME="NoefLare"
-  BUNDLE_ID="com.xusulabs.noeflare"
+  DISPLAY_NAME="Susie"
+  EXEC_NAME="Susie"
+  BUNDLE_ID="com.xusulabs.susie"
 else
-  DISPLAY_NAME="noeflaretest ${SHORT_VER}"
-  EXEC_NAME="noeflaretest"
-  BUNDLE_ID="com.xusulabs.noeflaretest"
+  DISPLAY_NAME="susietest ${SHORT_VER}"
+  EXEC_NAME="susietest"
+  BUNDLE_ID="com.xusulabs.susietest"
 fi
 
 APP_BUNDLE="$OUT_DIR/${DISPLAY_NAME}.app"
@@ -159,7 +159,7 @@ mv "$APP_BUNDLE/Contents/MacOS/Electron" "$APP_BUNDLE/Contents/MacOS/$EXEC_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$EXEC_NAME"
 
 # Replace icon and strip default Electron demo app
-cp "$ROOT/assets/NoefLare.icns" "$APP_BUNDLE/Contents/Resources/NoefLare.icns"
+cp "$ROOT/assets/Susie.icns" "$APP_BUNDLE/Contents/Resources/Susie.icns"
 rm -f "$APP_BUNDLE/Contents/Resources/electron.icns" "$APP_BUNDLE/Contents/Resources/default_app.asar"
 
 echo "==> [4/6] Copying production payload into Contents/Resources/app/..."
@@ -187,7 +187,7 @@ plist['CFBundleDevelopmentRegion'] = 'zh_CN'
 plist['CFBundleDisplayName'] = display_name
 plist['CFBundleName'] = display_name
 plist['CFBundleIdentifier'] = bundle_id
-plist['CFBundleIconFile'] = 'NoefLare.icns'
+plist['CFBundleIconFile'] = 'Susie.icns'
 plist['CFBundleExecutable'] = exec_name
 plist['CFBundleShortVersionString'] = short_ver
 plist['CFBundleVersion'] = short_ver
@@ -323,12 +323,12 @@ if [ "$INSTALL" -eq 1 ]; then
   TARGET_APP="/Applications/${DISPLAY_NAME}.app"
   echo "==> Installing to ${TARGET_APP}..."
   if [ "$CHANNEL" = "release" ]; then
-    pkill -f "/Applications/NoefLare.app/Contents/MacOS/NoefLare" 2>/dev/null || true
-    pkill -f "/Applications/NoefLare.app/Contents/Resources/app/hearth/dist/hearth.mjs" 2>/dev/null || true
+    pkill -f "/Applications/Susie.app/Contents/MacOS/Susie" 2>/dev/null || true
+    pkill -f "/Applications/Susie.app/Contents/Resources/app/hearth/dist/hearth.mjs" 2>/dev/null || true
   else
     pkill -f "$ROOT/runtime/electron" 2>/dev/null || true
     pkill -f "$ROOT/hearth/dist/hearth.mjs" 2>/dev/null || true
-    pkill -f "${TARGET_APP}/Contents/MacOS/noeflaretest" 2>/dev/null || true
+    pkill -f "${TARGET_APP}/Contents/MacOS/susietest" 2>/dev/null || true
     pkill -f "${TARGET_APP}/Contents/Resources/app/hearth/dist/hearth.mjs" 2>/dev/null || true
   fi
   sleep 0.6

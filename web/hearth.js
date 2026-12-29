@@ -341,7 +341,7 @@ function getDefaultSpace() {
   const hit = savedId ? available.find(s => s.id === savedId) : null
   if (hit) return hit
   const builtIn = (builtInDefaultPath && available.find(s => s.path === builtInDefaultPath))
-    || available.find(s => s.name === '默认空间' || s.name === '默认资料空间' || s.name === 'NoefLare')
+    || available.find(s => s.name === '默认空间' || s.name === '默认资料空间' || s.name === 'Susie' || s.name === 'NoefLare')
   return builtIn || available[0] || noe.space || null
 }
 
@@ -865,7 +865,7 @@ async function start() {
     offHearthMsg = window.noeflareElectron.onHearthMessage(msg => window.hearth?.receive(msg))
   }
   client = connectHearth({
-    client: { name: 'NoefLare-Electron', version: d.appInfo?.version || '1.0.0' },
+    client: { name: 'Susie-Electron', version: d.appInfo?.version || '1.0.0' },
     handler: {
       postMessage(body) {
         const payload = clone(body)

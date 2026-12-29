@@ -13,10 +13,10 @@ SHA_FILE="$WIN_CACHE/SHASUMS256.txt"
 BASE_URL="https://github.com/electron/electron/releases/download/v${ELECTRON_VER}"
 
 STAGE_ROOT="$ROOT/dist-win"
-APP_DIR="$STAGE_ROOT/NoefLare-${APP_VER}-win-x64"
+APP_DIR="$STAGE_ROOT/Susie-${APP_VER}-win-x64"
 APP_PAYLOAD="$APP_DIR/resources/app"
 OUT_DIR="$ROOT/dist-release"
-OUT_ZIP="$OUT_DIR/NoefLare-${APP_VER}-win-x64-portable.zip"
+OUT_ZIP="$OUT_DIR/Susie-${APP_VER}-win-x64-portable.zip"
 OUT_SHA="${OUT_ZIP}.sha256"
 
 echo "==> [1/5] Building Hearth kernel, Windows icon & web/overlay bundles..."
@@ -49,7 +49,7 @@ echo "==> [3/5] Assembling Windows portable directory..."
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR" "$OUT_DIR"
 unzip -q "$WIN_ZIP" -d "$APP_DIR"
-mv "$APP_DIR/electron.exe" "$APP_DIR/NoefLare.exe"
+mv "$APP_DIR/electron.exe" "$APP_DIR/Susie.exe"
 rm -f "$APP_DIR/resources/default_app.asar"
 
 mkdir -p "$APP_PAYLOAD/assets" "$APP_PAYLOAD/hearth" "$APP_PAYLOAD/native"
@@ -57,7 +57,8 @@ cp "$ROOT/package.json" "$APP_PAYLOAD/package.json"
 cp "$ROOT/THIRD_PARTY.txt" "$APP_PAYLOAD/THIRD_PARTY.txt"
 cp -R "$ROOT/electron" "$APP_PAYLOAD/electron"
 cp -R "$ROOT/dist-web" "$APP_PAYLOAD/dist-web"
-cp "$ROOT/assets/NoefLare.ico" "$APP_PAYLOAD/assets/NoefLare.ico"
+cp "$ROOT/assets/Susie.ico" "$APP_PAYLOAD/assets/Susie.ico"
+cp -R "$ROOT/assets/Susie-Icons" "$APP_PAYLOAD/assets/Susie-Icons"
 cp -R "$ROOT/assets/NoefLare-Icons" "$APP_PAYLOAD/assets/NoefLare-Icons"
 cp "$ROOT/hearth/package.json" "$APP_PAYLOAD/hearth/package.json"
 cp -R "$ROOT/hearth/dist" "$APP_PAYLOAD/hearth/dist"
@@ -67,15 +68,15 @@ cp -R "$ROOT/native/win" "$APP_PAYLOAD/native/win"
 python3 - "$APP_DIR/使用说明.txt" "$APP_VER" <<'PY'
 import sys
 path, ver = sys.argv[1], sys.argv[2]
-text = f"""NoefLare（思维燃烧）v{ver} Windows x64 便携版 · 使用说明
+text = f"""Susie（苏西）v{ver} Windows x64 便携版 · 使用说明
 ========================================================
 
 1. 启动方式
    - 请先【完整解压整个压缩包】到任意普通文件夹（不要在压缩包窗口里直接双击运行）。
-   - 解压后双击文件夹中的 NoefLare.exe 即可启动。
+   - 解压后双击文件夹中的 Susie.exe 即可启动。
 
 2. Windows 安全提示（SmartScreen）
-   - 当前抢先体验版暂未进行商业代码签名。
+   - 当前版本暂未进行商业代码签名。
    - 若首次打开提示「Windows 已保护你的电脑」，请点击【更多信息】→【仍要运行】。
 
 3. 首次配置模型
@@ -88,11 +89,11 @@ text = f"""NoefLare（思维燃烧）v{ver} Windows x64 便携版 · 使用说�
    - 也可直接在右侧内置浏览器中划选任意网页文字，零 OCR 误差一键收入语料库。
 
 5. 升级与数据位置
-   - 您的文稿、语料、伙伴配置与密钥均保存在系统数据目录（%APPDATA%\\NoefLare）及您挂载的工作区文件夹中，与程序目录分离。
-   - 当左下角或【设置 → 通用】提示有新版本时，可一键下载新版压缩包；关闭旧版后解压覆盖程序目录即可，原有数据不会丢失。
+   - 您的文稿、语料、伙伴配置与密钥均保存在系统数据目录（%APPDATA%\\Susie）及您挂载的工作区文件夹中，与程序目录分离。
+   - 推荐优先使用官方安装包（Susie-Setup-*.exe）安装，后续新版本可直接在软件内一键静默覆盖升级。
 
 6. 注意事项
-   - 请勿删除 resources 文件夹或移动单独的 NoefLare.exe。
+   - 请勿删除 resources 文件夹或移动单独的 Susie.exe。
    - 如有问题，请前往 https://github.com/xusu1996/noeflare/issues 反馈。
 """
 data = b'\xef\xbb\xbf' + text.replace('\n', '\r\n').encode('utf-8')
@@ -102,7 +103,7 @@ PY
 
 echo "==> [4/5] Compressing $OUT_ZIP (UTF-8 filenames via Python zipfile)..."
 rm -f "$OUT_ZIP" "$OUT_SHA"
-python3 - "$STAGE_ROOT" "NoefLare-${APP_VER}-win-x64" "$OUT_ZIP" <<'PY'
+python3 - "$STAGE_ROOT" "Susie-${APP_VER}-win-x64" "$OUT_ZIP" <<'PY'
 import os, sys, zipfile
 stage_root, folder, out_zip = sys.argv[1], sys.argv[2], sys.argv[3]
 src_dir = os.path.join(stage_root, folder)
@@ -119,7 +120,7 @@ PY
 (cd "$OUT_DIR" && shasum -a 256 "$(basename "$OUT_ZIP")" > "$(basename "$OUT_SHA")")
 
 echo "==> [5/5] Verifying zip integrity & required payload files..."
-python3 - "$OUT_ZIP" "NoefLare-${APP_VER}-win-x64" <<'PY'
+python3 - "$OUT_ZIP" "Susie-${APP_VER}-win-x64" <<'PY'
 import sys, zipfile
 out_zip, base = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(out_zip, 'r') as zf:
@@ -128,7 +129,7 @@ with zipfile.ZipFile(out_zip, 'r') as zf:
         raise SystemExit(f"Corrupt entry in zip: {bad}")
     names = set(zf.namelist())
     required = [
-        f"{base}/NoefLare.exe",
+        f"{base}/Susie.exe",
         f"{base}/resources/app/package.json",
         f"{base}/resources/app/electron/channel.mjs",
         f"{base}/resources/app/electron/updater.mjs",
@@ -137,7 +138,8 @@ with zipfile.ZipFile(out_zip, 'r') as zf:
         f"{base}/resources/app/dist-web/creation-covers.webp",
         f"{base}/resources/app/hearth/dist/hearth.mjs",
         f"{base}/resources/app/native/win/ocr-worker.ps1",
-        f"{base}/resources/app/assets/NoefLare.ico",
+        f"{base}/resources/app/assets/Susie.ico",
+        f"{base}/resources/app/assets/Susie-Icons/avatar/avatar-256.png",
         f"{base}/使用说明.txt",
     ]
     missing = [r for r in required if r not in names]

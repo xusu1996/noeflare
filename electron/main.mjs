@@ -26,8 +26,8 @@ if (process.platform === 'win32') {
 }
 
 const DEFAULT_DATA_DIR = join(app.getPath('appData'), CHANNEL_INFO.appName)
-const DATA_DIR = process.env.NOEFLARE_DATA_DIR || DEFAULT_DATA_DIR
-const RELEASE_DATA_DIR = join(app.getPath('appData'), 'NoefLare')
+const DATA_DIR = process.env.SUSIE_DATA_DIR || process.env.NOEFLARE_DATA_DIR || DEFAULT_DATA_DIR
+const RELEASE_DATA_DIR = join(app.getPath('appData'), 'Susie')
 const DESK_DIR = join(DATA_DIR, 'Desk06')
 const CORPUS_FILE = join(DATA_DIR, 'corpus.json')
 const LEGACY_CLIPS_FILE = join(DATA_DIR, 'clips.json')
@@ -96,8 +96,8 @@ function sanitizeFilename(raw, fallback = '未命名', maxLen = 60) {
 
 function resolveAppIcon() {
   const candidates = process.platform === 'win32'
-    ? [join(ROOT_DIR, 'assets', 'NoefLare.ico'), join(ROOT_DIR, 'assets', 'NoefLare-Icons', 'png', 'core', 'ember', 'icon-128.png')]
-    : [join(ROOT_DIR, 'assets', 'NoefLare-Icons', 'png', 'core', 'ember', 'icon-128.png')]
+    ? [join(ROOT_DIR, 'assets', 'Susie.ico'), join(ROOT_DIR, 'assets', 'Susie-Icons', 'dock', 'icon-128.png')]
+    : [join(ROOT_DIR, 'assets', 'Susie-Icons', 'dock', 'icon-128.png')]
   return candidates.find(p => existsSync(p))
 }
 
@@ -448,10 +448,9 @@ function sendAppEvent(type, payload = {}) {
 }
 
 let dockIconResetTimer = null
-function setDockIconState(state = 'rest') {
+function setDockIconState(_state = 'rest') {
   if (process.platform !== 'darwin' || !app.dock) return
-  const iconName = loadPrefs().icon === 'match' ? 'match' : 'core'
-  const p = join(ROOT_DIR, 'assets', `dock-${iconName}-${state}.png`)
+  const p = join(ROOT_DIR, 'assets', 'Susie-Icons', 'dock', 'icon-512.png')
   if (existsSync(p)) app.dock.setIcon(nativeImage.createFromPath(p))
 }
 
@@ -1491,13 +1490,13 @@ function setupTrayAndShortcuts() {
   const searchKeyLabel = isMac ? (isTest ? '⌃⌥⇧L' : '⌥⇧L') : (isTest ? 'Ctrl+Alt+Shift+L' : 'Alt+Shift+L')
   try {
     const iconPath = isMac
-      ? join(ROOT_DIR, 'assets', 'NoefLare-Icons', 'png', 'core', 'ember', 'icon-rest-48.png')
-      : (resolveAppIcon() || join(ROOT_DIR, 'assets', 'NoefLare-Icons', 'png', 'core', 'ember', 'icon-rest-48.png'))
+      ? join(ROOT_DIR, 'assets', 'Susie-Icons', 'dock', 'icon-64.png')
+      : (resolveAppIcon() || join(ROOT_DIR, 'assets', 'Susie-Icons', 'dock', 'icon-64.png'))
     if (existsSync(iconPath)) {
       const baseImg = nativeImage.createFromPath(iconPath)
       const img = isMac ? baseImg.resize({ width: 18, height: 18 }) : baseImg
       tray = new Tray(img)
-      tray.setToolTip(`${CHANNEL_INFO.displayName} · 思维燃烧`)
+      tray.setToolTip(`${CHANNEL_INFO.displayName}`)
       const showMain = () => {
         if (!mainWindow || mainWindow.isDestroyed()) createWindow()
         if (mainWindow.isMinimized()) mainWindow.restore()
@@ -1746,7 +1745,7 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
       ].filter(Boolean).join('\n\n')).join('\n\n---\n\n')
       const saved = await dialog.showSaveDialog(mainWindow, {
         title: '导出语料为 Markdown',
-        defaultPath: 'NoefLare-语料摘录.md'
+        defaultPath: 'Susie-语料摘录.md'
       })
       if (saved.canceled || !saved.filePath) return false
       writeFileSync(saved.filePath, md, 'utf8')
@@ -2331,14 +2330,15 @@ let macUpdateStaged = false
 
 function isWindowsNsisInstall() {
   if (process.platform !== 'win32') return false
-  return existsSync(join(dirname(process.execPath), 'Uninstall NoefLare.exe'))
+  const dir = dirname(process.execPath)
+  return existsSync(join(dir, 'Uninstall Susie.exe')) || existsSync(join(dir, 'Uninstall NoefLare.exe'))
 }
 
 function canUseMacAutoUpdate() {
   return process.platform === 'darwin'
     && app.isPackaged
     && CHANNEL_INFO.channel === 'release'
-    && /\/Applications\/NoefLare\.app\//.test(process.execPath)
+    && /\/Applications\/(Susie|NoefLare)\.app\//.test(process.execPath)
 }
 
 function stageMacSquirrelUpdate(zipPath, { version = '', releaseName = '', notes = '' } = {}) {
@@ -2360,7 +2360,7 @@ function stageMacSquirrelUpdate(zipPath, { version = '', releaseName = '', notes
           const port = typeof addr === 'object' && addr ? addr.port : 0
           const payload = JSON.stringify({
             url: `http://127.0.0.1:${port}/${token}/update.zip`,
-            name: releaseName || version || 'NoefLare',
+            name: releaseName || version || 'Susie',
             notes: notes || '',
           })
           res.writeHead(200, {
@@ -2467,7 +2467,7 @@ function ensureUpdater() {
     updater = createUpdater({
       currentVersion: CHANNEL_INFO.version,
       dataDir: DATA_DIR,
-      repo: process.env.NOEFLARE_UPDATE_REPO || 'xusu1996/noeflare',
+      repo: process.env.SUSIE_UPDATE_REPO || process.env.NOEFLARE_UPDATE_REPO || 'xusu1996/noeflare',
       supportsMacAutoUpdate: canUseMacAutoUpdate(),
       canSilentWindowsUpgrade: isWindowsNsisInstall,
       getDownloadsDir: () => app.getPath('downloads'),

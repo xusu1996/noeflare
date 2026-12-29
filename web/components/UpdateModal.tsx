@@ -62,7 +62,7 @@ export function UpdateModal({
   const isZipAsset = /\.zip$/i.test(state.downloadedPath || state.asset?.name || '')
   const readyTip = readyToInstall
     ? (silentUpgrade
-        ? '新版本已校验就绪，点击「重启并安装」将自动完成替换并重新启动 NoefLare（文稿、语料与设置不受影响）。'
+        ? '新版本已校验就绪，点击「重启并安装」将自动完成替换并重新启动 Susie（文稿、语料与设置不受影响）。'
         : '新版安装程序已校验就绪，点击「启动安装向导」完成一次性安装后，后续版本均可一键静默升级重启（文稿、语料与设置不受影响）。')
     : isWin
       ? (isZipAsset

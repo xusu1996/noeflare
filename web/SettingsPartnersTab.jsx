@@ -311,7 +311,7 @@ export function SettingsPartnersTab({ providerCatalog = [] }) {
     return [{
       id: 'noe',
       spaceId: 'partner:noe',
-      name: 'Noe',
+      name: 'Susie',
       role: '创作伙伴',
       avatar: 'core',
       soul: '',
@@ -446,7 +446,7 @@ export function SettingsPartnersTab({ providerCatalog = [] }) {
     if (!p?.id || p.builtin || p.id === 'noe') return
     const ok = await dialog(
       `删除伙伴「${p.name}」？`,
-      '删除后该伙伴将从侧边栏头像切换栏移除，内置主伙伴 Noe 不受影响。',
+      '删除后该伙伴将从侧边栏头像切换栏移除，内置主伙伴 Susie 不受影响。',
       '确认删除'
     )
     if (!ok) return
@@ -491,7 +491,7 @@ export function SettingsPartnersTab({ providerCatalog = [] }) {
 
   const previewAvatar = buildAvatarString(form)
   const previewParsed = parsePartnerAvatar(previewAvatar)
-  const previewFullBleed = previewParsed.kind !== 'brand'
+  const previewFullBleed = previewParsed.kind !== 'brand' || previewParsed.variant === 'core'
 
   return (
     <>
@@ -516,7 +516,7 @@ export function SettingsPartnersTab({ providerCatalog = [] }) {
           const routeLabel = formatRouteSummary(p.route)
           const hasSoul = !!(p.soul && String(p.soul).trim())
           const parsedAv = parsePartnerAvatar(p.avatar || 'core')
-          const isFullBleed = parsedAv.kind !== 'brand'
+          const isFullBleed = parsedAv.kind !== 'brand' || parsedAv.variant === 'core'
           return (
             <div key={p.id} className="nf-card-row nf-partner-mgmt-row">
               <div className="nf-partner-mgmt-left">
@@ -880,7 +880,7 @@ export function SettingsPartnersTab({ providerCatalog = [] }) {
                   <input
                     type="text"
                     value={form.name}
-                    placeholder="例如：Noe / 行业编辑 / 逻辑复核"
+                    placeholder="例如：Susie / 行业编辑 / 逻辑复核"
                     onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
                   />
                 </label>

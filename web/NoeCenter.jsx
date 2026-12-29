@@ -123,7 +123,7 @@ export function NoeCenter({
   const partner = (noe.partners || []).find(p => p.id === partnerId) || {
     id: partnerId,
     spaceId: `partner:${partnerId}`,
-    name: partnerId === 'noe' ? 'Noe' : partnerId,
+    name: partnerId === 'noe' ? 'Susie' : partnerId,
     role: '创作伙伴',
     avatar: 'core',
     activeSessionId: '',
@@ -467,7 +467,7 @@ export function NoeCenter({
   const pendingInteraction = store.pending[0]
   const userName = d.prefs.displayName || '本地用户'
   const parsedPartnerAv = parsePartnerAvatar(partner.avatar || 'core')
-  const isFullAvatar = parsedPartnerAv.kind !== 'brand'
+  const isFullAvatar = parsedPartnerAv.kind !== 'brand' || parsedPartnerAv.variant === 'core'
   const openSwarmBoard = () => {
     if (onOpenSwarmPanel) onOpenSwarmPanel()
     else signal('open-swarm-dock')

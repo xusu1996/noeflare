@@ -21,12 +21,12 @@ export function formatShortVersion(version) {
 export function detectChannel(
   platform = process.platform,
   execPath = process.execPath,
-  envChannel = process.env.NOEFLARE_CHANNEL,
+  envChannel = process.env.SUSIE_CHANNEL || process.env.NOEFLARE_CHANNEL,
 ) {
   if (envChannel === 'release') return 'release'
   if (envChannel === 'test') return 'test'
-  if (platform === 'darwin' && /\/NoefLare\.app\//.test(execPath)) return 'release'
-  if (platform === 'win32' && /(?:^|[\\/])NoefLare\.exe$/i.test(execPath)) return 'release'
+  if (platform === 'darwin' && /\/(Susie|NoefLare)\.app\//.test(execPath)) return 'release'
+  if (platform === 'win32' && /(?:^|[\\/])(Susie|NoefLare)\.exe$/i.test(execPath)) return 'release'
   return 'test'
 }
 
@@ -37,20 +37,20 @@ const channel = detectChannel()
 export const CHANNEL_INFO = channel === 'release'
   ? {
       channel: 'release',
-      appId: 'com.xusulabs.noeflare',
-      appName: 'NoefLare',
-      displayName: 'NoefLare',
-      brandLabel: 'NoefLare',
+      appId: 'com.xusulabs.susie',
+      appName: 'Susie',
+      displayName: 'Susie',
+      brandLabel: 'Susie',
       badge: '',
       version,
       shortVersion,
     }
   : {
       channel: 'test',
-      appId: 'com.xusulabs.noeflaretest',
-      appName: 'noeflaretest',
-      displayName: `noeflaretest ${shortVersion}`,
-      brandLabel: 'noeflaretest',
+      appId: 'com.xusulabs.susietest',
+      appName: 'susietest',
+      displayName: `susietest ${shortVersion}`,
+      brandLabel: 'susietest',
       badge: shortVersion,
       version,
       shortVersion,

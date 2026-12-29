@@ -22,7 +22,7 @@ export function SettingsGeneralTab({
   const activeAcc = getActiveAccount(d.prefs)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [updateModalOpen, setUpdateModalOpen] = useState(false)
-  const appInfo = d.appInfo || { displayName: 'NoefLare', version: '' }
+  const appInfo = d.appInfo || { displayName: 'Susie', version: '' }
   const updateState = d.updateState
   const hasNewUpdate = updateState?.status === 'available' && !!updateState?.latestVersion
 
@@ -178,7 +178,7 @@ export function SettingsGeneralTab({
         <div className="nf-card-row">
           <div className="nf-card-meta">
             <span className="nf-label">
-              {appInfo.displayName || 'NoefLare'} {appInfo.version ? `v${appInfo.version}` : ''}
+              {appInfo.displayName || 'Susie'} {appInfo.version ? `v${appInfo.version}` : ''}
             </span>
             <span className="nf-desc">
               {hasNewUpdate

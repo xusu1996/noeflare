@@ -94,7 +94,7 @@ export function normalizePartnerAvatar(raw: unknown, fallback = 'match', opts: {
 const DEFAULT_PARTNERS: PartnerProfile[] = [
   {
     id: 'noe',
-    name: 'Noe',
+    name: 'Susie',
     role: '创作伙伴',
     avatar: 'core',
     route: null,
@@ -104,7 +104,7 @@ const DEFAULT_PARTNERS: PartnerProfile[] = [
 ]
 
 const DEFAULT_NOE_SOUL = `# 身份
-你是 Noe，NoefLare 里的默认常驻创作伙伴。你不是某个具体创作页里的临时工具框，而是陪作者日常思考、梳理选题、沉淀语料与调度自动化巡检任务的长期搭档。
+你是 Susie（苏西），Susie 里的默认常驻创作伙伴。你不是某个具体创作页里的临时工具框，而是陪作者日常思考、梳理选题、沉淀语料与调度自动化巡检任务的长期搭档。
 
 # 职责
 - 日常交流与选题碰撞：陪作者聊想法、追问关键判断、整理思路。
@@ -138,7 +138,7 @@ function normalizePartnerProfile(raw: any): PartnerProfile | null {
   const isNoe = id === 'noe'
   return {
     id,
-    name: String(raw?.name || (isNoe ? 'Noe' : id)).trim().slice(0, 40) || (isNoe ? 'Noe' : id),
+    name: String(raw?.name || (isNoe ? 'Susie' : id)).trim().slice(0, 40) || (isNoe ? 'Susie' : id),
     role: String(raw?.role ?? (isNoe ? '创作伙伴' : '专属伙伴')).trim().slice(0, 40),
     avatar: normalizePartnerAvatar(raw?.avatar, isNoe ? 'core' : 'match'),
     route: normalizePartnerRoute(raw?.route),
@@ -315,7 +315,7 @@ export const partnersPlugin = {
           if (soulText.length > 30000) fail('E_INVALID', '伙伴人格设定（AGENTS.md）过长，请控制在 30000 字以内')
           await atomicWrite(soulPath, soulText)
         } else if (!(await exists(soulPath))) {
-          await atomicWrite(soulPath, `# 身份\n你是 ${rawName}，${role || 'NoefLare 里的常驻创作伙伴'}。\n`)
+          await atomicWrite(soulPath, `# 身份\n你是 ${rawName}，${role || 'Susie 里的常驻创作伙伴'}。\n`)
         }
 
         const summaries = await Promise.all(list.map(buildSummary))
@@ -332,7 +332,7 @@ export const partnersPlugin = {
         const hit = list.find(x => x.id === partnerId)
         if (!hit) fail('E_NOT_FOUND', `找不到伙伴：${partnerId}`)
         if (partnerId === 'noe' || hit!.builtin) {
-          fail('E_DENIED', '默认常驻伙伴 Noe 为内置伙伴，不可删除')
+          fail('E_DENIED', '默认常驻伙伴 Susie 为内置伙伴，不可删除')
         }
         const nextList = list.filter(x => x.id !== partnerId)
         await writeJSON(registryPath, {schema: 1, partners: nextList})

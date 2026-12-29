@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
- * Generate assets/NoefLare.ico (standard Vista+ PNG-in-ICO container) from existing core PNG icons.
- * Uses macOS `sips` if available to produce a crisp 256x256 frame from icon-512.png;
- * gracefully falls back to [16, 32, 48, 128] on platforms without `sips`.
+ * Generate assets/Susie.ico (standard Vista+ PNG-in-ICO container) from Susie dock PNG icons.
+ * Uses pre-rendered [16, 32, 48, 128, 256] PNGs in assets/Susie-Icons/dock/.
  */
 import { readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -12,8 +11,8 @@ import { fileURLToPath } from 'node:url'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(__dirname, '..')
-const ICON_DIR = join(ROOT, 'assets', 'NoefLare-Icons', 'png', 'core', 'ember')
-const OUT_ICO = join(ROOT, 'assets', 'NoefLare.ico')
+const ICON_DIR = join(ROOT, 'assets', 'Susie-Icons', 'dock')
+const OUT_ICO = join(ROOT, 'assets', 'Susie.ico')
 
 const entries = []
 for (const size of [16, 32, 48, 128]) {

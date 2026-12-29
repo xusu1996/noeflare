@@ -124,7 +124,7 @@ export class HearthHost {
   }
 
   defaultSpace(documentsDir) {
-    const target = join(documentsDir, 'NoefLare')
+    const target = join(documentsDir, 'Susie')
     mkdirSync(target, { recursive: true })
     return this._grant(target, '默认空间', false)
   }

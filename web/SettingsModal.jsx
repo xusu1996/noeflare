@@ -336,7 +336,7 @@ export function SettingsView({ initialTab = 'general', onClose }) {
         </nav>
 
         <div className="nf-settings-ver">
-          {d.appInfo?.channel === 'release' ? `NoefLare ${d.appInfo.version}` : (d.appInfo?.displayName || 'noeflaretest')}
+          {d.appInfo?.channel === 'release' ? `Susie ${d.appInfo.version}` : (d.appInfo?.displayName || 'susietest')}
         </div>
       </aside>
 
@@ -557,7 +557,7 @@ export function SettingsView({ initialTab = 'general', onClose }) {
                     <div className="nf-card-row">
                       <div className="nf-card-meta">
                         <span className="nf-label">从正式版只读导入语料副本</span>
-                        <span className="nf-desc">仅读取正式版 NoefLare 语料并追加缺失条目到当前测试通道，绝不修改正式版任何文件</span>
+                        <span className="nf-desc">仅读取正式版 Susie 语料并追加缺失条目到当前测试通道，绝不修改正式版任何文件</span>
                       </div>
                       <button className="nf-btn-soft accent" type="button" onClick={async () => {
                         try {
@@ -578,7 +578,7 @@ export function SettingsView({ initialTab = 'general', onClose }) {
                 <div className="nf-card">
                   <div className="nf-card-row">
                     <div className="nf-card-meta">
-                      <span className="nf-label">{d.appInfo?.displayName || 'NoefLare'}</span>
+                      <span className="nf-label">{d.appInfo?.displayName || 'Susie'}</span>
                       <span className="nf-desc">当前通道：{d.appInfo?.channel === 'release' ? '正式版' : '隔离测试通道'}</span>
                     </div>
                     <span className="nf-status-dot">

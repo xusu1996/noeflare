@@ -49,7 +49,7 @@ jobs:
           NOEFLARE_CHANNEL: release
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          if (-not (Test-Path 'assets/NoefLare.ico')) {
+          if (-not (Test-Path 'assets/Susie.ico')) {
             node scripts/build-win-icons.mjs
           }
           node scripts/build-web.mjs
@@ -77,7 +77,7 @@ jobs:
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: NoefLare-Windows-x64
+          name: Susie-Windows-x64
           path: |
             dist-release/*.exe
             dist-release/*.exe.sha256
@@ -100,5 +100,5 @@ jobs:
             gh release upload $tag @files --clobber
           } else {
             Write-Host "Release $tag does not exist yet; creating draft release with Windows installers..."
-            gh release create $tag @files --draft --title "NoefLare $tag" --notes "Automated Windows NSIS & Portable build for $tag"
+            gh release create $tag @files --draft --title "Susie $tag" --notes "Automated Windows NSIS & Portable build for $tag"
           }

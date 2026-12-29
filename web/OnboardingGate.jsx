@@ -187,7 +187,7 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
               <span className="nf-onboard-choice-ico accent"><Check size={20} /></span>
               <span className="nf-onboard-choice-meta">
                 <strong>使用默认作品库文件夹（推荐）</strong>
-                <small>在「文稿/NoefLare」一键开始，不污染桌面；随时可在作品库里新增或更换文件夹</small>
+                <small>在「文稿/Susie」一键开始，不污染桌面；随时可在作品库里新增或更换文件夹</small>
               </span>
             </button>
             <button

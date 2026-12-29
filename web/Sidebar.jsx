@@ -86,7 +86,7 @@ export function Sidebar({
     return [{
       id: 'noe',
       spaceId: 'partner:noe',
-      name: 'Noe',
+      name: 'Susie',
       role: '创作伙伴',
       avatar: 'core',
       builtin: true,
@@ -161,7 +161,7 @@ export function Sidebar({
   const runningCounts = getRunningFlowCounts()
 
   const activeAccount = getActiveAccount(d.prefs)
-  const appInfo = d.appInfo || { displayName: 'noeflaretest', brandLabel: 'noeflaretest', badge: '' }
+  const appInfo = d.appInfo || { displayName: 'susietest', brandLabel: 'susietest', badge: '' }
   const userName = activeAccount?.displayName || d.prefs.displayName || '本地用户'
   const userSub = activeAccount?.handle || appInfo.displayName
   const avatarBg = activeAccount?.avatarColor || d.prefs.avatarColor || ''
@@ -340,7 +340,7 @@ export function Sidebar({
             title={`回到伙伴 ${activePartner.name}`}
             onClick={() => onOpenPartner?.(activePartner.id)}
           >
-            <BrandMark size={19} variant={d.prefs.icon || 'core'} />
+            <BrandMark size={20} variant="core" className="nf-brand-tile" />
             <span>{appInfo.brandLabel}</span>
             {appInfo.badge && <em className="nf-test-badge">{appInfo.badge}</em>}
           </button>
@@ -379,7 +379,7 @@ export function Sidebar({
         <div className="nf-partner-stage" aria-label="当前伙伴">
           {(() => {
             const parsedAv = parsePartnerAvatar(activePartner.avatar || 'core')
-            const isFullBleedAv = parsedAv.kind === 'image' || parsedAv.kind === 'shape' || parsedAv.kind === 'emoji'
+            const isFullBleedAv = parsedAv.kind === 'image' || parsedAv.kind === 'shape' || parsedAv.kind === 'emoji' || (parsedAv.kind === 'brand' && parsedAv.variant === 'core')
             return (
               <div className="nf-partner-carousel">
                 {partners.length > 1 && (

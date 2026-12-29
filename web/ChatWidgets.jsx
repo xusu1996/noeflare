@@ -6,7 +6,8 @@ import {
   FilePlus2, Shield, Brain, FolderOpen, Layers,
   Check, Undo2, TriangleAlert, Plug
 } from 'lucide-react'
-import { IconNoeSpark, IconCorpus } from './AppIcon.jsx'
+import { IconCorpus } from './AppIcon.jsx'
+import { BrandMark } from './BrandMark.jsx'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { toast, report, dialog, openMenu } from './ui.js'
@@ -433,7 +434,7 @@ export function ProposalCard({ data, done }) {
 export function InteractionDialog({ item: x }) {
   const box = useRef(), [value, change] = useState(''), [pending, wait] = useState(false), [err, fail] = useState('')
   const question = x.kind === 'question', approval = x.kind === 'approval'
-  const title = question ? 'Noe 想确认一件事' : '确认执行此操作'
+  const title = question ? 'Susie 想确认一件事' : '确认执行此操作'
 
   useLayoutEffect(() => {
     const el = box.current
@@ -614,7 +615,7 @@ export function AnswerTurn({ r, e, traceSteps, durationMs }) {
       {e.text && (
         <>
           <div className="noe-author">
-            <IconNoeSpark /><b>Noe</b>
+            <BrandMark size={16} variant="core" interactive={false} /><b>Susie</b>
             <small>{modelLabel}</small>
           </div>
           <div className="noe-md" onClick={onMdClick} dangerouslySetInnerHTML={{ __html: html }} />
@@ -622,7 +623,7 @@ export function AnswerTurn({ r, e, traceSteps, durationMs }) {
           <div className="noe-actions">
             <Btn icon={Copy} label="复制" on={() => d.copy(e.text)} />
             <Btn icon={IconCorpus} label="存为语料" on={async () => {
-              const ok = await d.add(e.text, '', { source: 'Noe 对话', sourceType: 'ai' })
+              const ok = await d.add(e.text, '', { source: 'Susie 对话', sourceType: 'ai' })
               toast(ok ? '已收入语料库' : '语料库中已有这条内容')
             }} />
             <CreateFromAnswer g={r.g} r={r} text={e.text} />

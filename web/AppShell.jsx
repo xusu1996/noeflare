@@ -169,7 +169,7 @@ export function AppShell() {
   const activePartnerObj = useMemo(() => foundPartner || {
     id: activePartnerId || 'noe',
     spaceId: `partner:${activePartnerId || 'noe'}`,
-    name: activePartnerId === 'noe' ? 'Noe' : (activePartnerId || 'Noe'),
+    name: activePartnerId === 'noe' ? 'Susie' : (activePartnerId || 'Susie'),
     activeSessionId: '',
   }, [foundPartner, activePartnerId])
   const activePartnerSpaceId = activePartnerObj?.spaceId || `partner:${activePartnerId || 'noe'}`
@@ -1234,7 +1234,7 @@ export function AppShell() {
                       expanded={partnerPanelExpanded}
                       activePartnerSpaceId={activePartnerSpaceId}
                       activePartnerSessionId={activePartnerEffectiveSessionId}
-                      activePartnerName={activePartnerObj?.name || 'Noe'}
+                      activePartnerName={activePartnerObj?.name || 'Susie'}
                       swarmRunning={activePartnerSwarmState?.status === 'running'}
                       onSelectTab={setActivePartnerTabKey}
                       onCloseTab={closePartnerTab}

@@ -124,10 +124,10 @@ export function resolveInstallMode(asset, platform = process.platform, { support
 }
 
 function sanitizeAssetName(name) {
-  return String(name || 'NoefLare-update')
+  return String(name || 'Susie-update')
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
     .replace(/^\.+/, '')
-    .slice(0, 120) || 'NoefLare-update'
+    .slice(0, 120) || 'Susie-update'
 }
 
 export function parseSha256Digest(rawText) {
@@ -266,7 +266,7 @@ export function createUpdater({
       const resp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
         headers: {
           Accept: 'application/vnd.github+json',
-          'User-Agent': `NoefLare/${state.currentVersion}`,
+          'User-Agent': `Susie/${state.currentVersion}`,
         },
         signal: AbortSignal.timeout(10000),
       })
@@ -309,7 +309,7 @@ export function createUpdater({
         ...state,
         status: hasNewer ? 'available' : 'up-to-date',
         latestVersion,
-        releaseName: String(data?.name || `NoefLare ${latestVersion}`),
+        releaseName: String(data?.name || `Susie ${latestVersion}`),
         notes: String(data?.body || '').trim().slice(0, 8000),
         publishedAt: String(data?.published_at || ''),
         releaseUrl,
@@ -351,7 +351,7 @@ export function createUpdater({
     if (!sha256Url || !isAllowedGithubUrl(sha256Url)) return ''
     try {
       const resp = await fetch(sha256Url, {
-        headers: { 'User-Agent': `NoefLare/${state.currentVersion}` },
+        headers: { 'User-Agent': `Susie/${state.currentVersion}` },
         redirect: 'follow',
         signal: AbortSignal.timeout(15000),
       })
@@ -455,7 +455,7 @@ export function createUpdater({
         const [expectedSha, resp] = await Promise.all([
           fetchExpectedSha256(asset.sha256Url),
           fetch(asset.url, {
-            headers: { 'User-Agent': `NoefLare/${state.currentVersion}` },
+            headers: { 'User-Agent': `Susie/${state.currentVersion}` },
             redirect: 'follow',
             signal: AbortSignal.timeout(10 * 60 * 1000),
           }),

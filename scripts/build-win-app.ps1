@@ -19,7 +19,7 @@ Write-Host '==> [3/5] Building Web bundle & System Atlas...'
 node scripts/build-web.mjs
 
 Write-Host '==> [4/5] Verifying Windows icon...'
-if (-not (Test-Path 'assets/NoefLare.ico')) {
+if (-not (Test-Path 'assets/Susie.ico')) {
   node scripts/build-win-icons.mjs
 }
 
