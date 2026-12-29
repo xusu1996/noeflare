@@ -1,0 +1,795 @@
+import {Context, Service} from 'cordis'
+import {mkdirSync} from 'node:fs'
+import {join} from 'node:path'
+import {DatabaseSync} from 'node:sqlite'
+import {fail} from '../core/errors.ts'
+import {now, shortId} from '../core/util.ts'
+
+declare module 'cordis' {
+  interface Context {
+    mediaLedger: MediaLedger
+  }
+}
+
+export type AccountLoginStatus = 'ready' | 'expired' | 'unknown'
+export type WorkBindingStatus = 'planned' | 'draft_filled' | 'published' | 'archived'
+export type CollectionRunStatus = 'never' | 'ok' | 'partial' | 'error'
+
+export interface ChannelAccount {
+  id: string
+  platformId: string
+  handle: string
+  displayName: string
+  avatarUrl: string
+  homeUrl: string
+  notes: string
+  loginStatus: AccountLoginStatus
+  followers: number
+  followersDelta: number
+  totalPosts: number
+  totalViews: number
+  totalInteractions: number
+  lastSyncedAt: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ChannelAccountInput {
+  id?: string
+  platformId?: string
+  platform_id?: string
+  handle?: string
+  displayName?: string
+  display_name?: string
+  name?: string
+  avatarUrl?: string
+  avatar_url?: string
+  homeUrl?: string
+  home_url?: string
+  notes?: string
+  loginStatus?: AccountLoginStatus
+  login_status?: AccountLoginStatus
+  followers?: number
+  followersDelta?: number
+  followers_delta?: number
+  totalPosts?: number
+  total_posts?: number
+  totalViews?: number
+  total_views?: number
+  totalInteractions?: number
+  total_interactions?: number
+  lastSyncedAt?: number
+  last_synced_at?: number
+  snapshotSource?: 'manual' | 'auto'
+}
+
+export interface WorkBinding {
+  id: string
+  workId: string
+  spaceId: string
+  workTitle: string
+  workKind: string
+  accountId: string
+  platformId: string
+  status: WorkBindingStatus
+  publishedUrl: string
+  publishedAt: number
+  views: number
+  likes: number
+  comments: number
+  saves: number
+  shares: number
+  note: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface WorkBindingInput {
+  id?: string
+  workId?: string
+  work_id?: string
+  spaceId?: string
+  space_id?: string
+  workTitle?: string
+  work_title?: string
+  workKind?: string
+  work_kind?: string
+  accountId?: string
+  account_id?: string
+  platformId?: string
+  platform_id?: string
+  status?: WorkBindingStatus | string
+  publishedUrl?: string
+  published_url?: string
+  publishedAt?: number
+  published_at?: number
+  views?: number
+  likes?: number
+  comments?: number
+  saves?: number
+  shares?: number
+  note?: string
+  createNew?: boolean
+}
+
+export interface AccountSnapshot {
+  id: string
+  accountId: string
+  dateKey: string
+  capturedAt: number
+  followers: number
+  totalPosts: number
+  totalViews: number
+  totalInteractions: number
+  source: string
+}
+
+export interface CollectionSchedule {
+  enabled: boolean
+  dailyTime: string
+  intervalMinutes: number
+  lastRunAt: number
+  lastStatus: CollectionRunStatus
+  lastSummary: string
+}
+
+export const DEFAULT_COLLECTION_SCHEDULE: CollectionSchedule = {
+  enabled: true,
+  dailyTime: '09:00',
+  intervalMinutes: 1440,
+  lastRunAt: 0,
+  lastStatus: 'never',
+  lastSummary: '',
+}
+
+const SCHEMA_VERSION = 1
+const VALID_LOGIN_STATUS = new Set<AccountLoginStatus>(['ready', 'expired', 'unknown'])
+const VALID_BINDING_STATUS = new Set<WorkBindingStatus>(['planned', 'draft_filled', 'published', 'archived'])
+
+export function toLocalDateKey(ms: number = now()): string {
+  const d = new Date(ms)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function clampNonNegInt(val: unknown, fallback = 0): number {
+  if (val === undefined || val === null || val === '') return fallback
+  const n = Math.round(Number(val))
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(0, n)
+}
+
+function clampSignedInt(val: unknown, fallback = 0): number {
+  if (val === undefined || val === null || val === '') return fallback
+  const n = Math.round(Number(val))
+  return Number.isFinite(n) ? n : fallback
+}
+
+function normalizeDailyTime(raw: unknown, fallback = '09:00'): string {
+  const s = String(raw ?? '').trim()
+  const m = s.match(/^(\d{1,2}):(\d{2})$/)
+  if (!m) return fallback
+  const hh = Number(m[1])
+  const mm = Number(m[2])
+  if (!Number.isInteger(hh) || !Number.isInteger(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    return fallback
+  }
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`
+}
+
+/**
+ * Sidecar SQLite Ledger (`<dataDir>/media-os.sqlite`) for Multi-Channel Creator Accounts,
+ * Work Distribution Bindings, Deliverable Attachments, and Daily Growth Snapshots.
+ *
+ * Strictly zero modifications to user `.md` files — all linkages reference `workId`.
+ */
+export class MediaLedger extends Service {
+  private dataDir: string
+  private dbPath: string
+  private dbConn: DatabaseSync | null = null
+
+  constructor(ctx: Context, opts: {dataDir: string}) {
+    super(ctx, 'mediaLedger')
+    this.dataDir = opts.dataDir
+    this.dbPath = join(opts.dataDir, 'media-os.sqlite')
+    ctx.effect(() => () => {
+      if (this.dbConn) {
+        try { this.dbConn.close() } catch {}
+        this.dbConn = null
+      }
+    }, 'mediaLedger:close')
+  }
+
+  get filePath(): string {
+    return this.dbPath
+  }
+
+  private db(): DatabaseSync {
+    if (this.dbConn) return this.dbConn
+    mkdirSync(this.dataDir, {recursive: true})
+    const db = new DatabaseSync(this.dbPath)
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;')
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS channel_accounts (
+        id TEXT PRIMARY KEY,
+        platform_id TEXT NOT NULL,
+        handle TEXT,
+        display_name TEXT NOT NULL,
+        avatar_url TEXT,
+        home_url TEXT,
+        notes TEXT,
+        login_status TEXT DEFAULT 'unknown',
+        followers INTEGER DEFAULT 0,
+        followers_delta INTEGER DEFAULT 0,
+        total_posts INTEGER DEFAULT 0,
+        total_views INTEGER DEFAULT 0,
+        total_interactions INTEGER DEFAULT 0,
+        last_synced_at INTEGER DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_channel_accounts_platform ON channel_accounts(platform_id);
+
+      CREATE TABLE IF NOT EXISTS work_bindings (
+        id TEXT PRIMARY KEY,
+        work_id TEXT NOT NULL,
+        space_id TEXT DEFAULT '',
+        work_title TEXT DEFAULT '',
+        work_kind TEXT DEFAULT 'article',
+        account_id TEXT,
+        platform_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'planned',
+        published_url TEXT DEFAULT '',
+        published_at INTEGER DEFAULT 0,
+        views INTEGER DEFAULT 0,
+        likes INTEGER DEFAULT 0,
+        comments INTEGER DEFAULT 0,
+        saves INTEGER DEFAULT 0,
+        shares INTEGER DEFAULT 0,
+        note TEXT DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_work_bindings_work ON work_bindings(work_id);
+      CREATE INDEX IF NOT EXISTS idx_work_bindings_account ON work_bindings(account_id);
+      CREATE INDEX IF NOT EXISTS idx_work_bindings_platform ON work_bindings(platform_id);
+
+      CREATE TABLE IF NOT EXISTS work_attachments (
+        work_id TEXT PRIMARY KEY,
+        space_id TEXT DEFAULT '',
+        attachments_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS account_snapshots (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        date_key TEXT NOT NULL,
+        captured_at INTEGER NOT NULL,
+        followers INTEGER DEFAULT 0,
+        total_posts INTEGER DEFAULT 0,
+        total_views INTEGER DEFAULT 0,
+        total_interactions INTEGER DEFAULT 0,
+        source TEXT DEFAULT 'auto'
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_account_snapshots_acct_date ON account_snapshots(account_id, date_key);
+    `)
+
+    const schemaRow = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get() as {value?: string} | undefined
+    if (!schemaRow) {
+      db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema', ?)").run(String(SCHEMA_VERSION))
+    }
+    const schedRow = db.prepare("SELECT value FROM meta WHERE key = 'collection_schedule'").get() as {value?: string} | undefined
+    if (!schedRow) {
+      db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('collection_schedule', ?)").run(
+        JSON.stringify(DEFAULT_COLLECTION_SCHEDULE),
+      )
+    }
+
+    this.dbConn = db
+    return db
+  }
+
+  // ── Meta & Schedule ───────────────────────────────────────────────────────
+
+  getMeta<T>(key: string, fallback: T): T {
+    const row = this.db().prepare('SELECT value FROM meta WHERE key = ?').get(key) as {value?: string} | undefined
+    if (!row || typeof row.value !== 'string') return fallback
+    try {
+      return JSON.parse(row.value) as T
+    } catch {
+      return fallback
+    }
+  }
+
+  setMeta(key: string, value: unknown): void {
+    this.db()
+      .prepare('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)')
+      .run(String(key), JSON.stringify(value))
+  }
+
+  getSchedule(): CollectionSchedule {
+    const raw = this.getMeta<Partial<CollectionSchedule>>('collection_schedule', DEFAULT_COLLECTION_SCHEDULE)
+    const statusRaw = String(raw?.lastStatus || 'never')
+    const lastStatus: CollectionRunStatus = (['never', 'ok', 'partial', 'error'] as const).includes(statusRaw as any)
+      ? (statusRaw as CollectionRunStatus)
+      : 'never'
+    const intervalMinutes = Math.max(15, Math.min(10080, clampNonNegInt(raw?.intervalMinutes, 1440) || 1440))
+    return {
+      enabled: raw?.enabled !== false,
+      dailyTime: normalizeDailyTime(raw?.dailyTime, '09:00'),
+      intervalMinutes,
+      lastRunAt: clampNonNegInt(raw?.lastRunAt, 0),
+      lastStatus,
+      lastSummary: String(raw?.lastSummary || ''),
+    }
+  }
+
+  updateSchedule(patch: Partial<CollectionSchedule>): CollectionSchedule {
+    const cur = this.getSchedule()
+    const next: CollectionSchedule = {
+      enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : cur.enabled,
+      dailyTime: patch.dailyTime !== undefined ? normalizeDailyTime(patch.dailyTime, cur.dailyTime) : cur.dailyTime,
+      intervalMinutes: patch.intervalMinutes !== undefined
+        ? Math.max(15, Math.min(10080, clampNonNegInt(patch.intervalMinutes, cur.intervalMinutes) || 1440))
+        : cur.intervalMinutes,
+      lastRunAt: patch.lastRunAt !== undefined ? clampNonNegInt(patch.lastRunAt, cur.lastRunAt) : cur.lastRunAt,
+      lastStatus: patch.lastStatus !== undefined ? patch.lastStatus : cur.lastStatus,
+      lastSummary: patch.lastSummary !== undefined ? String(patch.lastSummary || '').slice(0, 500) : cur.lastSummary,
+    }
+    this.setMeta('collection_schedule', next)
+    return next
+  }
+
+  // ── Channel Accounts ──────────────────────────────────────────────────────
+
+  private toAccount(r: any): ChannelAccount {
+    const ls = String(r.login_status || 'unknown') as AccountLoginStatus
+    return {
+      id: String(r.id),
+      platformId: String(r.platform_id),
+      handle: String(r.handle || ''),
+      displayName: String(r.display_name || ''),
+      avatarUrl: String(r.avatar_url || ''),
+      homeUrl: String(r.home_url || ''),
+      notes: String(r.notes || ''),
+      loginStatus: VALID_LOGIN_STATUS.has(ls) ? ls : 'unknown',
+      followers: clampNonNegInt(r.followers, 0),
+      followersDelta: clampSignedInt(r.followers_delta, 0),
+      totalPosts: clampNonNegInt(r.total_posts, 0),
+      totalViews: clampNonNegInt(r.total_views, 0),
+      totalInteractions: clampNonNegInt(r.total_interactions, 0),
+      lastSyncedAt: clampNonNegInt(r.last_synced_at, 0),
+      createdAt: clampNonNegInt(r.created_at, 0),
+      updatedAt: clampNonNegInt(r.updated_at, 0),
+    }
+  }
+
+  listAccounts(): ChannelAccount[] {
+    const rows = this.db()
+      .prepare('SELECT * FROM channel_accounts ORDER BY created_at ASC, id ASC')
+      .all() as any[]
+    return rows.map(r => this.toAccount(r))
+  }
+
+  getAccount(id: string): ChannelAccount | null {
+    const cleanId = String(id || '').trim()
+    if (!cleanId) return null
+    const row = this.db().prepare('SELECT * FROM channel_accounts WHERE id = ?').get(cleanId) as any
+    return row ? this.toAccount(row) : null
+  }
+
+  saveAccount(input: ChannelAccountInput): ChannelAccount {
+    const db = this.db()
+    const existing = input?.id ? this.getAccount(String(input.id)) : null
+    const platformId = String(input?.platformId ?? input?.platform_id ?? existing?.platformId ?? '').trim()
+    if (!platformId) fail('E_INVALID', '请选择或填写所属平台（platformId）')
+
+    const rawDisplay = String(
+      input?.displayName ?? input?.display_name ?? input?.name ?? existing?.displayName ?? '',
+    ).trim()
+    const rawHandle = String(input?.handle ?? existing?.handle ?? '').trim().replace(/^@+/, '')
+    const displayName = (rawDisplay || rawHandle).slice(0, 80)
+    if (!displayName) fail('E_INVALID', '请填写渠道账号名称')
+
+    const ts = now()
+    const id = existing?.id || (input?.id && /^[\w:-]{3,64}$/.test(String(input.id)) ? String(input.id) : shortId('acct'))
+    const avatarUrl = String(input?.avatarUrl ?? input?.avatar_url ?? existing?.avatarUrl ?? '').trim().slice(0, 1000)
+    const homeUrl = String(input?.homeUrl ?? input?.home_url ?? existing?.homeUrl ?? '').trim().slice(0, 1000)
+    const notes = String(input?.notes ?? existing?.notes ?? '').trim().slice(0, 1000)
+    const rawLogin = String(input?.loginStatus ?? input?.login_status ?? existing?.loginStatus ?? 'unknown') as AccountLoginStatus
+    const loginStatus: AccountLoginStatus = VALID_LOGIN_STATUS.has(rawLogin) ? rawLogin : 'unknown'
+
+    const followers = input?.followers !== undefined
+      ? clampNonNegInt(input.followers, existing?.followers ?? 0)
+      : (existing?.followers ?? 0)
+    const explicitDelta = input?.followersDelta ?? input?.followers_delta
+    let followersDelta = explicitDelta !== undefined
+      ? clampSignedInt(explicitDelta, 0)
+      : (existing ? followers - existing.followers : 0)
+
+    const totalPosts = (input?.totalPosts ?? input?.total_posts) !== undefined
+      ? clampNonNegInt(input.totalPosts ?? input.total_posts, existing?.totalPosts ?? 0)
+      : (existing?.totalPosts ?? 0)
+    const totalViews = (input?.totalViews ?? input?.total_views) !== undefined
+      ? clampNonNegInt(input.totalViews ?? input.total_views, existing?.totalViews ?? 0)
+      : (existing?.totalViews ?? 0)
+    const totalInteractions = (input?.totalInteractions ?? input?.total_interactions) !== undefined
+      ? clampNonNegInt(input.totalInteractions ?? input.total_interactions, existing?.totalInteractions ?? 0)
+      : (existing?.totalInteractions ?? 0)
+    const lastSyncedAt = (input?.lastSyncedAt ?? input?.last_synced_at) !== undefined
+      ? clampNonNegInt(input.lastSyncedAt ?? input.last_synced_at, existing?.lastSyncedAt ?? 0)
+      : (existing?.lastSyncedAt ?? 0)
+    const createdAt = existing?.createdAt || ts
+
+    // Record initial or updated daily snapshot when followers > 0 (or metrics updated)
+    if (followers > 0 || totalPosts > 0 || totalViews > 0 || totalInteractions > 0) {
+      this.upsertSnapshot({
+        accountId: id,
+        followers,
+        totalPosts,
+        totalViews,
+        totalInteractions,
+        source: input?.snapshotSource || 'manual',
+        capturedAt: ts,
+      })
+      if (explicitDelta === undefined) {
+        followersDelta = this.computeNetDelta(id, 30, followers, followersDelta)
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO channel_accounts (
+        id, platform_id, handle, display_name, avatar_url, home_url, notes,
+        login_status, followers, followers_delta, total_posts, total_views,
+        total_interactions, last_synced_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        platform_id = excluded.platform_id,
+        handle = excluded.handle,
+        display_name = excluded.display_name,
+        avatar_url = excluded.avatar_url,
+        home_url = excluded.home_url,
+        notes = excluded.notes,
+        login_status = excluded.login_status,
+        followers = excluded.followers,
+        followers_delta = excluded.followers_delta,
+        total_posts = excluded.total_posts,
+        total_views = excluded.total_views,
+        total_interactions = excluded.total_interactions,
+        last_synced_at = excluded.last_synced_at,
+        updated_at = excluded.updated_at
+    `).run(
+      id,
+      platformId,
+      rawHandle.slice(0, 80),
+      displayName,
+      avatarUrl,
+      homeUrl,
+      notes,
+      loginStatus,
+      followers,
+      followersDelta,
+      totalPosts,
+      totalViews,
+      totalInteractions,
+      lastSyncedAt,
+      createdAt,
+      ts,
+    )
+
+    return this.getAccount(id)!
+  }
+
+  removeAccount(id: string): boolean {
+    const cleanId = String(id || '').trim()
+    if (!cleanId) fail('E_INVALID', '缺少渠道账号 id')
+    const db = this.db()
+    const ts = now()
+    // Unlink bindings cleanly so historical work publish records & URLs stay intact
+    db.prepare('UPDATE work_bindings SET account_id = ?, updated_at = ? WHERE account_id = ?').run('', ts, cleanId)
+    db.prepare('DELETE FROM account_snapshots WHERE account_id = ?').run(cleanId)
+    const res = db.prepare('DELETE FROM channel_accounts WHERE id = ?').run(cleanId)
+    return Number(res.changes || 0) > 0
+  }
+
+  // ── Account Snapshots & Growth Deltas ─────────────────────────────────────
+
+  private toSnapshot(r: any): AccountSnapshot {
+    return {
+      id: String(r.id),
+      accountId: String(r.account_id),
+      dateKey: String(r.date_key),
+      capturedAt: clampNonNegInt(r.captured_at, 0),
+      followers: clampNonNegInt(r.followers, 0),
+      totalPosts: clampNonNegInt(r.total_posts, 0),
+      totalViews: clampNonNegInt(r.total_views, 0),
+      totalInteractions: clampNonNegInt(r.total_interactions, 0),
+      source: String(r.source || 'auto'),
+    }
+  }
+
+  upsertSnapshot(input: {
+    accountId: string
+    dateKey?: string
+    capturedAt?: number
+    followers?: number
+    totalPosts?: number
+    totalViews?: number
+    totalInteractions?: number
+    source?: string
+  }): AccountSnapshot {
+    const accountId = String(input.accountId || '').trim()
+    if (!accountId) fail('E_INVALID', '缺少快照 accountId')
+    const ts = input.capturedAt || now()
+    const dateKey = String(input.dateKey || toLocalDateKey(ts)).trim()
+    const id = shortId('snap')
+    const followers = clampNonNegInt(input.followers, 0)
+    const totalPosts = clampNonNegInt(input.totalPosts, 0)
+    const totalViews = clampNonNegInt(input.totalViews, 0)
+    const totalInteractions = clampNonNegInt(input.totalInteractions, 0)
+    const source = String(input.source || 'auto').slice(0, 32)
+
+    const db = this.db()
+    db.prepare(`
+      INSERT INTO account_snapshots (
+        id, account_id, date_key, captured_at, followers, total_posts, total_views, total_interactions, source
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(account_id, date_key) DO UPDATE SET
+        captured_at = excluded.captured_at,
+        followers = excluded.followers,
+        total_posts = excluded.total_posts,
+        total_views = excluded.total_views,
+        total_interactions = excluded.total_interactions,
+        source = excluded.source
+    `).run(id, accountId, dateKey, ts, followers, totalPosts, totalViews, totalInteractions, source)
+
+    const row = db
+      .prepare('SELECT * FROM account_snapshots WHERE account_id = ? AND date_key = ?')
+      .get(accountId, dateKey) as any
+    return this.toSnapshot(row)
+  }
+
+  listSnapshots(opts: {accountId?: string, days?: number} = {}): AccountSnapshot[] {
+    const db = this.db()
+    const where: string[] = []
+    const args: any[] = []
+    if (opts.accountId) {
+      where.push('account_id = ?')
+      args.push(String(opts.accountId))
+    }
+    if (opts.days && opts.days > 0) {
+      const cutoffKey = toLocalDateKey(now() - opts.days * 86_400_000)
+      where.push('date_key >= ?')
+      args.push(cutoffKey)
+    }
+    const sql = `SELECT * FROM account_snapshots ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY date_key ASC, captured_at ASC`
+    const rows = db.prepare(sql).all(...args) as any[]
+    return rows.map(r => this.toSnapshot(r))
+  }
+
+  computeNetDelta(accountId: string, days = 30, currentFollowers?: number, fallbackDelta = 0): number {
+    const acct = currentFollowers !== undefined ? null : this.getAccount(accountId)
+    const latestFollowers = currentFollowers ?? acct?.followers ?? 0
+    const windowSnaps = this.listSnapshots({accountId, days: Math.max(1, days)})
+    if (windowSnaps.length >= 2) {
+      return latestFollowers - windowSnaps[0].followers
+    }
+    const cutoffKey = toLocalDateKey(now() - Math.max(1, days) * 86_400_000)
+    const priorRow = this.db()
+      .prepare('SELECT followers FROM account_snapshots WHERE account_id = ? AND date_key <= ? ORDER BY date_key DESC LIMIT 1')
+      .get(accountId, cutoffKey) as {followers?: number} | undefined
+    if (priorRow && typeof priorRow.followers === 'number') {
+      return latestFollowers - clampNonNegInt(priorRow.followers, 0)
+    }
+    return fallbackDelta
+  }
+
+  // ── Work Distribution Bindings ────────────────────────────────────────────
+
+  private toBinding(r: any): WorkBinding {
+    const st = String(r.status || 'planned') as WorkBindingStatus
+    return {
+      id: String(r.id),
+      workId: String(r.work_id),
+      spaceId: String(r.space_id || ''),
+      workTitle: String(r.work_title || ''),
+      workKind: String(r.work_kind || 'article'),
+      accountId: String(r.account_id || ''),
+      platformId: String(r.platform_id),
+      status: VALID_BINDING_STATUS.has(st) ? st : 'planned',
+      publishedUrl: String(r.published_url || ''),
+      publishedAt: clampNonNegInt(r.published_at, 0),
+      views: clampNonNegInt(r.views, 0),
+      likes: clampNonNegInt(r.likes, 0),
+      comments: clampNonNegInt(r.comments, 0),
+      saves: clampNonNegInt(r.saves, 0),
+      shares: clampNonNegInt(r.shares, 0),
+      note: String(r.note || ''),
+      createdAt: clampNonNegInt(r.created_at, 0),
+      updatedAt: clampNonNegInt(r.updated_at, 0),
+    }
+  }
+
+  listBindings(filter: {workId?: string, accountId?: string, platformId?: string, status?: string} = {}): WorkBinding[] {
+    const where: string[] = []
+    const args: any[] = []
+    if (filter.workId) {
+      where.push('work_id = ?')
+      args.push(String(filter.workId))
+    }
+    if (filter.accountId) {
+      where.push('account_id = ?')
+      args.push(String(filter.accountId))
+    }
+    if (filter.platformId) {
+      where.push('platform_id = ?')
+      args.push(String(filter.platformId))
+    }
+    if (filter.status) {
+      where.push('status = ?')
+      args.push(String(filter.status))
+    }
+    const sql = `SELECT * FROM work_bindings ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated_at DESC, created_at DESC`
+    const rows = this.db().prepare(sql).all(...args) as any[]
+    return rows.map(r => this.toBinding(r))
+  }
+
+  getBinding(id: string): WorkBinding | null {
+    const cleanId = String(id || '').trim()
+    if (!cleanId) return null
+    const row = this.db().prepare('SELECT * FROM work_bindings WHERE id = ?').get(cleanId) as any
+    return row ? this.toBinding(row) : null
+  }
+
+  saveBinding(input: WorkBindingInput): WorkBinding {
+    const db = this.db()
+    let existing = input?.id ? this.getBinding(String(input.id)) : null
+
+    const workId = String(input?.workId ?? input?.work_id ?? existing?.workId ?? '').trim()
+    if (!workId) fail('E_INVALID', '缺少关联作品 workId')
+
+    const accountId = String(input?.accountId ?? input?.account_id ?? existing?.accountId ?? '').trim()
+    const linkedAccount = accountId ? this.getAccount(accountId) : null
+    const platformId = String(
+      input?.platformId ?? input?.platform_id ?? linkedAccount?.platformId ?? existing?.platformId ?? '',
+    ).trim()
+    if (!platformId) fail('E_INVALID', '请选择目标发布平台或渠道账号')
+
+    // Deduplicate on (work_id, account_id) or (work_id, platform_id, '') unless explicit id or createNew
+    if (!existing && !input?.createNew) {
+      const dupRow = accountId
+        ? (db.prepare('SELECT * FROM work_bindings WHERE work_id = ? AND account_id = ? LIMIT 1').get(workId, accountId) as any)
+        : (db.prepare("SELECT * FROM work_bindings WHERE work_id = ? AND platform_id = ? AND (account_id IS NULL OR account_id = '') LIMIT 1").get(workId, platformId) as any)
+      if (dupRow) existing = this.toBinding(dupRow)
+    }
+
+    const ts = now()
+    const id = existing?.id || (input?.id && /^[\w:-]{3,64}$/.test(String(input.id)) ? String(input.id) : shortId('bind'))
+    const spaceId = String(input?.spaceId ?? input?.space_id ?? existing?.spaceId ?? '').trim()
+    const workTitle = String(input?.workTitle ?? input?.work_title ?? existing?.workTitle ?? '').trim().slice(0, 240)
+    const workKind = String(input?.workKind ?? input?.work_kind ?? existing?.workKind ?? 'article').trim() || 'article'
+
+    const rawStatus = String(input?.status ?? existing?.status ?? 'planned') as WorkBindingStatus
+    const status: WorkBindingStatus = VALID_BINDING_STATUS.has(rawStatus) ? rawStatus : 'planned'
+
+    const publishedUrl = String(input?.publishedUrl ?? input?.published_url ?? existing?.publishedUrl ?? '').trim().slice(0, 2000)
+    const rawPubAt = input?.publishedAt ?? input?.published_at
+    const publishedAt = rawPubAt !== undefined
+      ? clampNonNegInt(rawPubAt, 0)
+      : (status === 'published' ? (existing?.publishedAt || ts) : (existing?.publishedAt ?? 0))
+
+    const views = input?.views !== undefined ? clampNonNegInt(input.views, 0) : (existing?.views ?? 0)
+    const likes = input?.likes !== undefined ? clampNonNegInt(input.likes, 0) : (existing?.likes ?? 0)
+    const comments = input?.comments !== undefined ? clampNonNegInt(input.comments, 0) : (existing?.comments ?? 0)
+    const saves = input?.saves !== undefined ? clampNonNegInt(input.saves, 0) : (existing?.saves ?? 0)
+    const shares = input?.shares !== undefined ? clampNonNegInt(input.shares, 0) : (existing?.shares ?? 0)
+    const note = String(input?.note ?? existing?.note ?? '').trim().slice(0, 1000)
+    const createdAt = existing?.createdAt || ts
+
+    db.prepare(`
+      INSERT INTO work_bindings (
+        id, work_id, space_id, work_title, work_kind, account_id, platform_id,
+        status, published_url, published_at, views, likes, comments, saves, shares, note,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        work_id = excluded.work_id,
+        space_id = excluded.space_id,
+        work_title = excluded.work_title,
+        work_kind = excluded.work_kind,
+        account_id = excluded.account_id,
+        platform_id = excluded.platform_id,
+        status = excluded.status,
+        published_url = excluded.published_url,
+        published_at = excluded.published_at,
+        views = excluded.views,
+        likes = excluded.likes,
+        comments = excluded.comments,
+        saves = excluded.saves,
+        shares = excluded.shares,
+        note = excluded.note,
+        updated_at = excluded.updated_at
+    `).run(
+      id,
+      workId,
+      spaceId,
+      workTitle,
+      workKind,
+      linkedAccount ? linkedAccount.id : accountId,
+      platformId,
+      status,
+      publishedUrl,
+      publishedAt,
+      views,
+      likes,
+      comments,
+      saves,
+      shares,
+      note,
+      createdAt,
+      ts,
+    )
+
+    return this.getBinding(id)!
+  }
+
+  removeBinding(id: string): boolean {
+    const cleanId = String(id || '').trim()
+    if (!cleanId) fail('E_INVALID', '缺少作品去向绑定 id')
+    const res = this.db().prepare('DELETE FROM work_bindings WHERE id = ?').run(cleanId)
+    return Number(res.changes || 0) > 0
+  }
+
+  // ── Work Attachments (Covers & Video Deliverables) ────────────────────────
+
+  getAttachments(workId: string): string[] {
+    const cleanId = String(workId || '').trim()
+    if (!cleanId) return []
+    const row = this.db()
+      .prepare('SELECT attachments_json FROM work_attachments WHERE work_id = ?')
+      .get(cleanId) as {attachments_json?: string} | undefined
+    if (!row || typeof row.attachments_json !== 'string') return []
+    try {
+      const parsed = JSON.parse(row.attachments_json)
+      if (!Array.isArray(parsed)) return []
+      return parsed.map(x => String(x || '').trim()).filter(Boolean)
+    } catch {
+      return []
+    }
+  }
+
+  setAttachments(workId: string, attachments: string[], spaceId = ''): string[] {
+    const cleanId = String(workId || '').trim()
+    if (!cleanId) fail('E_INVALID', '缺少作品 workId')
+    const list = Array.isArray(attachments) ? attachments : []
+    const deduped: string[] = []
+    const seen = new Set<string>()
+    for (const item of list) {
+      const p = String(item || '').trim()
+      if (!p || p.includes('\0') || seen.has(p)) continue
+      seen.add(p)
+      deduped.push(p)
+      if (deduped.length >= 32) break
+    }
+    const ts = now()
+    this.db()
+      .prepare(`
+        INSERT INTO work_attachments (work_id, space_id, attachments_json, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(work_id) DO UPDATE SET
+          space_id = CASE WHEN excluded.space_id != '' THEN excluded.space_id ELSE work_attachments.space_id END,
+          attachments_json = excluded.attachments_json,
+          updated_at = excluded.updated_at
+      `)
+      .run(cleanId, String(spaceId || '').trim(), JSON.stringify(deduped), ts)
+    return deduped
+  }
+}
