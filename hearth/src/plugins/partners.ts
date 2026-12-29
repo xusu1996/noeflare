@@ -34,12 +34,16 @@ const PARTNER_ID_RE = /^[a-z0-9_-]{1,32}$/
 const AVATAR_IMAGE_DATA_URL_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i
 const AVATAR_IMAGE_MAX_CHARS = 120_000
 const AVATAR_SHAPE_RE = /^shape:([a-z0-9_-]{1,24})(?::(#[0-9a-f]{3,8}))?$/i
+const AVATAR_CHAR_RE = /^char:(0[1-9]|[12][0-9]|3[0-2])$/i
 
-export function normalizePartnerAvatar(raw: unknown, fallback = 'match', opts: {strict?: boolean} = {}): string {
+export function normalizePartnerAvatar(raw: unknown, fallback = 'char:01', opts: {strict?: boolean} = {}): string {
   const s = typeof raw === 'string' ? raw.trim() : ''
   if (!s) return fallback
 
   if (s === 'core' || s === 'match') return s
+
+  const charMatch = AVATAR_CHAR_RE.exec(s)
+  if (charMatch) return `char:${charMatch[1]}`
 
   if (/^data:/i.test(s)) {
     if (s.length > AVATAR_IMAGE_MAX_CHARS) {

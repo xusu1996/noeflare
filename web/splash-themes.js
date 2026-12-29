@@ -12,6 +12,7 @@
 const STORAGE_KEY = 'noeflare.splashPrefs.v2'
 const APP_THEME_KEY = 'noeflare.appTheme.v1'
 const STYLE_EL_ID = 'nf-splash-style'
+const DEFAULT_SPLASH_PLUGIN_ID = 'susie-seat'
 
 const FLAME_PATH =
   'M 63.2,14.5 C 65.8,13.6 68.4,15.8 68.9,19.8 C 71.4,37.8 95.5,50.8 95.5,73.8 C 95.5,93.2 80.2,106.5 60,106.5 C 39.8,106.5 24.5,93.2 24.5,73.8 C 24.5,57.2 32.0,45.8 38.4,41.6 C 41.0,39.9 44.0,41.2 44.5,44.1 C 45.0,47.0 47.4,48.2 49.8,46.1 C 54.4,41.9 55.5,26.4 60.4,17.4 C 61.3,15.6 62.2,14.9 63.2,14.5 Z'
@@ -21,12 +22,33 @@ const INTENSITY_MULT = 0.68 // 用户选定：克制火势
 const VALID_EYES = new Set(['rest', 'wake'])
 const VALID_THEMES = new Set(['auto', 'light', 'dark'])
 
+/** Modular Launch Splash Plugin Registry (extensible for future 3–5+ launch animations). */
+const SPLASH_REGISTRY = new Map()
+
+export function registerSplashPlugin(plugin) {
+  if (!plugin || !plugin.id) return
+  SPLASH_REGISTRY.set(plugin.id, plugin)
+}
+
+export function listSplashPlugins() {
+  return Array.from(SPLASH_REGISTRY.values())
+}
+
+export function getSplashPlugin(pluginId) {
+  if (pluginId && SPLASH_REGISTRY.has(pluginId)) return SPLASH_REGISTRY.get(pluginId)
+  return SPLASH_REGISTRY.get(DEFAULT_SPLASH_PLUGIN_ID) || listSplashPlugins()[0] || null
+}
+
 export function getSplashPrefs() {
   let stored = {}
   try {
     stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}
   } catch {}
+  const pluginId = stored.pluginId && SPLASH_REGISTRY.has(stored.pluginId)
+    ? stored.pluginId
+    : DEFAULT_SPLASH_PLUGIN_ID
   return {
+    pluginId,
     eye: VALID_EYES.has(stored.eye) ? stored.eye : 'rest',
     theme: VALID_THEMES.has(stored.theme) ? stored.theme : 'auto'
   }
@@ -35,6 +57,7 @@ export function getSplashPrefs() {
 export function saveSplashPrefs(patch = {}) {
   const cur = getSplashPrefs()
   const next = {
+    pluginId: patch.pluginId && SPLASH_REGISTRY.has(patch.pluginId) ? patch.pluginId : cur.pluginId,
     eye: VALID_EYES.has(patch.eye) ? patch.eye : cur.eye,
     theme: VALID_THEMES.has(patch.theme) ? patch.theme : cur.theme
   }
@@ -84,7 +107,24 @@ function solidMonolithSvg(uid, eye = 'rest', eyeFill = '#faf9f6', allowBlink = f
   </svg>`
 }
 
-/** Static crisp SVG thumbnail for Settings card */
+/** Thumbnail for B-Susie 「Susie · 入座」 launch plugin */
+export function renderSusieSeatThumbnail(dark = false) {
+  const bg = dark ? '#110f0d' : '#faf9f6'
+  const textCol = dark ? '#f4efe7' : '#292421'
+  const red = dark ? '#e06444' : '#b43921'
+  const imgSrc = typeof window !== 'undefined' ? (window.__SUSIE_BRAND_AVATAR__ || './characters/01.png') : './characters/01.png'
+  return `<div style="width:100%;height:100%;background:${bg};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;user-select:none;">
+    <img src="${imgSrc}" alt="Susie" style="width:44px;height:44px;border-radius:22.5%;object-fit:cover;display:block;box-shadow:0 5px 14px rgba(68,36,22,0.18);" />
+    <span style="font:600 11.5px/1 -apple-system,BlinkMacSystemFont,Helvetica,sans-serif;letter-spacing:-0.01em;color:${textCol};">Susie</span>
+    <span style="display:inline-flex;gap:4px;align-items:center;">
+      <i style="width:3.5px;height:3.5px;border-radius:50%;background:${red};opacity:0.95;display:block;"></i>
+      <i style="width:3.5px;height:3.5px;border-radius:50%;background:${red};opacity:0.55;display:block;"></i>
+      <i style="width:3.5px;height:3.5px;border-radius:50%;background:${red};opacity:0.32;display:block;"></i>
+    </span>
+  </div>`
+}
+
+/** Static crisp SVG thumbnail for 「小火团」 plugin */
 export function renderSplashThumbnail(eye = 'rest', dark = false) {
   const bg = dark ? '#110f0d' : '#faf9f6'
   const tongue1 = dark ? 'rgba(255,146,66,0.34)' : 'rgba(232,96,36,0.22)'
@@ -517,17 +557,203 @@ export function createSplashCanvasLoop(canvas, opts = {}) {
   }
 }
 
-/** Mount unified Version A launch splash overlay */
-export function mountLaunchSplash(host = document.body, opts = {}) {
+/** Mount 「Susie · 入座」 (B-Susie) launch splash plugin */
+function mountSusieSeatSplash(host = document.body, opts = {}) {
+  ensureStyles()
+  const dark = !!opts.dark
+  const minMs = typeof opts.previewMs === 'number' ? opts.previewMs : 820
+  const isPreview = typeof opts.previewMs === 'number'
+  const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+  const imgSrc = typeof window !== 'undefined' ? (window.__SUSIE_BRAND_AVATAR__ || './characters/01.png') : './characters/01.png'
+  const bg = dark ? '#110f0d' : '#faf9f6'
+  const ink = dark ? '#f4efe7' : '#292421'
+  const dotCol = dark ? '#e06444' : '#b43921'
+
+  const existing = document.querySelector('.nf-splash-v2, .nf-splash-seat')
+  if (existing) existing.remove()
+
+  const overlay = document.createElement('div')
+  overlay.className = 'nf-splash-seat'
+  overlay.style.cssText = `
+    position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;
+    background:${bg};color:${ink};cursor:pointer;user-select:none;overflow:hidden;
+    transition:background-color 0.42s ease;
+  `
+  overlay.setAttribute('role', 'status')
+  overlay.setAttribute('aria-label', 'Susie 载入中')
+
+  const stage = document.createElement('div')
+  stage.style.cssText = 'position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;'
+
+  const portrait = document.createElement('div')
+  const startSize = 152
+  portrait.style.cssText = `
+    width:${startSize}px;height:${startSize}px;border-radius:22.5%;overflow:hidden;
+    box-shadow:0 14px 36px rgba(68,36,22,${dark ? '0.42' : '0.18'}),0 2px 8px rgba(68,36,22,0.10);
+    background:#f53013;will-change:transform,opacity,border-radius;
+  `
+  const img = document.createElement('img')
+  img.src = imgSrc
+  img.alt = 'Susie'
+  img.draggable = false
+  img.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;'
+  portrait.appendChild(img)
+
+  const word = document.createElement('div')
+  word.textContent = 'Susie'
+  word.style.cssText = `
+    margin-top:20px;font:600 28px/1.15 Helvetica,-apple-system,BlinkMacSystemFont,Arial,sans-serif;
+    letter-spacing:-0.02em;color:${ink};will-change:transform,opacity;
+  `
+
+  const dotsWrap = document.createElement('div')
+  dotsWrap.setAttribute('aria-hidden', 'true')
+  dotsWrap.style.cssText = 'margin-top:14px;display:inline-flex;align-items:center;gap:10px;will-change:opacity;'
+  const dotEls = [0, 1, 2].map(() => {
+    const dot = document.createElement('span')
+    dot.style.cssText = `width:6px;height:6px;border-radius:50%;background:${dotCol};display:block;opacity:0.55;`
+    dotsWrap.appendChild(dot)
+    return dot
+  })
+
+  stage.appendChild(portrait)
+  stage.appendChild(word)
+  stage.appendChild(dotsWrap)
+  overlay.appendChild(stage)
+  host.appendChild(overlay)
+
+  let raf = 0
+  let closed = false
+  let closing = false
+  let readyTimer = 0
+  const startedAt = performance.now()
+  const outEase = t => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 4)
+
+  const animateIdle = now => {
+    if (closed || closing) return
+    const tt = now - startedAt
+    const a = reduced ? 1 : outEase((tt + 30) / 415)
+    const enter = reduced ? 1 : outEase(tt / 510)
+    portrait.style.opacity = String(a)
+    portrait.style.transform = `translate3d(0, ${(18 * (1 - enter)).toFixed(2)}px, 0)`
+    word.style.opacity = String(a)
+    word.style.transform = `translate3d(0, ${(9 * (1 - enter)).toFixed(2)}px, 0)`
+    dotsWrap.style.opacity = String(a)
+    dotEls.forEach((el, j) => {
+      const q = reduced ? 0.8 : 0.55 + 0.42 * Math.cos(tt * 0.006 - j * 0.95)
+      el.style.opacity = q.toFixed(3)
+    })
+    raf = requestAnimationFrame(animateIdle)
+  }
+  raf = requestAnimationFrame(animateIdle)
+
+  const finish = () => {
+    if (closed) return
+    closed = true
+    cancelAnimationFrame(raf)
+    clearTimeout(readyTimer)
+    document.documentElement.classList.remove('nf-booting')
+    overlay.remove()
+  }
+
+  const close = () => {
+    if (closed || closing) return
+    closing = true
+    cancelAnimationFrame(raf)
+    clearTimeout(readyTimer)
+    document.documentElement.classList.remove('nf-booting')
+
+    if (reduced) {
+      overlay.style.transition = 'opacity 0.28s ease'
+      overlay.style.opacity = '0'
+      setTimeout(finish, 300)
+      return
+    }
+
+    // Measure live destination avatar so Susie glides smoothly into place (B · 入座)
+    const pRect = portrait.getBoundingClientRect()
+    const targetEl = document.querySelector('.nf-home-logo') || document.querySelector('.nf-partner-hero-avatar')
+    const tRect = targetEl ? targetEl.getBoundingClientRect() : null
+    const hasTarget = !!(tRect && tRect.width > 12 && tRect.height > 12)
+
+    const startCx = pRect.left + pRect.width / 2
+    const startCy = pRect.top + pRect.height / 2
+    const endSize = hasTarget ? tRect.width : 44
+    const endCx = hasTarget ? (tRect.left + tRect.width / 2) : startCx
+    const endCy = hasTarget ? (tRect.top + tRect.height / 2) : (startCy - 36)
+
+    portrait.style.position = 'fixed'
+    portrait.style.left = '0px'
+    portrait.style.top = '0px'
+    portrait.style.margin = '0'
+    portrait.style.transformOrigin = 'center center'
+
+    const exitStart = performance.now()
+    const exitDur = 520
+    const stepExit = now => {
+      if (closed) return
+      const rawP = Math.min(1, (now - exitStart) / exitDur)
+      const p = rawP < 0.5 ? 2 * rawP * rawP : 1 - Math.pow(-2 * rawP + 2, 2) / 2
+      const cx = startCx + (endCx - startCx) * p
+      const cy = startCy + (endCy - startCy) * p - 24 * Math.sin(p * Math.PI)
+      const curSize = startSize + (endSize - startSize) * p
+      const radiusPct = 22.5 + (50 - 22.5) * p
+
+      overlay.style.background = dark
+        ? `rgba(17, 15, 13, ${(1 - p).toFixed(3)})`
+        : `rgba(250, 249, 246, ${(1 - p).toFixed(3)})`
+      const textFade = Math.max(0, 1 - p * 1.65)
+      word.style.opacity = textFade.toFixed(3)
+      dotsWrap.style.opacity = textFade.toFixed(3)
+
+      portrait.style.width = `${curSize.toFixed(1)}px`
+      portrait.style.height = `${curSize.toFixed(1)}px`
+      portrait.style.borderRadius = `${radiusPct.toFixed(1)}%`
+      portrait.style.transform = `translate3d(${(cx - curSize / 2).toFixed(1)}px, ${(cy - curSize / 2).toFixed(1)}px, 0)`
+      portrait.style.opacity = p > 0.88 ? ((1 - p) / 0.12).toFixed(3) : '1'
+      if (p > 0.72) portrait.style.boxShadow = 'none'
+
+      if (rawP >= 1) {
+        finish()
+      } else {
+        raf = requestAnimationFrame(stepExit)
+      }
+    }
+    raf = requestAnimationFrame(stepExit)
+  }
+
+  overlay.addEventListener('click', close)
+
+  if (isPreview) {
+    readyTimer = setTimeout(close, minMs)
+  } else {
+    const checkReady = () => {
+      if (closed || closing) return
+      const elapsed = performance.now() - startedAt
+      const appReady = document.body.dataset.ready === 'true'
+      if ((appReady && elapsed >= minMs) || elapsed >= 4500) {
+        close()
+      } else {
+        readyTimer = setTimeout(checkReady, 60)
+      }
+    }
+    readyTimer = setTimeout(checkReady, minMs)
+  }
+
+  return { close, overlay }
+}
+
+/** Mount classic 「小火团」 launch splash plugin */
+function mountEmberFlameSplash(host = document.body, opts = {}) {
   ensureStyles()
   const prefs = getSplashPrefs()
   const eye = VALID_EYES.has(opts.eye) ? opts.eye : prefs.eye
-  const dark = typeof opts.dark === 'boolean' ? opts.dark : resolveSplashDark(opts.theme ?? prefs.theme)
+  const dark = !!opts.dark
   const eyeFill = dark ? '#110f0d' : '#faf9f6'
   const minMs = typeof opts.previewMs === 'number' ? opts.previewMs : 820
   const isPreview = typeof opts.previewMs === 'number'
 
-  const existing = document.querySelector('.nf-splash-v2')
+  const existing = document.querySelector('.nf-splash-v2, .nf-splash-seat')
   if (existing) existing.remove()
 
   const overlay = document.createElement('div')
@@ -536,18 +762,13 @@ export function mountLaunchSplash(host = document.body, opts = {}) {
   overlay.dataset.eye = eye
   overlay.setAttribute('role', 'status')
   overlay.setAttribute('aria-label', '思维燃烧中...')
-  const susieLogo = typeof window !== 'undefined' ? (window.__SUSIE_BRAND_AVATAR__ || window.__SUSIE_DOCK_ICON__ || '') : ''
-  const splashLogoHtml = susieLogo
-    ? `<img src="${susieLogo}" alt="Susie" style="width:100%;height:100%;object-fit:cover;border-radius:24%;display:block;box-shadow:0 10px 30px rgba(210,50,24,0.22);" />`
-    : solidMonolithSvg('boot-' + Math.random().toString(36).slice(2, 7), eye, eyeFill, true)
-
   overlay.innerHTML = `
     <div class="nf-splash-v2-grain" aria-hidden="true"></div>
     <canvas class="nf-sp-back"></canvas>
     <div class="nf-splash-v2-core">
-      <div class="nf-splash-v2-logo">${splashLogoHtml}</div>
+      <div class="nf-splash-v2-logo">${solidMonolithSvg('boot-' + Math.random().toString(36).slice(2, 7), eye, eyeFill, true)}</div>
       <div class="nf-splash-v2-word">Susie</div>
-      <div class="nf-splash-v2-status"><span>准备创作空间</span><span class="nf-splash-v2-dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></div>
+      <div class="nf-splash-v2-status"><span>思维燃烧中</span><span class="nf-splash-v2-dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></div>
       <div class="nf-splash-v2-bar" aria-hidden="true"></div>
     </div>
     <canvas class="nf-sp-front"></canvas>
@@ -610,4 +831,34 @@ export function mountLaunchSplash(host = document.body, opts = {}) {
   }
 
   return { close, overlay }
+}
+
+// Register built-in modular splash plugins (ordered: default first)
+registerSplashPlugin({
+  id: 'susie-seat',
+  name: 'Susie · 入座',
+  badge: '默认',
+  description: '朱砂小苏以圆角图标稳稳现身，三颗朱点轻缓呼吸；就绪后沿弧线轻盈滑入伙伴头像位。',
+  supportsEye: false,
+  renderThumbnail: ({ dark }) => renderSusieSeatThumbnail(dark),
+  mount: mountSusieSeatSplash,
+})
+
+registerSplashPlugin({
+  id: 'ember-flame',
+  name: '小火团',
+  badge: '经典',
+  description: '去芯一体火焰稳稳静止，背后柔光焰舌轻曳、星光与余烬徐徐升起，载入时显示「思维燃烧中...」。',
+  supportsEye: true,
+  renderThumbnail: ({ eye, dark }) => renderSplashThumbnail(eye, dark),
+  mount: mountEmberFlameSplash,
+})
+
+/** Mount the active (or explicitly requested) modular launch splash plugin */
+export function mountLaunchSplash(host = document.body, opts = {}) {
+  const prefs = getSplashPrefs()
+  const plugin = getSplashPlugin(opts.pluginId ?? prefs.pluginId)
+  const dark = typeof opts.dark === 'boolean' ? opts.dark : resolveSplashDark(opts.theme ?? prefs.theme)
+  const eye = VALID_EYES.has(opts.eye) ? opts.eye : prefs.eye
+  return plugin.mount(host, { ...opts, dark, eye })
 }

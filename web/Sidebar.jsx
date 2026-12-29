@@ -6,7 +6,7 @@ import { IconSettings } from './AppIcon.jsx'
 import { UpdateModal } from './components/UpdateModal.tsx'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
-import { BrandMark, PartnerAvatar, parsePartnerAvatar } from './BrandMark.jsx'
+import { PartnerAvatar, parsePartnerAvatar } from './BrandMark.jsx'
 import { ErrorBoundary, UnderlineTabs } from './Primitives.jsx'
 import { MotionSwitch } from './motion.js'
 import { getNavItems, getSidebarWidgets } from './workbench/registry.js'
@@ -331,19 +331,10 @@ export function Sidebar({
 
   return (
     <>
-      {/* ── Zone 1: Top Fixed Navigation (Brand + Collapse + 3 Pinned Nav Items) ── */}
+      {/* ── Zone 1: Top Fixed Navigation (Minimal Drag Header + Collapse + 3 Pinned Nav Items) ── */}
       <div className="nf-side-zone-top">
         <div className="nf-side-top">
-          <button
-            type="button"
-            className="nf-side-brand"
-            title={`回到伙伴 ${activePartner.name}`}
-            onClick={() => onOpenPartner?.(activePartner.id)}
-          >
-            <BrandMark size={20} variant="core" className="nf-brand-tile" />
-            <span>{appInfo.brandLabel}</span>
-            {appInfo.badge && <em className="nf-test-badge">{appInfo.badge}</em>}
-          </button>
+          {appInfo.badge ? <em className="nf-test-badge">{appInfo.badge}</em> : <span className="nf-side-top-spacer" />}
           <button type="button" className="nf-icon-btn" title={`收起侧边栏 (${fmtShortcut('⌘\\')})`} onClick={onToggleSidebar}>
             <PanelLeft size={16} />
           </button>
@@ -379,7 +370,7 @@ export function Sidebar({
         <div className="nf-partner-stage" aria-label="当前伙伴">
           {(() => {
             const parsedAv = parsePartnerAvatar(activePartner.avatar || 'core')
-            const isFullBleedAv = parsedAv.kind === 'image' || parsedAv.kind === 'shape' || parsedAv.kind === 'emoji' || (parsedAv.kind === 'brand' && parsedAv.variant === 'core')
+            const isFullBleedAv = parsedAv.kind === 'character' || parsedAv.kind === 'image' || parsedAv.kind === 'shape' || parsedAv.kind === 'emoji' || (parsedAv.kind === 'brand' && parsedAv.variant === 'core')
             return (
               <div className="nf-partner-carousel">
                 {partners.length > 1 && (

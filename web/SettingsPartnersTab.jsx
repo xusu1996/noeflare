@@ -7,9 +7,8 @@ import { noe } from './hearth.js'
 import { dialog, toast } from './ui.js'
 import {
   PartnerAvatar,
-  AVATAR_SHAPES,
-  AVATAR_COLORS,
-  AVATAR_EMOJIS,
+  CHARACTER_AVATARS,
+  DEFAULT_CHARACTER_NAMES,
   parsePartnerAvatar,
 } from './BrandMark.jsx'
 import { SegmentedControl } from './Primitives.jsx'
@@ -26,29 +25,33 @@ const PARTNER_TEMPLATES = [
   {
     id: 'topic',
     label: '日常选题对谈',
+    defaultName: '小李',
     role: '日常选题搭档',
-    avatar: 'shape:spark:#c2410c',
+    avatar: 'char:05',
     soul: `# 角色定位\n日常选题与灵感对谈伙伴，擅长把模糊念头梳理成清晰的切入角度。\n\n# 协作原则\n- 先用 1-2 个关键反问帮作者明确目标读者与核心问题，再给出 2-3 个不同切角的提纲。\n- 表达简洁自然，避免空泛套话与过度铺陈。\n- 需要查证事实时优先提醒或检索可靠信源。`,
   },
   {
     id: 'critic',
     label: '严苛逻辑复核',
+    defaultName: '砚秋',
     role: '逻辑与事实复核编辑',
-    avatar: 'shape:prism:#1f2937',
+    avatar: 'char:22',
     soul: `# 角色定位\n专注论证严密性、事实一致性与结构漏洞排查的审校伙伴。\n\n# 复核准则\n- 逐段审视论点是否有足够证据支撑，明确标出跳跃推理、隐含假设与反例。\n- 严格区分一手信源、二手转述与主观判断，绝不编造引用或数据。\n- 输出先给「核心结论与高风险问题」，再给逐条可落地的修改建议。`,
   },
   {
     id: 'research',
     label: '资料深挖整理',
+    defaultName: '青禾',
     role: '深挖调研与语料整理员',
-    avatar: 'shape:compass:#0f766e',
+    avatar: 'char:19',
     soul: `# 角色定位\n负责专题资料深挖、跨来源交叉比对与结构化纪要沉淀的调研伙伴。\n\n# 整理准则\n- 围绕研究问题自动拆解检索维度：背景脉络、关键数据、代表案例与争议观点。\n- 所有摘录均保留出处标题与链接，方便作者直接收入语料库。\n- 用对比表或要点清单呈现发现，明确标注尚未证实的信息缺口。`,
   },
   {
     id: 'blank',
     label: '空白自定义',
+    defaultName: '小苏',
     role: '创作伙伴',
-    avatar: 'shape:feather:#475569',
+    avatar: 'char:02',
     soul: '',
   },
 ]
@@ -127,73 +130,32 @@ function formatRouteSummary(route) {
 }
 
 function buildAvatarString(form) {
-  if (form.avatarMode === 'emoji') {
-    return `emoji:${form.avatarEmoji || AVATAR_EMOJIS[0]}`
+  if (form.avatarMode === 'image' && form.avatarImageData) {
+    return form.avatarImageData
   }
-  if (form.avatarMode === 'image') {
-    if (form.avatarImageData) return form.avatarImageData
-    return `shape:${form.avatarShape || 'spark'}:${form.avatarColor || AVATAR_COLORS[0]}`
-  }
-  if (form.avatarMode === 'initials' && form.avatarInitials) {
-    return `initials:${String(form.avatarInitials).trim().slice(0, 2)}`
-  }
-  const shapeId = form.avatarShape || 'core'
-  const color = form.avatarColor || AVATAR_COLORS[0]
-  if ((shapeId === 'core' || shapeId === 'match') && color.toLowerCase() === '#c2410c') {
-    return shapeId
-  }
-  return `shape:${shapeId}:${color}`
+  return form.avatarCharId || 'char:01'
 }
 
-function initAvatarState(rawAvatar = 'core') {
+function initAvatarState(rawAvatar = 'char:01') {
   const parsed = parsePartnerAvatar(rawAvatar)
-  if (parsed.kind === 'brand') {
-    return {
-      avatarMode: 'shape',
-      avatarShape: parsed.variant,
-      avatarColor: '#c2410c',
-      avatarEmoji: AVATAR_EMOJIS[0],
-      avatarImageData: '',
-      avatarInitials: '',
-    }
-  }
-  if (parsed.kind === 'shape') {
-    return {
-      avatarMode: 'shape',
-      avatarShape: parsed.shapeId,
-      avatarColor: parsed.color,
-      avatarEmoji: AVATAR_EMOJIS[0],
-      avatarImageData: '',
-      avatarInitials: '',
-    }
-  }
-  if (parsed.kind === 'emoji') {
-    return {
-      avatarMode: 'emoji',
-      avatarShape: 'spark',
-      avatarColor: AVATAR_COLORS[0],
-      avatarEmoji: parsed.emoji,
-      avatarImageData: '',
-      avatarInitials: '',
-    }
-  }
   if (parsed.kind === 'image') {
     return {
       avatarMode: 'image',
-      avatarShape: 'spark',
-      avatarColor: AVATAR_COLORS[0],
-      avatarEmoji: AVATAR_EMOJIS[0],
+      avatarCharId: 'char:01',
       avatarImageData: parsed.src,
-      avatarInitials: '',
+    }
+  }
+  if (parsed.kind === 'character') {
+    return {
+      avatarMode: 'character',
+      avatarCharId: parsed.id,
+      avatarImageData: '',
     }
   }
   return {
-    avatarMode: 'shape',
-    avatarShape: 'spark',
-    avatarColor: AVATAR_COLORS[0],
-    avatarEmoji: AVATAR_EMOJIS[0],
+    avatarMode: 'character',
+    avatarCharId: 'char:01',
     avatarImageData: '',
-    avatarInitials: parsed.text || '',
   }
 }
 
@@ -338,12 +300,9 @@ export function SettingsPartnersTab({ providerCatalog = [] }) {
     builtin: false,
     name: '',
     role: '',
-    avatarMode: 'shape',
-    avatarShape: 'spark',
-    avatarColor: AVATAR_COLORS[0],
-    avatarEmoji: AVATAR_EMOJIS[0],
+    avatarMode: 'character',
+    avatarCharId: 'char:05',
     avatarImageData: '',
-    avatarInitials: '',
     soul: '',
     routeVal: '',
   })
@@ -361,7 +320,7 @@ export function SettingsPartnersTab({ providerCatalog = [] }) {
     setForm({
       id: '',
       builtin: false,
-      name: '',
+      name: tpl.defaultName || '小李',
       role: tpl.role,
       ...av,
       soul: tpl.soul,
@@ -372,7 +331,7 @@ export function SettingsPartnersTab({ providerCatalog = [] }) {
 
   const openEditPartner = p => {
     setActiveTemplateId('')
-    const av = initAvatarState(p.avatar || 'core')
+    const av = initAvatarState(p.avatar || 'char:01')
     setForm({
       id: p.id || '',
       builtin: !!(p.builtin || p.id === 'noe'),
@@ -388,12 +347,30 @@ export function SettingsPartnersTab({ providerCatalog = [] }) {
   const applyTemplate = tpl => {
     setActiveTemplateId(tpl.id)
     const av = initAvatarState(tpl.avatar)
-    setForm(f => ({
-      ...f,
-      role: tpl.role,
-      soul: tpl.soul,
-      ...(f.id ? {} : av),
-    }))
+    setForm(f => {
+      const curName = String(f.name || '').trim()
+      const canAutofill = !f.id && (!curName || DEFAULT_CHARACTER_NAMES.has(curName))
+      return {
+        ...f,
+        ...(canAutofill && tpl.defaultName ? { name: tpl.defaultName } : {}),
+        role: tpl.role,
+        soul: tpl.soul,
+        ...(f.id ? {} : av),
+      }
+    })
+  }
+
+  const selectCharacterAvatar = ch => {
+    setForm(f => {
+      const curName = String(f.name || '').trim()
+      const canAutofill = !f.builtin && (!curName || DEFAULT_CHARACTER_NAMES.has(curName))
+      return {
+        ...f,
+        avatarMode: 'character',
+        avatarCharId: ch.id,
+        ...(canAutofill ? { name: ch.name } : {}),
+      }
+    })
   }
 
   const handleAvatarFileChange = async e => {
@@ -741,17 +718,16 @@ export function SettingsPartnersTab({ providerCatalog = [] }) {
                 </div>
               )}
 
-              {/* 3-Mode Rich Avatar Picker */}
+              {/* 2-Mode Clean Character & Image Avatar Picker */}
               <div className="nf-partner-avatar-picker">
                 <div className="nf-av-picker-head">
                   <span className="nf-partner-field-label">伙伴头像</span>
                   <SegmentedControl
                     ariaLabel="选择头像模式"
-                    value={form.avatarMode === 'initials' ? 'shape' : form.avatarMode}
+                    value={form.avatarMode === 'image' ? 'image' : 'character'}
                     onChange={nextMode => setForm(f => ({ ...f, avatarMode: nextMode }))}
                     options={[
-                      ['shape', '图形配色'],
-                      ['emoji', '表情符号'],
+                      ['character', '角色头像'],
                       ['image', '上传图片'],
                     ]}
                   />
@@ -771,65 +747,22 @@ export function SettingsPartnersTab({ providerCatalog = [] }) {
                   </div>
 
                   <div className="nf-av-controls-col">
-                    {(form.avatarMode === 'shape' || form.avatarMode === 'initials') && (
-                      <>
-                        <div className="nf-av-shape-grid" role="radiogroup" aria-label="选择图形">
-                          {AVATAR_SHAPES.map(sh => {
-                            const selected = form.avatarMode === 'shape' && form.avatarShape === sh.id
-                            const sampleAv = (sh.id === 'core' || sh.id === 'match') && form.avatarColor.toLowerCase() === '#c2410c'
-                              ? sh.id
-                              : `shape:${sh.id}:${form.avatarColor}`
-                            return (
-                              <button
-                                key={sh.id}
-                                type="button"
-                                role="radio"
-                                aria-checked={selected}
-                                title={sh.label}
-                                className={'nf-av-shape-btn' + (selected ? ' active' : '')}
-                                onClick={() => setForm(f => ({ ...f, avatarMode: 'shape', avatarShape: sh.id }))}
-                              >
-                                <PartnerAvatar avatar={sampleAv} name={sh.label} size={22} interactive={false} />
-                                <span>{sh.label}</span>
-                              </button>
-                            )
-                          })}
-                        </div>
-                        <div className="nf-av-color-row" role="radiogroup" aria-label="选择配色">
-                          {AVATAR_COLORS.map(hex => {
-                            const selected = form.avatarColor.toLowerCase() === hex.toLowerCase()
-                            return (
-                              <button
-                                key={hex}
-                                type="button"
-                                role="radio"
-                                aria-checked={selected}
-                                aria-label={`配色 ${hex}`}
-                                title={hex}
-                                className={'nf-av-color-dot' + (selected ? ' active' : '')}
-                                style={{ backgroundColor: hex }}
-                                onClick={() => setForm(f => ({ ...f, avatarMode: 'shape', avatarColor: hex }))}
-                              />
-                            )
-                          })}
-                        </div>
-                      </>
-                    )}
-
-                    {form.avatarMode === 'emoji' && (
-                      <div className="nf-av-emoji-grid" role="radiogroup" aria-label="选择表情符号">
-                        {AVATAR_EMOJIS.map(em => {
-                          const selected = form.avatarEmoji === em
+                    {form.avatarMode !== 'image' && (
+                      <div className="nf-av-char-grid" role="radiogroup" aria-label="选择角色头像">
+                        {CHARACTER_AVATARS.map(ch => {
+                          const selected = form.avatarMode !== 'image' && form.avatarCharId === ch.id
                           return (
                             <button
-                              key={em}
+                              key={ch.id}
                               type="button"
                               role="radio"
                               aria-checked={selected}
-                              className={'nf-av-emoji-btn' + (selected ? ' active' : '')}
-                              onClick={() => setForm(f => ({ ...f, avatarMode: 'emoji', avatarEmoji: em }))}
+                              title={`${ch.label}（默认名：${ch.name}）`}
+                              className={'nf-av-char-btn' + (selected ? ' active' : '')}
+                              onClick={() => selectCharacterAvatar(ch)}
                             >
-                              {em}
+                              <PartnerAvatar avatar={ch.id} name={ch.name} size={34} interactive={false} />
+                              <span>{ch.label}</span>
                             </button>
                           )
                         })}
@@ -859,7 +792,7 @@ export function SettingsPartnersTab({ providerCatalog = [] }) {
                             <button
                               type="button"
                               className="nf-btn-soft danger"
-                              onClick={() => setForm(f => ({ ...f, avatarImageData: '', avatarMode: 'shape' }))}
+                              onClick={() => setForm(f => ({ ...f, avatarImageData: '', avatarMode: 'character' }))}
                             >
                               移除图片
                             </button>

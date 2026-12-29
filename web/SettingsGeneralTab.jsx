@@ -6,6 +6,7 @@ import { SegmentedControl } from './Primitives.jsx'
 import { MotionCollapse } from './motion.js'
 import { getActiveAccount } from './OnboardingGate.jsx'
 import { SplashGallery } from './SplashGallery.jsx'
+import { getSplashPlugin } from './splash-themes.js'
 import { UpdateModal } from './components/UpdateModal.tsx'
 import { useWorkbenchVersion } from './workbench/store.js'
 import { toast } from './ui.js'
@@ -226,7 +227,7 @@ export function SettingsGeneralTab({
 
 export function SettingsAppearanceTab({
   theme, updateTheme,
-  iconStyle, setIconStyle,
+  splashPlugin, setSplashPlugin,
   splashEye, setSplashEye,
   splashTheme, setSplashTheme,
   serif, fontSize, lineHeight, updateTypography,
@@ -234,7 +235,8 @@ export function SettingsAppearanceTab({
 }) {
   const [splashOpen, setSplashOpen] = useState(false)
 
-  const eyeLabel = splashEye === 'wake' ? '唤醒睁眼' : '禅意闭目'
+  const activeSplash = getSplashPlugin(splashPlugin)
+  const splashName = activeSplash?.name || 'Susie · 入座'
   const spThemeLabel = splashTheme === 'dark' ? '墨夜深色' : splashTheme === 'light' ? '宣纸浅色' : '跟随外观'
 
   return (
@@ -252,18 +254,6 @@ export function SettingsAppearanceTab({
             value={theme}
             onChange={updateTheme}
             options={[['ink', '宣纸浅色'], ['night', '墨夜深色']]}
-          />
-        </div>
-        <div className="nf-card-row">
-          <div className="nf-card-meta">
-            <span className="nf-label">图标形态</span>
-            <span className="nf-desc">平时保持闭眼待机，悬停或捕捉成功时睁眼互动</span>
-          </div>
-          <SegmentedControl
-            ariaLabel="图标形态"
-            value={iconStyle}
-            onChange={v => { setIconStyle(v); updatePref({ icon: v }) }}
-            options={[['core', '焰心'], ['match', '火柴']]}
           />
         </div>
       </div>
@@ -307,22 +297,24 @@ export function SettingsAppearanceTab({
           onClick={() => setSplashOpen(v => !v)}
         >
           <div className="nf-card-meta">
-            <span className="nf-label">静谧燃焰 · 启动画面样式</span>
-            <span className="nf-desc">当前：{eyeLabel} · {spThemeLabel}</span>
+            <span className="nf-label">启动加载动画</span>
+            <span className="nf-desc">当前：{splashName} · {spThemeLabel}</span>
           </div>
           <span className="nf-collapse-meta">
-            <span>{splashOpen ? '收起' : '自定义'}</span>
+            <span>{splashOpen ? '收起' : '切换样式'}</span>
             {splashOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </span>
         </button>
         <MotionCollapse open={splashOpen} className="nf-collapse-body">
           <SplashGallery
+            pluginId={splashPlugin}
             eye={splashEye}
             theme={splashTheme}
-            onChange={({ eye, theme: spTheme }) => {
+            onChange={({ pluginId, eye, theme: spTheme }) => {
+              setSplashPlugin(pluginId)
               setSplashEye(eye)
               setSplashTheme(spTheme)
-              updatePref({ splashEye: eye, splashTheme: spTheme })
+              updatePref({ splashPlugin: pluginId, splashEye: eye, splashTheme: spTheme })
             }}
           />
         </MotionCollapse>

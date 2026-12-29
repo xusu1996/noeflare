@@ -33,8 +33,8 @@ window.__replayNoefLareSplash = opts => mountLaunchSplash(document.body, {
 
 async function boot() {
   const { prefs } = await loadInitialState()
-  if (prefs.splashEye || prefs.splashTheme) {
-    saveSplashPrefs({ eye: prefs.splashEye, theme: prefs.splashTheme })
+  if (prefs.splashPlugin || prefs.splashEye || prefs.splashTheme) {
+    saveSplashPrefs({ pluginId: prefs.splashPlugin, eye: prefs.splashEye, theme: prefs.splashTheme })
   }
 
   // React 19 owns the entire `#root` workbench skeleton synchronously before TipTap mounts.

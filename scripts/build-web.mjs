@@ -1,5 +1,5 @@
 import { build } from 'esbuild'
-import { copyFileSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { copyFileSync, cpSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -56,6 +56,7 @@ const html = read('web/index.html')
 
 mkdirSync(join(ROOT, 'dist-web'), { recursive: true })
 copyFileSync(join(ROOT, 'web/assets/creation-covers.webp'), join(ROOT, 'dist-web/creation-covers.webp'))
+cpSync(join(ROOT, 'assets/Susie-Icons/characters'), join(ROOT, 'dist-web/characters'), { recursive: true })
 writeFileSync(join(ROOT, 'dist-web/index.html'), html, 'utf8')
 console.log('Built Susie Electron web bundle:', html.length, 'bytes -> dist-web/index.html')
 

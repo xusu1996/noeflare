@@ -92,7 +92,7 @@ export function SettingsView({ initialTab = 'general', onClose }) {
   const [displayName, setDisplayName] = useState(d.prefs.displayName || '本地用户')
   const [bio, setBio] = useState(d.db.bio || '')
   const [theme, setTheme] = useState(d.db.theme || 'ink')
-  const [iconStyle, setIconStyle] = useState(d.prefs.icon || 'core')
+  const [splashPlugin, setSplashPlugin] = useState(() => d.prefs.splashPlugin || getSplashPrefs().pluginId)
   const [splashEye, setSplashEye] = useState(() => d.prefs.splashEye || getSplashPrefs().eye)
   const [splashTheme, setSplashTheme] = useState(() => d.prefs.splashTheme || getSplashPrefs().theme)
   const [serif, setSerif] = useState(d.db.typography?.serif !== false)
@@ -356,7 +356,7 @@ export function SettingsView({ initialTab = 'general', onClose }) {
           {tab === 'appearance' && (
             <SettingsAppearanceTab
               theme={theme} updateTheme={updateTheme}
-              iconStyle={iconStyle} setIconStyle={setIconStyle}
+              splashPlugin={splashPlugin} setSplashPlugin={setSplashPlugin}
               splashEye={splashEye} setSplashEye={setSplashEye}
               splashTheme={splashTheme} setSplashTheme={setSplashTheme}
               serif={serif} fontSize={fontSize} lineHeight={lineHeight} updateTypography={updateTypography}

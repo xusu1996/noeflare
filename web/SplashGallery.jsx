@@ -1,13 +1,20 @@
 import React from 'react'
-import { Play } from 'lucide-react'
+import { Check, Play } from 'lucide-react'
 import { SegmentedControl } from './Primitives.jsx'
-import { renderSplashThumbnail, resolveSplashDark, saveSplashPrefs } from './splash-themes.js'
+import {
+  listSplashPlugins,
+  getSplashPlugin,
+  resolveSplashDark,
+  saveSplashPrefs,
+} from './splash-themes.js'
 
 /**
- * Single unified launch screen settings card (Version A · 焰尖轻曳 · 本体不动 · 克制火势).
- * Supports toggling eye expression (禅意闭目 / 唤醒睁眼) and backdrop theme (跟随外观 / 宣纸浅色 / 墨夜深色).
+ * Modular Launch Splash Plugin Selector.
+ * Automatically discovers every registered splash plugin (`Susie · 入座`, `小火团`, and future 3–5+ animations).
  */
-export function SplashGallery({ eye, theme, onChange }) {
+export function SplashGallery({ pluginId = 'susie-seat', eye = 'rest', theme = 'auto', onChange }) {
+  const plugins = listSplashPlugins()
+  const activePlugin = getSplashPlugin(pluginId)
   const darkPreview = resolveSplashDark(theme)
 
   const update = patch => {
@@ -17,44 +24,72 @@ export function SplashGallery({ eye, theme, onChange }) {
 
   return (
     <div className="nf-card nf-splash-unified">
-      <div className="nf-splash-unified-head">
-        <div
-          className={'nf-splash-unified-thumb' + (darkPreview ? ' is-dark' : '')}
-          dangerouslySetInnerHTML={{ __html: renderSplashThumbnail(eye, darkPreview) }}
-        />
-        <div className="nf-splash-unified-info">
-          <div className="nf-splash-unified-title">
-            <strong>静谧燃焰 · 本体不动</strong>
-            <span className="nf-splash-tag">克制火势</span>
-          </div>
-          <small>
-            去芯一体火焰稳稳静止，背后柔光焰舌轻曳、星光与余烬徐徐升起，载入时显示「思维燃烧中...」。
-          </small>
-          <div className="nf-splash-unified-acts">
-            <button
-              type="button"
-              className="soft"
-              onClick={() => window.__replayNoefLareSplash?.({ eye, theme })}
+      <div className="nf-splash-plugin-grid" role="radiogroup" aria-label="选择启动动画">
+        {plugins.map(pl => {
+          const active = pl.id === activePlugin?.id
+          return (
+            <div
+              key={pl.id}
+              role="radio"
+              tabIndex={0}
+              aria-checked={active}
+              className={'nf-splash-plugin-card' + (active ? ' active' : '')}
+              onClick={() => update({ pluginId: pl.id })}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  update({ pluginId: pl.id })
+                }
+              }}
             >
-              <Play size={12} />
-              <span>预览启动画面</span>
-            </button>
-          </div>
-        </div>
+              <div
+                className={'nf-splash-plugin-thumb' + (darkPreview ? ' is-dark' : '')}
+                dangerouslySetInnerHTML={{ __html: pl.renderThumbnail({ eye, dark: darkPreview }) }}
+              />
+              <div className="nf-splash-plugin-body">
+                <div className="nf-splash-plugin-head">
+                  <strong>{pl.name}</strong>
+                  {pl.badge && <span className="nf-splash-tag">{pl.badge}</span>}
+                  {active && (
+                    <span className="nf-splash-active-check" aria-label="已选用">
+                      <Check size={12} />
+                    </span>
+                  )}
+                </div>
+                <small>{pl.description}</small>
+                <div className="nf-splash-plugin-foot">
+                  <button
+                    type="button"
+                    className="soft"
+                    onClick={e => {
+                      e.stopPropagation()
+                      window.__replayNoefLareSplash?.({ pluginId: pl.id, eye, theme })
+                    }}
+                  >
+                    <Play size={11} />
+                    <span>预览</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )
+        })}
       </div>
 
-      <div className="nf-card-row">
-        <div className="nf-card-meta">
-          <span className="nf-label">启动表情</span>
-          <span className="nf-desc">可选择平和闭目，或带自然轻眨的唤醒睁眼</span>
+      {activePlugin?.supportsEye && (
+        <div className="nf-card-row">
+          <div className="nf-card-meta">
+            <span className="nf-label">小火团表情</span>
+            <span className="nf-desc">可选择平和闭目，或带自然轻眨的唤醒睁眼</span>
+          </div>
+          <SegmentedControl
+            ariaLabel="小火团表情"
+            value={eye}
+            onChange={v => update({ eye: v })}
+            options={[['rest', '禅意闭目'], ['wake', '唤醒睁眼']]}
+          />
         </div>
-        <SegmentedControl
-          ariaLabel="启动表情"
-          value={eye}
-          onChange={v => update({ eye: v })}
-          options={[['rest', '禅意闭目'], ['wake', '唤醒睁眼']]}
-        />
-      </div>
+      )}
 
       <div className="nf-card-row">
         <div className="nf-card-meta">

@@ -11,6 +11,7 @@
 }
 body:not(.platform-darwin) .nf-side-top { padding-left: 12px; }
 .nf-side-top button { -webkit-app-region: no-drag; }
+.nf-side-top-spacer { flex: 1; min-width: 8px; }
 .nf-side-brand {
   display: inline-flex;
   align-items: center;
