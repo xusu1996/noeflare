@@ -124,6 +124,7 @@ export interface NoeDraft {
   images: NoeImage[]
   selection: NoeSelection | null
   webPage: NoeWebPage | null
+  engineId?: string
   provider: string
   model: string
   reasoningEffort: string
@@ -275,7 +276,7 @@ export function record(g: NoeGroup, id: string | null | undefined): NoeRecord | 
     records.set(key, {
       key, id, g, draft: newDraft(),
       summary: { id, title: '新会话' },
-      events: [], loading: true, loadedOnce: false, readRevision: 0,
+      events: [], loading: false, loadedOnce: false, readRevision: 0,
     })
   }
   const rec = records.get(key)!
@@ -811,11 +812,14 @@ export async function send(g: NoeGroup, r: NoeRecord | null): Promise<void> {
     const partnerObj = isPartnerSpace
       ? (noe.partners || []).find((p: any) => p.spaceId === g.spaceId || `partner:${p.id}` === g.spaceId)
       : null
+    const effectiveEngineId = input.engineId || r?.summary?.engineId || partnerObj?.engineId || 'hearth-native'
     const effectiveDraft: Partial<NoeDraft> = (!input.provider && !input.model && partnerObj?.route && (partnerObj.route.provider || partnerObj.route.model))
       ? { ...input, provider: partnerObj.route.provider || '', model: partnerObj.route.model || '' }
       : input
     const route = routeFor(effectiveDraft)
-    await checkRouteReady(route)
+    if (effectiveEngineId === 'hearth-native') {
+      await checkRouteReady(route)
+    }
 
     // Resolve attached corpus items from Hearth canonical store when available, else inline safely
     const resolvedClips: Array<{ qid: string; text: string; note?: string; includeNote: boolean; originUrl?: string }> = []
@@ -891,9 +895,10 @@ export async function send(g: NoeGroup, r: NoeRecord | null): Promise<void> {
       text: message || '请分析我附带的图片。',
       attachments: [],
       images: (input.images || []).map(img => ({ dataUrl: img.dataUrl, name: img.name })),
+      engineId: effectiveEngineId,
       route,
       reasoningEffort: input.reasoningEffort || store.settings.reasoningEffort || 'medium',
-      policy: store.settings.policy || 'suggest',
+      policy: store.settings.policy || 'draft',
       workMode: effectiveWorkMode,
     }
 
@@ -979,7 +984,7 @@ export async function resumeRun(g: NoeGroup | null, r: NoeRecord | null): Promis
       spaceId: g.spaceId,
       sessionId: r.id,
       route,
-      policy: store.settings.policy || 'suggest',
+      policy: store.settings.policy || 'draft',
     })
     if (r.finished !== runId) r.runId = runId
     if (r.stats) r.stats.hasInterruptedRun = false

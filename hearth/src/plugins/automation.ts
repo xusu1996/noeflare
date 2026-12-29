@@ -167,14 +167,16 @@ export class Automation extends Service {
           await this.saveAll(cur)
         }
       })
-      this.ctx.rpc.notify('automation/ran', {
+      const evOk = {
         id,
         name: routine!.name,
-        status: 'ok',
+        status: 'ok' as const,
         summary,
         depositedId,
         ranAt,
-      })
+      }
+      this.ctx.rpc.notify('automation/ran', evOk)
+      this.ctx.emit('automation/ran' as any, evOk)
       return {id, status: 'ok', summary, report: res.report, depositedId}
     } catch (e: any) {
       const ranAt = now()
@@ -187,7 +189,9 @@ export class Automation extends Service {
           await this.saveAll(cur)
         }
       })
-      this.ctx.rpc.notify('automation/ran', {id, name: routine!.name, status: 'error', summary: errMsg, ranAt})
+      const evErr = {id, name: routine!.name, status: 'error' as const, summary: errMsg, ranAt}
+      this.ctx.rpc.notify('automation/ran', evErr)
+      this.ctx.emit('automation/ran' as any, evErr)
       throw e
     } finally {
       this.running.delete(id)

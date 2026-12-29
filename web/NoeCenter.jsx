@@ -1,8 +1,9 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useSyncExternalStore, useMemo } from 'react'
+import * as Popover from '@radix-ui/react-popover'
 import {
   Plus, GitFork, ArrowUp, X, Square,
   ArrowDown, Quote, RotateCcw, Paperclip,
-  PanelLeft, PanelRight, Globe, Network, MessageSquare, Cpu, ChevronDown
+  PanelLeft, PanelRight, Globe, Network, MessageSquare, Cpu, ChevronDown, FolderOpen, FileText, Search, Check
 } from 'lucide-react'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
@@ -12,62 +13,165 @@ import { fmtShortcut } from './platform.js'
 import { PartnerAvatar, parsePartnerAvatar } from './BrandMark.jsx'
 import { openImageLightbox, SentImageStrip } from './ImageLightbox.jsx'
 import {
-  Btn, ModelPicker, EffortPicker, PolicyPicker,
+  Btn, ModelPicker, PolicyPicker,
   ProposalCard, InteractionDialog, WorkTrace, AnswerTurn, TurnMinimap, groupTurnEvents,
   DeliverableBar, extractDeliverables
 } from './ChatWidgets.jsx'
+import { SeasonalBackdrop, SeasonalComposerDecoration, resolveActiveSeason } from './components/SeasonalAccent.tsx'
+import { isStudioWorkCard } from './workbench/action-cards.js'
 import {
   store, subscribe, readVersion, update, signal, rpc, settings, newDraft,
   group, record, load, list, busy, attach,
   attachWebPage, send, cancel, resumeRun, recover, connect, describeError
 } from './noe-store.js'
 
-const WORK_MODE_OPTIONS = [
-  { id: 'chat', label: '单聊', title: '单聊模式', detail: '最快最省 · 不拉起分身', icon: MessageSquare },
-  { id: 'subagent', label: '子母', title: '子母模式', detail: '按需静默派出专职分身', icon: Cpu },
-  { id: 'swarm', label: '蜂巢', title: '蜂巢模式', detail: '多工位并行 · 右侧实时看板', icon: Network },
-]
+const ENGINE_SHORT_NAMES = {
+  'hearth-native': 'Hearth',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+  'deepseek-harness': 'DeepSeek Harness',
+}
 
-function WorkModePicker({ draft, disabled }) {
-  const effective = draft?.workMode || store.settings?.workMode || noe.settings?.workMode || 'subagent'
-  const activeOpt = WORK_MODE_OPTIONS.find(m => m.id === effective) || WORK_MODE_OPTIONS[1]
-  const ActiveIcon = activeOpt.icon
+/**
+ * DeepSeek Harness Screenshot 2 Style Persistent Workspaces Selector:
+ * Pure two-way choice (`临时空间` vs unlimited remembered local workspaces + `+ 添加工作区…`).
+ */
+function WorkspacePicker({ sessionMeta, spaceId, sessionId, disabled }) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const isMounted = sessionMeta?.workspaceMode === 'mounted' && !!sessionMeta?.mountedPath
+  const mountedPathNorm = isMounted ? String(sessionMeta.mountedPath).replace(/[\\/]+$/, '') : ''
+  const shortDir = isMounted
+    ? mountedPathNorm.split(/[\\/]/).filter(Boolean).pop() || mountedPathNorm
+    : '临时空间'
 
-  const openModeMenu = e => {
-    openMenu(e.currentTarget, [
-      '本次对话工作模式',
-      ...WORK_MODE_OPTIONS.map(opt => ({
-        label: opt.title,
-        detail: opt.detail,
-        checked: effective === opt.id,
-        onClick: () => {
-          if (!draft) return
-          draft.workMode = opt.id
-          update()
-        },
-      })),
-      null,
-      {
-        label: '管理默认工作模式…',
-        icon: 'sliders',
-        onClick: () => signal('open-settings', 'partners'),
-      },
-    ], false)
+  const savedWorkspaces = Array.isArray(noe.settings?.workspaces) ? noe.settings.workspaces : []
+  const qLower = query.trim().toLowerCase()
+  const visibleWorkspaces = savedWorkspaces.filter(w =>
+    !qLower || `${w.name} ${w.path}`.toLowerCase().includes(qLower)
+  )
+
+  const selectTempSpace = () => {
+    setOpen(false)
+    run(async () => {
+      if (!spaceId || !sessionId) return toast('请先发送消息或新建对话')
+      await noe.setSessionWorkspace(spaceId, sessionId, { workspaceMode: 'sandbox' })
+      toast('已切回「临时空间」')
+    })
+  }
+
+  const selectWorkspace = ws => {
+    setOpen(false)
+    run(async () => {
+      if (!spaceId || !sessionId) return toast('请先发送消息或新建对话')
+      await noe.setSessionWorkspace(spaceId, sessionId, { workspaceMode: 'mounted', mountedPath: ws.path })
+      toast(`已绑定工作区：${ws.name}`)
+    })
+  }
+
+  const handleAddWorkspace = () => {
+    setOpen(false)
+    run(async () => {
+      const picked = await d.call('hearthPick')
+      if (!picked?.path) return
+      const name = picked.name || String(picked.path).split(/[\\/]/).filter(Boolean).pop() || picked.path
+      await noe.addWorkspace(picked.path, name)
+      if (spaceId && sessionId) {
+        await noe.setSessionWorkspace(spaceId, sessionId, { workspaceMode: 'mounted', mountedPath: picked.path })
+      }
+      toast(`已添加并绑定工作区：${name}`)
+    })
+  }
+
+  const handleRemoveWorkspace = (e, ws) => {
+    e.stopPropagation()
+    run(async () => {
+      await noe.removeWorkspace(ws.path)
+      toast(`已从列表移出「${ws.name}」（本机文件不受影响）`)
+    })
   }
 
   return (
-    <button
-      type="button"
-      className={'nf-workmode-pill' + (effective === 'swarm' ? ' is-swarm' : '')}
-      disabled={disabled}
-      title={`当前工作模式：${activeOpt.title}（${activeOpt.detail}）`}
-      aria-label={`工作模式：${activeOpt.title}`}
-      onClick={openModeMenu}
-    >
-      <ActiveIcon size={13} />
-      <span>{activeOpt.label}</span>
-      <ChevronDown size={11} className="nf-pill-chev" />
-    </button>
+    <Popover.Root open={open} onOpenChange={v => { if (!disabled) { setOpen(v); if (!v) setQuery('') } }}>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          className={'nf-sandbox-pill' + (isMounted ? ' is-mounted' : '')}
+          disabled={disabled}
+          title={isMounted ? `当前工作区：${sessionMeta.mountedPath}` : '当前使用独立临时空间，点击切换或添加工作区'}
+          aria-label={`工作区：${shortDir}`}
+        >
+          <FolderOpen size={12.5} />
+          <span>{shortDir}</span>
+          <ChevronDown size={11} className="nf-pill-chev" />
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content side="top" align="start" sideOffset={8} className="nf-ws-pop">
+          {savedWorkspaces.length > 0 && (
+            <div className="nf-ws-search">
+              <Search size={13} />
+              <input
+                type="text"
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                placeholder="搜索工作区"
+              />
+            </div>
+          )}
+
+          <div className="nf-ws-list">
+            {(!qLower || '临时空间'.includes(qLower)) && (
+              <button
+                type="button"
+                className={'nf-ws-row' + (!isMounted ? ' active' : '')}
+                onClick={selectTempSpace}
+              >
+                <FolderOpen size={14} className="nf-ws-ico" />
+                <div className="nf-ws-meta">
+                  <span className="nf-ws-name">临时空间</span>
+                  <span className="nf-ws-sub">默认隔离 · 删对话自动清理</span>
+                </div>
+                {!isMounted && <Check size={13} className="nf-ws-check" />}
+              </button>
+            )}
+
+            {visibleWorkspaces.map(ws => {
+              const active = isMounted && String(ws.path || '').replace(/[\\/]+$/, '').toLowerCase() === mountedPathNorm.toLowerCase()
+              return (
+                <div key={ws.path} className={'nf-ws-row-wrap' + (active ? ' active' : '')}>
+                  <button
+                    type="button"
+                    className="nf-ws-row"
+                    title={ws.path}
+                    onClick={() => selectWorkspace(ws)}
+                  >
+                    <FolderOpen size={14} className="nf-ws-ico" />
+                    <span className="nf-ws-name">{ws.name}</span>
+                    {active && <Check size={13} className="nf-ws-check" />}
+                  </button>
+                  <button
+                    type="button"
+                    className="nf-ws-rm"
+                    title="从列表移出（不删除本机文件）"
+                    aria-label={`移出工作区 ${ws.name}`}
+                    onClick={e => handleRemoveWorkspace(e, ws)}
+                  >
+                    <X size={11.5} />
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+
+          <div className="nf-ws-sep" />
+          <button type="button" className="nf-ws-add" onClick={handleAddWorkspace}>
+            <Plus size={13.5} />
+            <span>添加工作区…</span>
+          </button>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   )
 }
 
@@ -194,6 +298,11 @@ export function NoeCenter({
   const working = busy(r) || !!draft.pending
   const events = r?.events || []
   const todo = r?.todo || r?.summary?.todo
+
+  useEffect(() => {
+    if (!connected || !isActiveView || !spaceId || !activeSessionId) return
+    noe.markOriginRead?.(spaceId, activeSessionId).catch(() => {})
+  }, [connected, isActiveView, spaceId, activeSessionId, events.length])
   const swarmState = r?.swarmState || null
   const hasSwarmActivity = !!(swarmState && (swarmState.tasks.length > 0 || swarmState.workMode === 'swarm'))
   const sessionMeta = cachedPartnerSessions.find(s => s.id === activeSessionId)
@@ -473,6 +582,10 @@ export function NoeCenter({
     else signal('open-swarm-dock')
   }
 
+  const showHeaderIdentity = !sidebarOpen
+  const showHeaderTopic = !isCenteredHome
+  const headerTopicTitle = sessionMeta?.title || `与 ${partner.name} 对话`
+
   const chatHeaderJSX = (
     <header className="nf-pane-head nf-chat-head is-solo" aria-label="伙伴交流顶栏">
       {!sidebarOpen && (
@@ -480,11 +593,19 @@ export function NoeCenter({
           <PanelLeft size={16} />
         </button>
       )}
-      <span className={'nf-partner-head-avatar' + (isFullAvatar ? ' is-full' : '')}>
-        <PartnerAvatar avatar={partner.avatar || 'core'} name={partner.name} size={isFullAvatar ? 22 : 18} interactive={false} />
-      </span>
-      <span className="nf-chat-title-text nf-chat-title-static">{partner.name}</span>
-      <span className="nf-partner-head-badge">{partner.role || '创作伙伴'}</span>
+      {showHeaderIdentity && (
+        <>
+          <span className={'nf-partner-head-avatar' + (isFullAvatar ? ' is-full' : '')}>
+            <PartnerAvatar avatar={partner.avatar || 'core'} name={partner.name} size={isFullAvatar ? 22 : 18} interactive={false} />
+          </span>
+          <span className="nf-chat-title-text nf-chat-title-static">{partner.name}</span>
+        </>
+      )}
+      {showHeaderTopic && (
+        <span className="nf-chat-title-text nf-chat-title-static" style={showHeaderIdentity ? { color: 'var(--muted)', fontWeight: 400 } : undefined}>
+          {showHeaderIdentity ? `· ${headerTopicTitle}` : headerTopicTitle}
+        </span>
+      )}
       <span className="nf-spacer" />
       {hasSwarmActivity && (
         <button
@@ -504,8 +625,8 @@ export function NoeCenter({
       <button
         type="button"
         className={'nf-icon-btn nf-panel-toggle' + (partnerPanelOpen ? ' on' : '')}
-        title={partnerPanelOpen ? '收起右侧多标签面板' : `展开右侧多标签面板${partnerTabCount > 0 ? ` (${partnerTabCount})` : ''}`}
-        aria-label="切换右侧多标签面板"
+        title={partnerPanelOpen ? '收起右侧抽屉' : `打开内置浏览器${partnerTabCount > 0 ? ` (${partnerTabCount})` : ''}`}
+        aria-label="切换内置浏览器"
         aria-pressed={partnerPanelOpen}
         onClick={onTogglePartnerPanel}
       >
@@ -514,9 +635,46 @@ export function NoeCenter({
     </header>
   )
 
+  const composerSwarmTasks = swarmState?.tasks || []
+  const composerSwarmDone = composerSwarmTasks.filter(t => t.status === 'done').length
+  const composerSwarmPct = composerSwarmTasks.length > 0
+    ? Math.round((composerSwarmDone / composerSwarmTasks.length) * 10000) / 100
+    : 0
+  const showComposerSwarmBar = !isCenteredHome && !!swarmState && (composerSwarmTasks.length > 0 || swarmState.status === 'running')
+  const seasonalEnabled = d.prefs?.seasonalAccent !== false
+  const activeSeason = resolveActiveSeason(d.prefs?.seasonalTheme)
+
   const composerJSX = (
     <div className={'nf-composer-wrap' + (isCenteredHome ? ' centered' : '')}>
-      <div className={'nf-composer-box' + (composerPulse ? ' is-pulse' : '')}>
+      {showComposerSwarmBar && (
+        <button
+          type="button"
+          className={'nf-composer-swarm-bar' + (swarmState.status === 'running' ? ' is-running' : '')}
+          title="点击在右侧打开「时间线」查看任务树"
+          onClick={openSwarmBoard}
+        >
+          <span className="nf-composer-swarm-title">{swarmState.goal || '多伙伴协同执行中'}</span>
+          <span className="nf-composer-swarm-track" aria-hidden="true">
+            <i
+              className={swarmState.status === 'running' && composerSwarmTasks.length === 0 ? 'is-indeterminate' : ''}
+              style={composerSwarmTasks.length > 0 ? { width: `${Math.max(4, composerSwarmPct)}%` } : undefined}
+            />
+          </span>
+          <span className="nf-composer-swarm-pct">
+            {composerSwarmTasks.length > 0 ? `${Number.isInteger(composerSwarmPct) ? composerSwarmPct : composerSwarmPct.toFixed(1)}%` : '编排中'}
+          </span>
+        </button>
+      )}
+      <div className="nf-composer-top-strip">
+        <WorkspacePicker
+          sessionMeta={sessionMeta}
+          spaceId={spaceId}
+          sessionId={activeSessionId}
+          disabled={working}
+        />
+      </div>
+      <div className={'nf-composer-box' + (composerPulse ? ' is-pulse' : '') + (seasonalEnabled && isCenteredHome ? ' has-seasonal' : '')}>
+        {isCenteredHome && <SeasonalComposerDecoration enabled={seasonalEnabled} season={activeSeason} />}
         {!connected && (
           <div className="noe-warn" role="status" style={{ marginTop: 0 }}>
             <span>Hearth 内核尚未连接，输入内容会先为你保留。</span>
@@ -566,7 +724,11 @@ export function NoeCenter({
         <textarea
           ref={fieldRef}
           rows={isCenteredHome ? 3 : 2}
-          placeholder={isCenteredHome ? `你好，${userName}！想聊点什么、理选题，还是安排自动化巡检？` : `继续和 ${partner.name} 交流，输入 @ 引用语料，/ 调用技能…`}
+          placeholder={
+            isCenteredHome
+              ? `随时提问，@ 引用语料，/ 调用技能…`
+              : `继续和 ${partner.name} 对话，输入 @ 引用语料，/ 调用技能…`
+          }
           value={draft.text}
           readOnly={!!draft.pending}
           onChange={e => { draft.text = e.target.value; setIssue(''); update() }}
@@ -578,10 +740,19 @@ export function NoeCenter({
           <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={e => { addImageFiles(e.target.files).catch(report); e.target.value = '' }} />
           <Btn icon={Plus} label="附加语料、图片或网页 (@)" on={openAttachMenu} disabled={working} />
           <PolicyPicker disabled={working} />
-          <WorkModePicker draft={draft} disabled={working} />
           <i style={{ flex: 1 }} />
-          <ModelPicker draft={draft} disabled={working} />
-          <EffortPicker draft={draft} disabled={working} />
+          {(() => {
+            const effEngine = draft?.engineId || sessionMeta?.engineId || partner?.engineId || 'hearth-native'
+            if (effEngine === 'hearth-native') {
+              return <ModelPicker draft={draft} showEffort disabled={working} />
+            }
+            return (
+              <span className="nf-ext-engine-tag" title={`当前伙伴由外置引擎 ${ENGINE_SHORT_NAMES[effEngine] || effEngine} 驱动`}>
+                <Cpu size={12.5} />
+                <span>{ENGINE_SHORT_NAMES[effEngine] || effEngine}</span>
+              </span>
+            )
+          })()}
           {working
             ? <Btn icon={Square} label="停止" cls="noe-send" disabled={!r?.runId} on={() => cancel(r)} />
             : <Btn icon={ArrowUp} label="发送" cls="noe-send" disabled={!ready} on={submit} />
@@ -607,12 +778,12 @@ export function NoeCenter({
       <div className="nf-center-fade-wrap">
       {isCenteredHome ? (
         <div className="nf-home-stage">
+          <SeasonalBackdrop enabled={seasonalEnabled} season={activeSeason} />
           <div className="nf-home-inner">
             <div className="nf-home-hero">
               <PartnerAvatar avatar={partner.avatar || 'core'} name={partner.name} size={isFullAvatar ? 44 : 38} className="nf-home-logo" interactive={true} />
               <h1>{partner.name}</h1>
             </div>
-            <p className="nf-partner-home-sub">{partner.role ? `${partner.role} · ` : ''}日常交流、选题碰撞、沉淀语料与调度自动化巡检</p>
             {err && (
               <div className="noe-warn" role="alert">
                 {err}
@@ -723,7 +894,7 @@ export function NoeCenter({
                           return <small key={b.key} className="noe-step">{b.ev.summary}</small>
                         }
                         if (b.kind === 'trace') {
-                          const traceDelivs = extractDeliverables(b.steps || []).filter(it => it.kind === 'work')
+                          const traceDelivs = extractDeliverables(b.steps || []).filter(it => isStudioWorkCard(it))
                           const subSteps = (b.steps || []).filter(st => {
                             const n = String(st?.name || '').replace(/_/g, '.').toLowerCase()
                             return n === 'subagent.research' || n.startsWith('subagent.')

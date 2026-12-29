@@ -12,7 +12,31 @@ declare module 'cordis' {
 
 export const SESSION_SCHEMA = 1
 
-export type SessionKind = 'thread' | 'exploration'
+export type EngineId = 'hearth-native' | 'codex' | 'antigravity' | 'deepseek-harness'
+
+export const VALID_ENGINE_IDS = new Set<EngineId>(['hearth-native', 'codex', 'antigravity', 'deepseek-harness'])
+
+export function normalizeEngineId(raw?: unknown, fallback: EngineId = 'hearth-native'): EngineId {
+  const v = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  return VALID_ENGINE_IDS.has(v as EngineId) ? (v as EngineId) : fallback
+}
+
+export type SessionKind = 'thread' | 'exploration' | 'task_run'
+
+export interface SessionTaskMeta {
+  dispatchedBy: string
+  parentSpaceId: string
+  parentSessionId: string
+  assigneePartnerId: string
+}
+
+export interface SessionMetaState {
+  engineId?: EngineId
+  engineSessionRef?: string
+  workspaceMode: 'sandbox' | 'mounted'
+  mountedPath?: string
+  extraDirs: string[]
+}
 
 export interface SessionHeader {
   type: 'header'
@@ -24,6 +48,12 @@ export interface SessionHeader {
   title: string
   createdAt: number
   forkOf?: {sessionId: string, seq: number}
+  engineId?: EngineId
+  engineSessionRef?: string
+  workspaceMode?: 'sandbox' | 'mounted'
+  mountedPath?: string
+  extraDirs?: string[]
+  taskMeta?: SessionTaskMeta
 }
 
 export interface ToolCall { id: string, name: string, args: any }
@@ -39,6 +69,8 @@ export type SessionEventBody =
   | {type: 'todo', items: {text: string, done: boolean, status?: 'pending' | 'in_progress' | 'done'}[]}
   | {type: 'title', title: string}
   | {type: 'compaction', summary: string, uptoSeq: number}
+  | {type: 'session.meta', engineId?: EngineId, engineSessionRef?: string, workspaceMode?: 'sandbox' | 'mounted', mountedPath?: string | null, extraDirs?: string[]}
+  | {type: 'session.pin', pinned: boolean}
 
 export type SessionEvent = SessionEventBody & {seq: number, ts: number}
 
@@ -124,11 +156,29 @@ export class Sessions extends Service {
     return out
   }
 
-  async create(input: {spaceId: string, workId?: string | null, title?: string, kind?: SessionKind, forkOf?: SessionHeader['forkOf']}) {
+  async create(input: {
+    spaceId: string
+    workId?: string | null
+    title?: string
+    kind?: SessionKind
+    forkOf?: SessionHeader['forkOf']
+    engineId?: EngineId
+    engineSessionRef?: string
+    workspaceMode?: 'sandbox' | 'mounted'
+    mountedPath?: string
+    extraDirs?: string[]
+    taskMeta?: SessionTaskMeta
+  }) {
     const header: SessionHeader = {
       type: 'header', schema: SESSION_SCHEMA, id: shortId('ss'), kind: input.kind || (input.workId ? 'thread' : 'exploration'),
       spaceId: input.spaceId, workId: input.workId || null, title: (input.title || '新会话').slice(0, 80), createdAt: now(),
       ...(input.forkOf ? {forkOf: input.forkOf} : {}),
+      ...(input.engineId ? {engineId: normalizeEngineId(input.engineId)} : {}),
+      ...(input.engineSessionRef ? {engineSessionRef: String(input.engineSessionRef)} : {}),
+      ...(input.workspaceMode ? {workspaceMode: input.workspaceMode} : {}),
+      ...(input.mountedPath ? {mountedPath: String(input.mountedPath)} : {}),
+      ...(Array.isArray(input.extraDirs) && input.extraDirs.length ? {extraDirs: [...new Set(input.extraDirs.map(String).filter(Boolean))]} : {}),
+      ...(input.taskMeta ? {taskMeta: input.taskMeta} : {}),
     }
     const path = join(await this.dir(input.spaceId), this.bucket(header.workId), header.id + '.jsonl')
     await mkdir(dirname(path), {recursive: true})
@@ -244,7 +294,42 @@ export class Sessions extends Service {
     await unlink(src)
     this.cache.delete(sessionId)
     this.paths.delete(sessionId)
+    await this.ctx.spaces.removeSessionSandbox(sessionId).catch(() => {})
     return true
+  }
+
+  /** Permanently delete an active or archived session AND clean up its isolated temp directory. */
+  async delete(spaceId: string, sessionId: string) {
+    if (!/^ss_[a-z0-9]{6,32}$/.test(sessionId)) fail('E_INVALID', '会话编号无效')
+    let deleted = false
+    try {
+      const activePath = await this.locate(spaceId, sessionId)
+      await unlink(activePath)
+      deleted = true
+    } catch { /* may already be archived */ }
+    const archivedPath = join(await this.dir(spaceId), '.trash', sessionId + '.jsonl')
+    if (await exists(archivedPath)) {
+      await unlink(archivedPath).catch(() => {})
+      deleted = true
+    }
+    this.cache.delete(sessionId)
+    this.paths.delete(sessionId)
+    const root = await this.dir(spaceId)
+    const imgDir = join(root, '_images')
+    const imgFiles = await readdir(imgDir).catch(() => [] as string[])
+    for (const f of imgFiles) {
+      if (f.startsWith(`${sessionId}-`)) {
+        await unlink(join(imgDir, f)).catch(() => {})
+      }
+    }
+    await this.ctx.spaces.removeSessionSandbox(sessionId).catch(() => {})
+    return deleted
+  }
+
+  async setPinned(spaceId: string, sessionId: string, pinned: boolean) {
+    await this.append(spaceId, sessionId, [{type: 'session.pin', pinned: !!pinned}])
+    const loaded = await this.read(spaceId, sessionId)
+    return this.summary(loaded)
   }
 
   /**
@@ -288,6 +373,7 @@ export class Sessions extends Service {
     for (const id of uniqIds) {
       this.cache.delete(id)
       this.paths.delete(id)
+      await this.ctx.spaces.removeSessionSandbox(id).catch(() => {})
     }
 
     // 3. Remove cached multimodal image attachments belonging to those sessions
@@ -305,45 +391,103 @@ export class Sessions extends Service {
     return {removedSessions: uniqIds.length, sessionIds: uniqIds}
   }
 
+  resolveMeta(s: Loaded): SessionMetaState {
+    let engineId: EngineId | undefined = s.header.engineId ? normalizeEngineId(s.header.engineId) : undefined
+    let engineSessionRef: string | undefined = s.header.engineSessionRef
+    let workspaceMode: 'sandbox' | 'mounted' = s.header.workspaceMode === 'mounted' ? 'mounted' : 'sandbox'
+    let mountedPath: string | undefined = s.header.mountedPath
+    let extraDirs: string[] = Array.isArray(s.header.extraDirs) ? [...s.header.extraDirs] : []
+    for (const e of s.events) {
+      if (e.type !== 'session.meta') continue
+      if (e.engineId !== undefined) engineId = normalizeEngineId(e.engineId)
+      if (e.engineSessionRef !== undefined) engineSessionRef = e.engineSessionRef || undefined
+      if (e.workspaceMode !== undefined) workspaceMode = e.workspaceMode === 'mounted' ? 'mounted' : 'sandbox'
+      if (e.mountedPath !== undefined) mountedPath = e.mountedPath ? String(e.mountedPath) : undefined
+      if (Array.isArray(e.extraDirs)) extraDirs = [...new Set(e.extraDirs.map(String).filter(Boolean))]
+    }
+    return {engineId, engineSessionRef, workspaceMode, mountedPath, extraDirs}
+  }
+
+  async updateMeta(
+    spaceId: string,
+    sessionId: string,
+    patch: {engineId?: EngineId, engineSessionRef?: string, workspaceMode?: 'sandbox' | 'mounted', mountedPath?: string | null, extraDirs?: string[]},
+  ): Promise<SessionMetaState> {
+    const body: Extract<SessionEventBody, {type: 'session.meta'}> = {type: 'session.meta'}
+    if (patch.engineId !== undefined) body.engineId = normalizeEngineId(patch.engineId)
+    if (patch.engineSessionRef !== undefined) body.engineSessionRef = String(patch.engineSessionRef || '')
+    if (patch.workspaceMode !== undefined) body.workspaceMode = patch.workspaceMode === 'mounted' ? 'mounted' : 'sandbox'
+    if (patch.mountedPath !== undefined) body.mountedPath = patch.mountedPath ? String(patch.mountedPath) : null
+    if (patch.extraDirs !== undefined) body.extraDirs = [...new Set(patch.extraDirs.map(String).filter(Boolean))]
+    await this.append(spaceId, sessionId, [body])
+    const loaded = await this.read(spaceId, sessionId)
+    return this.resolveMeta(loaded)
+  }
+
   summary(s: Loaded) {
     let title = s.header.title, turns = 0, todo: {text: string, done: boolean}[] = [], lastUser = ''
+    let lastModel = '', lastProvider = '', pinned = false
     let usage: Usage = {promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0, reasoningTokens: 0}
     for (const e of s.events) {
       if (e.type === 'title') title = e.title
+      if (e.type === 'session.pin') pinned = !!e.pinned
       if (e.type === 'user') { turns++; lastUser = e.text }
       if (e.type === 'todo') todo = e.items
-      if (e.type === 'run' && e.usage) {
-        usage = {
-          promptTokens: usage.promptTokens + e.usage.promptTokens,
-          completionTokens: usage.completionTokens + e.usage.completionTokens,
-          totalTokens: usage.totalTokens + e.usage.totalTokens,
-          cachedTokens: (usage.cachedTokens || 0) + (e.usage.cachedTokens || 0),
-          reasoningTokens: (usage.reasoningTokens || 0) + (e.usage.reasoningTokens || 0),
+      if (e.type === 'run') {
+        if (e.model) lastModel = e.model
+        if (e.provider) lastProvider = e.provider
+        if (e.usage) {
+          usage = {
+            promptTokens: usage.promptTokens + e.usage.promptTokens,
+            completionTokens: usage.completionTokens + e.usage.completionTokens,
+            totalTokens: usage.totalTokens + e.usage.totalTokens,
+            cachedTokens: (usage.cachedTokens || 0) + (e.usage.cachedTokens || 0),
+            reasoningTokens: (usage.reasoningTokens || 0) + (e.usage.reasoningTokens || 0),
+          }
         }
       }
+      if (e.type === 'assistant' && e.model) lastModel = e.model
     }
+    const meta = this.resolveMeta(s)
     const updatedAt = s.events.length ? s.events[s.events.length - 1].ts : s.header.createdAt
-    return {...s.header, title, turns, updatedAt, todo, usage, preview: lastUser.slice(0, 80)}
+    return {
+      ...s.header,
+      ...meta,
+      title,
+      pinned,
+      turns,
+      updatedAt,
+      todo,
+      usage,
+      lastModel,
+      lastProvider,
+      preview: lastUser.slice(0, 80),
+    }
   }
 
-  async list(spaceId: string, filter: {workId?: string | null, kind?: SessionKind, all?: boolean} = {}) {
+  async list(spaceId: string, filter: {workId?: string | null, kind?: SessionKind, all?: boolean, includeTaskRuns?: boolean} = {}) {
     const root = await this.dir(spaceId)
     const scanAll = filter.all === true || (filter.workId === undefined && !filter.kind)
     const buckets = scanAll
       ? (await readdir(root).catch(() => [] as string[])).filter(b => !b.startsWith('.'))
       : (filter.workId !== undefined ? [this.bucket(filter.workId)] : (await readdir(root).catch(() => [] as string[])).filter(b => !b.startsWith('.')))
+    const includeTaskRuns = filter.includeTaskRuns === true || filter.kind === 'task_run'
     const out = []
     for (const b of buckets) {
       for (const f of await readdir(join(root, b)).catch(() => [] as string[])) {
         if (!f.endsWith('.jsonl')) continue
         try {
           const s = await this.read(spaceId, f.replace(/\.jsonl$/, ''))
+          if (!includeTaskRuns && s.header.kind === 'task_run') continue
           if (!scanAll && filter.kind && s.header.kind !== filter.kind) continue
           out.push(this.summary(s))
         } catch { /* skip unreadable */ }
       }
     }
-    return out.sort((a, b) => b.updatedAt - a.updatedAt)
+    return out.sort((a, b) => {
+      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1
+      return b.updatedAt - a.updatedAt
+    })
   }
 
   /**

@@ -1,5 +1,5 @@
 import {Context, Service} from 'cordis'
-import {mkdir, readdir, stat, realpath, writeFile} from 'node:fs/promises'
+import {mkdir, readdir, rm, stat, realpath, writeFile} from 'node:fs/promises'
 import {watch, type FSWatcher} from 'node:fs'
 import {basename, isAbsolute, join, parse, relative, resolve, sep} from 'node:path'
 import {homedir} from 'node:os'
@@ -62,11 +62,13 @@ export interface ScannedFile {
 }
 
 const TEXT_EXT = /\.(md|markdown|txt)$/i
-const SKIP_DIRS = new Set(['node_modules', '.git', '.noeflare', '.obsidian', '.trash', 'Library'])
+const PRIVATE_META_DIR = '.susie'
+const LEGACY_META_DIR = '.noeflare'
+const SKIP_DIRS = new Set(['node_modules', '.git', PRIVATE_META_DIR, LEGACY_META_DIR, '.obsidian', '.trash', 'Library'])
 const SCAN_LIMIT = 20000
 const DEFAULT_CONVENTION = (name: string) => `# AGENTS.md · ${name}
 
-这份文件遵循通用的 AGENTS.md 约定，写给你自己，也写给 Noe。Noe 在这个工作区里工作时会先读它。
+这份文件遵循通用的 AGENTS.md 约定，写给你自己，也写给 Susie。Susie 在这个工作区里工作时会先读它。
 
 - 定位：
 - 读者：
@@ -107,6 +109,147 @@ export class Spaces extends Service {
   private get registryPath() { return join(this.dataDir, 'spaces.json') }
   private partnerRoot(id: string) { return join(this.dataDir, 'partners', id.slice(8)) }
   private workbenchRoot() { return join(this.dataDir, 'workbench') }
+  private sandboxesRoot() { return join(this.dataDir, 'sandboxes') }
+
+  /** Create and return an isolated per-session temp working directory. */
+  async sessionSandboxDir(sessionId: string): Promise<string> {
+    const clean = String(sessionId || '').trim()
+    if (!/^ss_[a-z0-9_-]{4,48}$/i.test(clean)) {
+      fail('E_INVALID', '无效的会话临时空间编号')
+    }
+    const dir = join(this.sandboxesRoot(), clean)
+    await mkdir(dir, {recursive: true})
+    return dir
+  }
+
+  /** Safely remove a session's isolated temp working directory when the session is deleted. */
+  async removeSessionSandbox(sessionId: string): Promise<boolean> {
+    const clean = String(sessionId || '').trim()
+    if (!/^ss_[a-z0-9_-]{4,48}$/i.test(clean)) return false
+    const dir = join(this.sandboxesRoot(), clean)
+    if (!(await exists(dir))) return false
+    await rm(dir, {recursive: true, force: true}).catch(() => {})
+    return true
+  }
+
+  private async measureDir(dir: string, depth = 0): Promise<{bytes: number, fileCount: number, mtimeMs: number}> {
+    if (depth > 8) return {bytes: 0, fileCount: 0, mtimeMs: 0}
+    let bytes = 0, fileCount = 0, mtimeMs = 0
+    const entries = await readdir(dir, {withFileTypes: true}).catch(() => [])
+    for (const ent of entries) {
+      if (ent.name === '.DS_Store') continue
+      const full = join(dir, ent.name)
+      if (ent.isDirectory()) {
+        const sub = await this.measureDir(full, depth + 1)
+        bytes += sub.bytes
+        fileCount += sub.fileCount
+        if (sub.mtimeMs > mtimeMs) mtimeMs = sub.mtimeMs
+      } else if (ent.isFile()) {
+        const st = await stat(full).catch(() => null)
+        if (st) {
+          bytes += st.size
+          fileCount++
+          if (st.mtimeMs > mtimeMs) mtimeMs = st.mtimeMs
+        }
+      }
+    }
+    return {bytes, fileCount, mtimeMs}
+  }
+
+  /** Compute disk usage of all isolated per-session temporary directories. */
+  async sandboxStats(): Promise<{
+    count: number
+    totalBytes: number
+    totalFiles: number
+    rootDir: string
+    items: Array<{sessionId: string, bytes: number, fileCount: number, mtimeMs: number}>
+  }> {
+    const rootDir = this.sandboxesRoot()
+    const entries = await readdir(rootDir, {withFileTypes: true}).catch(() => [])
+    const items: Array<{sessionId: string, bytes: number, fileCount: number, mtimeMs: number}> = []
+    let totalBytes = 0
+    let totalFiles = 0
+    for (const ent of entries) {
+      if (!ent.isDirectory() || !/^ss_[a-z0-9_-]{4,48}$/i.test(ent.name)) continue
+      const full = join(rootDir, ent.name)
+      const st = await stat(full).catch(() => null)
+      const m = await this.measureDir(full)
+      totalBytes += m.bytes
+      totalFiles += m.fileCount
+      items.push({sessionId: ent.name, bytes: m.bytes, fileCount: m.fileCount, mtimeMs: m.mtimeMs || st?.mtimeMs || 0})
+    }
+    items.sort((a, b) => b.mtimeMs - a.mtimeMs)
+    return {count: items.length, totalBytes, totalFiles, rootDir, items}
+  }
+
+  /** Remove isolated temporary session directories (optionally keeping active ones). */
+  async pruneSandboxes(opts?: {keepSessionIds?: string[]}): Promise<{removed: number, freedBytes: number}> {
+    const keep = new Set((opts?.keepSessionIds || []).map(String))
+    const stats = await this.sandboxStats()
+    let removed = 0
+    let freedBytes = 0
+    for (const it of stats.items) {
+      if (keep.has(it.sessionId)) continue
+      const ok = await this.removeSessionSandbox(it.sessionId)
+      if (ok) {
+        removed++
+        freedBytes += it.bytes
+      }
+    }
+    return {removed, freedBytes}
+  }
+
+  /** List files inside a session's active working directory (mounted folder or isolated temp space). */
+  async listSessionFiles(
+    sessionId: string,
+    workspaceMode: 'sandbox' | 'mounted',
+    mountedPath?: string | null,
+  ): Promise<{
+    mode: 'sandbox' | 'mounted'
+    rootDir: string
+    exists: boolean
+    files: Array<{name: string, rel: string, absPath: string, isDir: boolean, size: number, mtimeMs: number}>
+  }> {
+    const isMounted = workspaceMode === 'mounted' && !!mountedPath
+    const clean = String(sessionId || '').trim()
+    const rootDir = isMounted
+      ? resolve(String(mountedPath))
+      : (/^ss_[a-z0-9_-]{4,48}$/i.test(clean) ? join(this.sandboxesRoot(), clean) : this.sandboxesRoot())
+    if (!(await exists(rootDir))) {
+      return {mode: isMounted ? 'mounted' : 'sandbox', rootDir, exists: false, files: []}
+    }
+    const IGNORE = new Set(['.git', 'node_modules', '.DS_Store', PRIVATE_META_DIR, LEGACY_META_DIR, '__pycache__', '.next', 'dist-web'])
+    const files: Array<{name: string, rel: string, absPath: string, isDir: boolean, size: number, mtimeMs: number}> = []
+    const walk = async (dir: string, relPrefix: string, depth: number) => {
+      if (depth > 3 || files.length >= 200) return
+      const entries = await readdir(dir, {withFileTypes: true}).catch(() => [])
+      entries.sort((a, b) => {
+        if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1
+        return a.name.localeCompare(b.name, 'zh-Hans-CN')
+      })
+      for (const ent of entries) {
+        if (files.length >= 200) break
+        if (IGNORE.has(ent.name)) continue
+        const full = join(dir, ent.name)
+        const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name
+        const st = await stat(full).catch(() => null)
+        if (!st) continue
+        files.push({
+          name: ent.name,
+          rel,
+          absPath: full,
+          isDir: ent.isDirectory(),
+          size: ent.isDirectory() ? 0 : st.size,
+          mtimeMs: st.mtimeMs,
+        })
+        if (ent.isDirectory() && depth < 2) {
+          await walk(full, rel, depth + 1)
+        }
+      }
+    }
+    await walk(rootDir, '', 0)
+    return {mode: isMounted ? 'mounted' : 'sandbox', rootDir, exists: true, files}
+  }
 
   private async load() {
     if (!this.records) {
@@ -126,7 +269,7 @@ export class Spaces extends Service {
 
   /** Synchronously return currently known mounted workspace root paths for sandbox policy checks. */
   mountedRoots(): string[] {
-    return [...(this.records || []).map(r => r.path).filter(Boolean), join(this.dataDir, 'partners'), this.workbenchRoot()]
+    return [...(this.records || []).map(r => r.path).filter(Boolean), join(this.dataDir, 'partners'), this.workbenchRoot(), this.sandboxesRoot()]
   }
 
   /** Synchronously look up a mounted workspace root by spaceId if already loaded. */
@@ -197,9 +340,13 @@ export class Spaces extends Service {
   }
 
   async privateDir(id: string) {
-    const dir = join(await this.root(id), '.noeflare')
-    await mkdir(dir, {recursive: true})
-    return dir
+    const base = await this.root(id)
+    const modern = join(base, PRIVATE_META_DIR)
+    const legacy = join(base, LEGACY_META_DIR)
+    if (await exists(modern)) return modern
+    if (await exists(legacy)) return legacy
+    await mkdir(modern, {recursive: true})
+    return modern
   }
 
   async resolve(id: string, rel: string) {
@@ -224,7 +371,9 @@ export class Spaces extends Service {
         if (!a.startsWith('..') && !isAbsolute(a)) fail('E_CONFLICT', `该文件夹位于已挂载空间「${r.name}」之内`)
         if (!b.startsWith('..') && !isAbsolute(b)) fail('E_CONFLICT', `该文件夹包含已挂载空间「${r.name}」`)
       }
-      const priv = join(real, '.noeflare')
+      const modernPriv = join(real, PRIVATE_META_DIR)
+      const legacyPriv = join(real, LEGACY_META_DIR)
+      const priv = (await exists(legacyPriv)) && !(await exists(modernPriv)) ? legacyPriv : modernPriv
       await mkdir(priv, {recursive: true})
       const meta = await readJSON<{schema: number, id?: string, createdAt?: number}>(join(priv, 'space.json'), {schema: 1})
       const id = meta.id || shortId('sp')

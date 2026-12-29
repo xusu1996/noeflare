@@ -24,6 +24,9 @@ import {Sandbox} from './sandbox.ts'
 import {FsEngine} from './fs-engine.ts'
 import {ExtensionHost} from './extensions.ts'
 import {McpHub, subagentMcpPlugin} from '../plugins/subagent-mcp.ts'
+import {EnginesHub, enginesPlugin} from '../engines/hub.ts'
+import {InboxStore} from '../domain/inbox.ts'
+import {inboxPlugin} from '../plugins/inbox.ts'
 import {Automation, automationPlugin} from '../plugins/automation.ts'
 import {partnersPlugin} from '../plugins/partners.ts'
 import {PublishService, publishPlugin} from '../plugins/publish.ts'
@@ -191,6 +194,8 @@ export async function createKernel(opts: KernelOptions) {
   await ctx.plugin(Agent)
   await ctx.plugin(ExtensionHost, {dataDir: opts.dataDir})
   await ctx.plugin(McpHub, {dataDir: opts.dataDir, version})
+  await ctx.plugin(InboxStore, {dataDir: opts.dataDir})
+  await ctx.plugin(EnginesHub)
   await ctx.plugin(Automation, {dataDir: opts.dataDir})
   await ctx.plugin(PublishService, {dataDir: opts.dataDir})
   await ctx.plugin(ImBotsService, {dataDir: opts.dataDir})
@@ -261,6 +266,8 @@ export async function createKernel(opts: KernelOptions) {
   await ctx.plugin(memorySkillsPlugin)
   await ctx.plugin(researchEnvPlugin)
   await ctx.plugin(subagentMcpPlugin)
+  await ctx.plugin(enginesPlugin)
+  await ctx.plugin(inboxPlugin)
   await ctx.plugin(automationPlugin)
   await ctx.plugin(partnersPlugin, {dataDir: opts.dataDir})
   await ctx.plugin(publishPlugin, {dataDir: opts.dataDir})

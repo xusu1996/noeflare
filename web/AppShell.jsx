@@ -11,14 +11,24 @@ import { SpaceFloatComposer } from './SpaceFloatComposer.jsx'
 import { SettingsView } from './SettingsModal.jsx'
 import { OnboardingGate, getActiveAccount } from './OnboardingGate.jsx'
 import { CommandPalette } from './CommandPalette.jsx'
-import { ImageLightbox, openImageLightbox } from './ImageLightbox.jsx'
+import { ImageLightbox, openImageLightbox, openMediaLightbox } from './ImageLightbox.jsx'
 import { ArtifactPane, classifyArtifact, buildLocalPreviewUrl } from './ArtifactPane.jsx'
 import * as Dialog from '@radix-ui/react-dialog'
 import { OverlayHost } from './components/OverlayHost.tsx'
 import { WorkSessionSheet } from './components/WorkSessionSheet.tsx'
 import { PartnerRightDock } from './components/PartnerRightDock.tsx'
 import { WorkPreviewPane } from './components/WorkPreviewPane.tsx'
-import { LayoutGrid, PanelLeft, ChevronRight, X } from 'lucide-react'
+import { LeftPrimaryRail } from './components/LeftPrimaryRail.tsx'
+import { RightUtilityRail } from './components/RightUtilityRail.tsx'
+import { StudioSidebar } from './components/StudioSidebar.tsx'
+import { StudioEmptyDesk } from './components/StudioEmptyDesk.tsx'
+import { ReleaseNotesModal } from './components/ReleaseNotesModal.tsx'
+import { UpdateInstallingOverlay } from './components/UpdateInstallingOverlay.tsx'
+import { normalizeVersionTag } from './workbench/changelog.js'
+import { InboxPane } from './components/InboxPane.tsx'
+import { PartnersWorkspaceView } from './components/PartnersWorkspaceView.tsx'
+import { ExtensionsWorkspaceView } from './components/ExtensionsWorkspaceView.tsx'
+import { LayoutGrid, PanelLeft, ChevronRight, ChevronLeft, X, Maximize2, Minimize2 } from 'lucide-react'
 import { NewCreationModal } from './components/NewCreationModal.tsx'
 import { WorkSpaceOverview, DerivePageModal, CompleteGroupModal } from './components/WorkSpaceOverview.tsx'
 import { WORKBENCH_SPACE_ID } from './hearth-tasks.js'
@@ -28,10 +38,12 @@ import {
 import {
   useWorkbenchSelector, setActiveWorkId
 } from './workbench/store.js'
-import { animateColumnSpring } from './motion.js'
+import { AnimatedColumn } from './motion.js'
 import {
   DEFAULT_SIDEBAR,
-  DEFAULT_CHAT,
+  DEFAULT_INSPECTOR,
+  MIN_INSPECTOR,
+  MAX_INSPECTOR,
   computeLayoutWidths,
   applyLayoutCssVars,
   createSplitLayoutController
@@ -53,18 +65,32 @@ export function AppShell() {
   const activeAccountId = activeAccount?.id || ''
 
   const [sidebarOpen, setSidebarOpen] = useState(d.layout?.sidebarOpen !== false)
-  // Cold boot lands directly on Partner `Noe` full-screen view
-  const [mode, setMode] = useState('partner') // 'partner' | 'work' | 'works' | 'corpus' | 'automation' | 'browser' | 'artifact' | 'settings'
-  const [sidebarFlow, setSidebarFlow] = useState('dialogue') // 'creation' | 'dialogue'
+  // Cold boot lands directly on Coordinator Partner `Susie` full-screen view
+  const [mode, setMode] = useState('partner') // 'partner' | 'work' | 'works' | 'corpus' | 'roster' | 'extensions' | 'automation'
   const [activePartnerId, setActivePartnerId] = useState('noe')
   const [activePartnerSessionMap, setActivePartnerSessionMap] = useState({})
   const [workArtifactModal, setWorkArtifactModal] = useState(null)
-  const [settingsTab, setSettingsTab] = useState('general')
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsTab, setSettingsTab] = useState('engines')
+  const [releaseNotesOpen, setReleaseNotesOpen] = useState(false)
+  const [extensionsTarget, setExtensionsTarget] = useState('connectors')
   const [cmdOpen, setCmdOpen] = useState(false)
   const [pinnedKeys, setPinnedKeys] = useState(loadPinned)
 
-  const [sideW, setSideW] = useState(d.layout?.sideW || DEFAULT_SIDEBAR)
-  const [chatW, setChatW] = useState(d.layout?.chatW || DEFAULT_CHAT)
+  // Independent Right Floating Inspector Sheet (`inbox` | `browser`)
+  const [rightInspectorTab, setRightInspectorTab] = useState('inbox')
+  const [rightInspectorOpen, setRightInspectorOpen] = useState(false)
+  const [rightInspectorExpanded, setRightInspectorExpanded] = useState(false)
+
+  const [sideW, setSideW] = useState(() => {
+    const schema = Number(d.layout?.sideWSchema || 0)
+    if (schema >= 2 && Number(d.layout?.sideW) >= 196) return Number(d.layout.sideW)
+    return DEFAULT_SIDEBAR
+  })
+  const [inspectorW, setInspectorW] = useState(() => {
+    const saved = Number(d.layout?.inspectorW) || DEFAULT_INSPECTOR
+    return Math.max(MIN_INSPECTOR, Math.min(MAX_INSPECTOR, saved))
+  })
   const [vw, setVw] = useState(typeof window !== 'undefined' ? window.innerWidth : 1360)
 
   // Single active Creation Page state (inside managed `workbench:default` sandbox)
@@ -77,7 +103,10 @@ export function AppShell() {
   const focusNewTitle = useRef(null)
   const [newCreationOpen, setNewCreationOpen] = useState(false)
 
-  // Multi-page Creation Space overview (`⊞` outer-frame button) & modals
+  // Multi-page Creation Space overview (`⊞` outer-frame button), Zen Focus mode & modals
+  const [zenMode, setZenMode] = useState(false)
+  const zenModeRef = useRef(zenMode)
+  zenModeRef.current = zenMode
   const [overviewOpen, setOverviewOpen] = useState(false)
   const [overviewFocusedId, setOverviewFocusedId] = useState('')
   const [overviewEnterRect, setOverviewEnterRect] = useState(null)
@@ -92,31 +121,53 @@ export function AppShell() {
   // Read-only Works Library preview target
   const [previewTarget, setPreviewTarget] = useState(null) // { spaceId, workId, title, spaceName } | null
 
-  // Partner 3-column right multi-tab dock (pure browser + artifact)
-  const [partnerPanelOpen, setPartnerPanelOpen] = useState(false)
-  const [partnerPanelExpanded, setPartnerPanelExpanded] = useState(false)
+  // Partner 3-column right multi-tab dock (browser + artifact tabs)
   const [partnerTabs, setPartnerTabs] = useState(DEFAULT_PARTNER_TABS)
   const [activePartnerTabKey, setActivePartnerTabKey] = useState('')
 
-  const prevNonSettingsModeRef = useRef('partner')
   const modeRef = useRef(mode)
   modeRef.current = mode
-  const sidebarFlowRef = useRef(sidebarFlow)
-  sidebarFlowRef.current = sidebarFlow
+  const settingsOpenRef = useRef(settingsOpen)
+  settingsOpenRef.current = settingsOpen
   const activeWorkRef = useRef(activeWork)
   activeWorkRef.current = activeWork
   const completingWorksRef = useRef(new Set())
   const prevLayoutRef = useRef(null)
   const dragCommitRef = useRef(false)
 
-  const openSettings = useCallback((tab = 'general') => {
-    if (modeRef.current !== 'settings') prevNonSettingsModeRef.current = modeRef.current
-    setSettingsTab(typeof tab === 'string' ? tab : 'general')
-    setMode('settings')
+  const openSettings = useCallback((rawTab = 'general') => {
+    const t = typeof rawTab === 'string' && rawTab ? rawTab : 'general'
+    // Route migrated domain modules directly to their first-class workspaces (zero orphan modal tabs!)
+    if (t === 'partners') {
+      setSettingsOpen(false)
+      setMode('roster')
+      return
+    }
+    const EXT_ROUTE_MAP = {
+      publish: 'publish',
+      auto: 'publish',
+      im: 'im',
+      imbots: 'im',
+      plugins: 'connectors',
+      connectors: 'connectors',
+      skills: 'skills',
+      tools: 'tools',
+      privacy: 'tools',
+      agents: 'tools',
+      subagents: 'tools',
+    }
+    if (EXT_ROUTE_MAP[t]) {
+      setSettingsOpen(false)
+      setExtensionsTarget(EXT_ROUTE_MAP[t])
+      setMode('extensions')
+      return
+    }
+    setSettingsTab(t)
+    setSettingsOpen(true)
   }, [])
 
   const closeSettings = useCallback(() => {
-    setMode(prevNonSettingsModeRef.current || 'partner')
+    setSettingsOpen(false)
   }, [])
 
   const togglePin = useCallback((sid, sessionId) => {
@@ -232,111 +283,122 @@ export function AppShell() {
     setActiveWorkId(mode === 'work' && activeWork.workId && !String(activeWork.workId).startsWith('local:') ? activeWork.workId : null)
   }, [mode, activeWork.workId])
 
-  useEffect(() => { d.remember({ sidebarOpen, sideW, chatW }) }, [sidebarOpen, sideW, chatW])
+  useEffect(() => { d.remember({ sidebarOpen, sideW, sideWSchema: 2, inspectorW }) }, [sidebarOpen, sideW, inspectorW])
 
   const layoutStateRef = useRef({})
   layoutStateRef.current = {
-    sidebarOpen,
-    isChatMode: mode === 'partner',
-    chatOpen: mode === 'partner' && !(partnerPanelOpen && partnerPanelExpanded),
-    rightOpen: mode === 'work' || (mode === 'partner' && partnerPanelOpen),
+    sidebarOpen: sidebarOpen && (mode === 'partner' || mode === 'work'),
     sideW,
-    chatW,
   }
+
+  useEffect(() => {
+    if (mode !== 'work' && zenMode) setZenMode(false)
+  }, [mode, zenMode])
 
   useLayoutEffect(() => {
     const isPartner = mode === 'partner'
     const isGallery = mode === 'works' || mode === 'corpus' || mode === 'automation'
-    const isSettings = mode === 'settings'
     const isWork = mode === 'work'
-    const showSidebar = sidebarOpen && !isSettings
-    const showPartnerRight = isPartner && partnerPanelOpen
-    const showChatPane = isPartner && !(partnerPanelOpen && partnerPanelExpanded)
-    const showRightPane = isWork || showPartnerRight
+    const isHub = mode === 'roster' || mode === 'extensions'
+    const isZen = isWork && zenMode && !!activeWork.workId
+    const showSidebar = sidebarOpen && (isPartner || isWork) && !isZen
+    const isStudioEmpty = isWork && !activeWork.workId
 
-    document.body.classList.toggle('sidebar-closed', !sidebarOpen)
-    document.body.classList.toggle('sidebar-collapsed', !sidebarOpen && !isSettings)
+    document.body.classList.toggle('sidebar-closed', !showSidebar)
+    document.body.classList.toggle('sidebar-collapsed', !showSidebar)
     const platform = window.noeflareElectron?.platform || 'darwin'
     document.body.classList.toggle('platform-darwin', platform === 'darwin')
     document.body.classList.toggle('platform-win32', platform === 'win32')
     document.body.classList.toggle('mode-gallery', isGallery)
-    document.body.classList.toggle('mode-settings', isSettings)
+    document.body.classList.toggle('mode-hub', isHub)
+    document.body.classList.toggle('mode-zen', isZen)
+    document.body.classList.toggle('mode-settings', false)
     document.body.classList.toggle('mode-chat', isPartner)
     document.body.classList.toggle('mode-partner', isPartner)
-    document.body.classList.toggle('chat-collapsed', !showChatPane)
-    document.body.classList.toggle('right-collapsed', !showRightPane)
-    document.body.dataset.right = isWork ? 'work' : showPartnerRight ? 'partner-dock' : 'none'
+    document.body.classList.toggle('mode-work', isWork)
+    document.body.classList.toggle('studio-empty', isStudioEmpty)
+    document.body.classList.toggle('chat-collapsed', !isPartner)
+    document.body.classList.toggle('right-collapsed', !isWork)
+    document.body.classList.toggle('inspector-closed', !rightInspectorOpen)
+    document.body.dataset.right = isWork ? 'work' : 'none'
 
     const widths = computeLayoutWidths({
-      vw, sidebarOpen: showSidebar, isChatMode: isPartner, chatOpen: showChatPane, rightOpen: showRightPane, sideW, chatW,
+      vw,
+      sidebarOpen: showSidebar,
+      hasLeftRail: true,
+      hasRightRail: true,
+      sideW,
     })
 
     const appEl = $('#app')
-    const prev = prevLayoutRef.current
+    if (appEl) {
+      appEl.style.setProperty('--inspector-w', `${Math.max(MIN_INSPECTOR, Math.min(MAX_INSPECTOR, inspectorW))}px`)
+    }
     const dragging = document.body.classList.contains('nf-resizing')
-    const fromDragCommit = dragCommitRef.current
     dragCommitRef.current = false
     const notifyResize = () => requestAnimationFrame(() => d.studio?.resize())
 
     if (dragging) {
-      prevLayoutRef.current = { vw, isSettings, showSidebar, widths }
+      prevLayoutRef.current = { vw, showSidebar, widths }
       return
     }
 
-    const canSpring = !!(prev && appEl && !fromDragCommit && prev.vw === vw && prev.isSettings === isSettings && !isSettings)
-    if (!canSpring) {
-      applyLayoutCssVars(appEl, widths, { sideW, chatW })
-      notifyResize()
-    } else {
-      const paneEl = $('#sidebarHost')
-      const liveDomW = paneEl ? Math.round(paneEl.getBoundingClientRect().width) : 0
-      const togglingClose = !showSidebar && prev.showSidebar && liveDomW > 2
-      const togglingOpen = showSidebar && !prev.showSidebar
-      const resizingOpen = showSidebar && prev.showSidebar && liveDomW > 0 && Math.abs(widths.effSide - liveDomW) >= 3
-      if (togglingClose || togglingOpen || resizingOpen) {
-        animateColumnSpring({
-          key: 'side',
-          appEl,
-          paneEl,
-          cssVar: '--sidebar-w',
-          fromPx: togglingOpen ? 0 : liveDomW,
-          toPx: togglingClose ? 0 : widths.effSide,
-          targetContentPx: togglingClose ? liveDomW : widths.effSide,
-          collapsing: togglingClose,
-          expanding: togglingOpen,
-          onFinish: () => {
-            if (!showSidebar) appEl.style.setProperty('--sidebar-w', `${widths.effSide || sideW}px`)
-            notifyResize()
-          },
-        })
-      } else {
-        applyLayoutCssVars(appEl, widths, { sideW, chatW })
-        notifyResize()
-      }
-    }
+    applyLayoutCssVars(appEl, widths, { sideW })
+    notifyResize()
+    prevLayoutRef.current = { vw, showSidebar, widths }
+  }, [sidebarOpen, mode, zenMode, activeWork.workId, sideW, inspectorW, vw, rightInspectorOpen, rightInspectorExpanded])
 
-    prevLayoutRef.current = { vw, isSettings, showSidebar, widths }
-  }, [sidebarOpen, mode, sideW, chatW, vw, partnerPanelOpen, partnerPanelExpanded])
+  const onInspectorResizerDown = useCallback(e => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const el = e.currentTarget
+    const appEl = $('#app')
+    let latestW = inspectorW
+    document.body.classList.add('nf-resizing')
+    el.classList.add('sliding')
+    try { el.setPointerCapture(e.pointerId) } catch {}
+
+    const onMove = ev => {
+      const winW = window.innerWidth || 1360
+      // Right rail is 46px + 2px gap
+      const raw = Math.round(winW - 48 - ev.clientX)
+      const maxAllowed = Math.min(MAX_INSPECTOR, Math.max(MIN_INSPECTOR, Math.floor(winW * 0.48)))
+      latestW = Math.max(MIN_INSPECTOR, Math.min(maxAllowed, raw))
+      if (appEl) appEl.style.setProperty('--inspector-w', `${latestW}px`)
+    }
+    const finish = () => {
+      el.removeEventListener('pointermove', onMove)
+      el.removeEventListener('pointerup', finish)
+      el.removeEventListener('pointercancel', finish)
+      el.removeEventListener('lostpointercapture', finish)
+      el.classList.remove('sliding')
+      document.body.classList.remove('nf-resizing')
+      setRightInspectorExpanded(false)
+      setInspectorW(latestW)
+      requestAnimationFrame(() => d.studio?.resize())
+    }
+    el.addEventListener('pointermove', onMove)
+    el.addEventListener('pointerup', finish)
+    el.addEventListener('pointercancel', finish)
+    el.addEventListener('lostpointercapture', finish)
+  }, [inspectorW])
+
+  const isHubMode = mode === 'roster' || mode === 'extensions'
 
   useEffect(() => {
+    if (isHubMode) return
     return createSplitLayoutController({
       getAppEl: () => $('#app'),
-      getStageEl: () => $('#stageBody'),
-      getResizers: () => ({ sideResizer: $('#sideResizer'), chatResizer: $('#chatResizer') }),
+      getResizers: () => ({ sideResizer: $('#sideResizer') }),
       getState: () => layoutStateRef.current,
       onCommitWidths(patch, meta) {
         if (meta?.source === 'drag') dragCommitRef.current = true
         if (patch.sideW != null) setSideW(patch.sideW)
-        if (patch.chatW != null) setChatW(patch.chatW)
       },
       onToggleSidebar: open => setSidebarOpen(!!open),
-      onCollapseChat: () => setPartnerPanelExpanded(true),
-      onExpandChat: () => setPartnerPanelExpanded(false),
-      onCollapseRightPane: () => { setPartnerPanelOpen(false); setPartnerPanelExpanded(false) },
-      onExpandRightPane: () => setPartnerPanelOpen(true),
       onResizeEnd: () => requestAnimationFrame(() => d.studio?.resize()),
     })
-  }, [])
+  }, [isHubMode])
 
   useEffect(() => {
     const onPartnerChanged = () => {
@@ -364,7 +426,6 @@ export function AppShell() {
     if (sessionId !== undefined) {
       setActivePartnerSessionMap(prev => ({ ...prev, [nextPid]: sessionId }))
     }
-    setSidebarFlow('dialogue')
     setMode('partner')
   }, [])
 
@@ -382,23 +443,72 @@ export function AppShell() {
     const nextPid = pid || 'noe'
     setActivePartnerId(nextPid)
     setActivePartnerSessionMap(prev => ({ ...prev, [nextPid]: sessionId || '' }))
-    setSidebarFlow('dialogue')
     setMode('partner')
   }, [])
 
-  const setFlowMode = useCallback(nextFlow => {
-    const target = nextFlow === 'creation' ? 'creation' : 'dialogue'
-    setSidebarFlow(target)
-    if (target === 'dialogue' && modeRef.current === 'work') {
-      setMode('partner')
-    } else if (target === 'creation' && modeRef.current === 'partner' && activeWorkRef.current.workId) {
-      setMode('work')
-    }
-  }, [])
+  const toggleRightInbox = useCallback(() => {
+    setRightInspectorTab('inbox')
+    setRightInspectorOpen(v => !(v && rightInspectorTab === 'inbox'))
+    setRightInspectorExpanded(false)
+  }, [rightInspectorTab])
 
-  const toggleSidebarFlow = useCallback(() => {
-    setFlowMode(sidebarFlowRef.current === 'creation' ? 'dialogue' : 'creation')
-  }, [setFlowMode])
+  const openDockToolTab = useCallback((tool, opts = {}) => {
+    if (tool === 'inbox') {
+      if (opts.toggle && rightInspectorOpen && rightInspectorTab === 'inbox') {
+        setRightInspectorOpen(false)
+        setRightInspectorExpanded(false)
+        return
+      }
+      setRightInspectorTab('inbox')
+      setRightInspectorOpen(true)
+      setRightInspectorExpanded(false)
+      return
+    }
+
+    const activeDockTab = partnerTabs.find(t => t.key === activePartnerTabKey) || partnerTabs[0] || null
+    const matchesCurrent =
+      rightInspectorOpen &&
+      rightInspectorTab === 'browser' &&
+      ((tool === 'browser' && (activeDockTab?.type === 'web' || activeDockTab?.type === 'artifact')) ||
+        (tool === 'timeline' && activeDockTab?.type === 'timeline') ||
+        (tool === 'files' && activeDockTab?.type === 'files'))
+
+    if (opts.toggle && matchesCurrent) {
+      setRightInspectorOpen(false)
+      setRightInspectorExpanded(false)
+      return
+    }
+
+    if (tool === 'timeline') {
+      const key = 'tool:timeline'
+      setPartnerTabs(prev => (prev.some(t => t.key === key)
+        ? prev
+        : [...prev, { key, type: 'timeline', title: '时间线' }]))
+      setActivePartnerTabKey(key)
+    } else if (tool === 'files') {
+      const key = 'tool:files'
+      setPartnerTabs(prev => (prev.some(t => t.key === key)
+        ? prev
+        : [...prev, { key, type: 'files', title: '文件' }]))
+      setActivePartnerTabKey(key)
+    } else {
+      const existingWeb = partnerTabs.find(t => t.type === 'web')
+      if (existingWeb) {
+        setActivePartnerTabKey(existingWeb.key)
+      } else {
+        const key = 'web:new-' + Math.random().toString(36).slice(2, 6)
+        setPartnerTabs(prev => [...prev, { key, type: 'web', title: '新标签页', url: '' }])
+        setActivePartnerTabKey(key)
+      }
+    }
+    setRightInspectorTab('browser')
+    setRightInspectorOpen(true)
+    setRightInspectorExpanded(false)
+  }, [rightInspectorOpen, rightInspectorTab, partnerTabs, activePartnerTabKey])
+
+  const selectRightRailTab = useCallback(tab => {
+    openDockToolTab(tab, { toggle: true })
+  }, [openDockToolTab])
 
   const openWorkPage = useCallback((spaceId, workId, title = '未命名文稿', opts = {}) => {
     if (!workId) return
@@ -410,7 +520,6 @@ export function AppShell() {
     else setCorpusOpen(false)
     if (opts.sessionId !== undefined) setActiveBoundSessionId(opts.sessionId)
     else setActiveBoundSessionId(null)
-    setSidebarFlow('creation')
     setMode('work')
     setOverviewOpen(false)
     if (opts.skipOpenWork !== true && noe.connected && !String(workId).startsWith('local:')) {
@@ -492,17 +601,9 @@ export function AppShell() {
   }, [mode, activeWork.workId])
 
   const openSwarmTab = useCallback(() => {
-    // Hard Guardrail: Creation Space (`mode === 'work'`) remains 100% pure without browser/swarm split pane!
     if (modeRef.current === 'work') return
-    const key = 'swarm:live'
-    setPartnerTabs(prev => (prev.some(t => t.key === key)
-      ? prev
-      : [...prev, { key, type: 'swarm', title: '协同看板' }]))
-    setActivePartnerTabKey(key)
-    setPartnerPanelOpen(true)
-    setSidebarFlow('dialogue')
-    setMode('partner')
-  }, [])
+    openDockToolTab('timeline', { toggle: false })
+  }, [openDockToolTab])
 
   useEffect(() => {
     const onAutoOpenSwarm = e => {
@@ -515,29 +616,48 @@ export function AppShell() {
       if (modeRef.current === 'work') return
       openSwarmTab()
     }
+    const onOpenRightTool = e => {
+      const tool = e?.detail?.tool
+      if (!tool) return
+      openDockToolTab(tool, { toggle: false })
+    }
+    const onOpenExtensions = e => {
+      const target = e?.detail?.target || 'connectors'
+      setExtensionsTarget(target)
+      setMode('extensions')
+    }
     window.addEventListener('swarm-dock-auto-open', onAutoOpenSwarm)
     window.addEventListener('open-swarm-dock', onOpenSwarm)
+    window.addEventListener('open-right-tool', onOpenRightTool)
+    window.addEventListener('open-extensions', onOpenExtensions)
     return () => {
       window.removeEventListener('swarm-dock-auto-open', onAutoOpenSwarm)
       window.removeEventListener('open-swarm-dock', onOpenSwarm)
+      window.removeEventListener('open-right-tool', onOpenRightTool)
+      window.removeEventListener('open-extensions', onOpenExtensions)
     }
-  }, [openSwarmTab])
+  }, [openSwarmTab, openDockToolTab])
 
-  const openNewBrowserTab = useCallback((url = 'https://www.bing.com', title = '') => {
+  const openNewBrowserTab = useCallback((url = '', title = '') => {
+    const rawUrl = String(url || '').trim()
     const normUrl = u => { try { return new URL(u).href } catch { return String(u || '').trim() } }
-    const target = normUrl(url)
+    const target = rawUrl ? normUrl(rawUrl) : ''
     setPartnerTabs(prev => {
-      const existing = prev.find(t => t.type === 'web' && normUrl(t.url) === target)
-      if (existing) { setActivePartnerTabKey(existing.key); return prev }
+      if (target) {
+        const existing = prev.find(t => t.type === 'web' && t.url && normUrl(t.url) === target)
+        if (existing) { setActivePartnerTabKey(existing.key); return prev }
+      }
       const id = 'web:' + Math.random().toString(36).slice(2, 8)
       let label = title
-      if (!label) { try { label = new URL(url).hostname.replace(/^www\./, '') } catch { label = '网页' } }
+      if (!label) {
+        if (!target) label = '新标签页'
+        else { try { label = new URL(target).hostname.replace(/^www\./, '') } catch { label = '网页' } }
+      }
       setActivePartnerTabKey(id)
-      return [...prev, { key: id, type: 'web', url, title: label }]
+      return [...prev, { key: id, type: 'web', url: target, title: label }]
     })
-    setPartnerPanelOpen(true)
-    setSidebarFlow('dialogue')
-    setMode('partner')
+    setRightInspectorTab('browser')
+    setRightInspectorOpen(true)
   }, [])
 
   const closePartnerTab = useCallback(key => {
@@ -545,8 +665,8 @@ export function AppShell() {
       const next = prev.filter(t => t.key !== key)
       setActivePartnerTabKey(cur => (cur === key ? (next[next.length - 1]?.key || '') : cur))
       if (!next.length) {
-        setPartnerPanelOpen(false)
-        setPartnerPanelExpanded(false)
+        setRightInspectorOpen(false)
+        setRightInspectorExpanded(false)
       }
       return next
     })
@@ -563,8 +683,8 @@ export function AppShell() {
     const previewUrl = url || buildLocalPreviewUrl(localPath)
     // Hard Guardrail: in Creation Space (`mode === 'work'`), NEVER kick the user out to `mode === 'partner'`!
     if (modeRef.current === 'work') {
-      if (kind === 'image') {
-        openImageLightbox([{ url: previewUrl, name: label, source: '创作产物预览' }], 0)
+      if (kind === 'image' || kind === 'video' || kind === 'audio') {
+        openMediaLightbox([{ url: previewUrl, name: label, kind, source: '创作产物预览', localPath }], 0)
         return
       }
       setWorkArtifactModal({
@@ -582,9 +702,8 @@ export function AppShell() {
       ? prev.map(t => (t.key === key ? { ...t, url: url || t.url, title: label, rev } : t))
       : [...prev, { key, type: 'artifact', localPath, url, title: label, rev }]))
     setActivePartnerTabKey(key)
-    setPartnerPanelOpen(true)
-    setSidebarFlow('dialogue')
-    setMode('partner')
+    setRightInspectorTab('browser')
+    setRightInspectorOpen(true)
   }, [])
 
   const openWorksGallery = useCallback((spaceFilterId = '') => {
@@ -948,6 +1067,7 @@ export function AppShell() {
 
   useWorkbenchShortcuts({
     modeRef,
+    settingsOpenRef,
     activeWorkRef,
     currentSpaceId,
     setMode,
@@ -967,12 +1087,15 @@ export function AppShell() {
     openWorksGallery,
     openPartner,
     openNewCreation,
-    onToggleSidebarFlow: toggleSidebarFlow,
+    onToggleSidebarFlow: toggleRightInbox,
     onToggleOverview: toggleOverview,
     onCycleOverview: cycleOverviewFocus,
     onConfirmOverview: confirmOverviewFocus,
     onCloseOverview: () => closeOverviewWithFlip(null),
     overviewOpenRef,
+    zenModeRef,
+    onToggleZen: () => setZenMode(v => !v),
+    onExitZen: () => setZenMode(false),
   })
 
   const handleExecuteCommand = useCallback(item => {
@@ -1007,9 +1130,56 @@ export function AppShell() {
     if (getUIPlugins().length >= 0) toast(`已触发命令：${item.label}`)
   }, [openPartner, createWorkPage, openNewCreation, openNewBrowserTab, openSettings])
 
+  const handleDiscardDraft = useCallback(localWorkId => {
+    if (!localWorkId) return
+    d.discardDraft?.(localWorkId)
+    setOverviewOpen(false)
+    setZenMode(false)
+    setActiveWork({ spaceId: WORKBENCH_SPACE_ID, workId: '', title: '未命名文稿' })
+    setActiveBoundSessionId(null)
+    setSessionSheetOpen(false)
+    setCorpusOpen(false)
+    toast('已删除空白草稿')
+  }, [])
+
+  // Auto-show Release Notes modal once after a real version upgrade
+  const releaseCheckedRef = useRef(false)
+  const liveUpdateVer = useWorkbenchSelector(() => d.updateState?.currentVersion || d.appInfo?.version || '')
+  useEffect(() => {
+    if (releaseCheckedRef.current || !liveUpdateVer) return
+    releaseCheckedRef.current = true
+    const curVer = normalizeVersionTag(liveUpdateVer)
+    if (!curVer) return
+    const lastSeen = normalizeVersionTag(d.prefs?.lastSeenReleaseVersion)
+    if (!lastSeen) {
+      Object.assign(d.prefs, { lastSeenReleaseVersion: curVer })
+      d.call('preferences', { ...d.prefs }).catch(() => {})
+      return
+    }
+    if (lastSeen !== curVer && d.prefs?.showReleaseNotesOnUpgrade !== false) {
+      setReleaseNotesOpen(true)
+    }
+  }, [liveUpdateVer])
+
+  const handleStartFromCorpus = useCallback(async corpusItem => {
+    const w = await createWorkPage('article')
+    if (!w) return
+    setCorpusOpen(true)
+    if (corpusItem?.text) {
+      requestAnimationFrame(() => {
+        try {
+          if (typeof d.studio?.insertQuote === 'function') {
+            d.studio.insertQuote(corpusItem)
+          }
+        } catch {}
+      })
+      toast('已从该语料点火新建草稿，右侧已展开语料匣')
+    }
+  }, [createWorkPage])
+
   const needAccount = !activeAccountId
   const needWorkspace = !needAccount && hasRealSpace === false && noe.connected && spaceCount === 0
-  const showFloatComposer = mode === 'work' && !sessionSheetOpen && !floatBarHidden
+  const showFloatComposer = mode === 'work' && !!activeWork.workId && !overviewOpen && !zenMode && !sessionSheetOpen && !floatBarHidden
 
   const galleryContent = (() => {
     const fv = getFullView(mode)
@@ -1048,210 +1218,336 @@ export function AppShell() {
     )
   })()
 
+  const inboxActionableCount = useWorkbenchSelector(() => noe.inbox?.counts?.totalActionable || 0)
+
+  useEffect(() => {
+    const onOpenNewCreationEvt = () => setNewCreationOpen(true)
+    window.addEventListener('open-new-creation', onOpenNewCreationEvt)
+    return () => window.removeEventListener('open-new-creation', onOpenNewCreationEvt)
+  }, [])
+
   return (
     <>
       <div id="app">
-        <aside id="sidebarHost" aria-label="导航与创作空间">
-          {mode !== 'settings' && (
-            <ErrorBoundary name="侧边栏">
+        <LeftPrimaryRail
+          mode={mode}
+          sidebarOpen={sidebarOpen}
+          onSelectMode={nextMode => setMode(nextMode)}
+          onToggleSidebar={() => setSidebarOpen(v => !v)}
+          onOpenSettings={openSettings}
+          onOpenReleaseNotes={() => setReleaseNotesOpen(true)}
+        />
+
+        {mode === 'roster' && (
+          <ErrorBoundary name="伙伴管理">
+            <PartnersWorkspaceView
+              sidebarOpen={sidebarOpen}
+              sidebarWidth={sideW}
+              onToggleSidebar={() => setSidebarOpen(v => !v)}
+              onChatWithPartner={(pid, sessId) => openPartner(pid, sessId)}
+              onOpenEngineSettings={() => openSettings('engines')}
+              onNavigateExtensions={target => {
+                setExtensionsTarget(target || 'publish')
+                setMode('extensions')
+              }}
+            />
+          </ErrorBoundary>
+        )}
+        {mode === 'extensions' && (
+          <ErrorBoundary name="插件与技能">
+            <ExtensionsWorkspaceView
+              sidebarOpen={sidebarOpen}
+              sidebarWidth={sideW}
+              onToggleSidebar={() => setSidebarOpen(v => !v)}
+              initialTarget={extensionsTarget}
+            />
+          </ErrorBoundary>
+        )}
+
+        {/* Always keep main shell & EditorStudioPane mounted so TipTap DOM bindings never break across hub switches */}
+        <AnimatedColumn
+          id="sidebarHost"
+          open={sidebarOpen && (mode === 'partner' || mode === 'work')}
+          width={sideW}
+          side="left"
+          ariaLabel={mode === 'work' ? '创作台案头列表' : '对话与伙伴导航'}
+          onFinish={() => d.studio?.resize()}
+        >
+          {mode === 'partner' && (
+            <ErrorBoundary name="对话侧边栏">
               <Sidebar
                 mode={mode}
-                onSetMode={nextMode => setMode(nextMode)}
-                sidebarFlow={sidebarFlow}
-                onSetSidebarFlow={setFlowMode}
-                sidebarOpen={sidebarOpen}
                 onToggleSidebar={() => setSidebarOpen(v => !v)}
                 onOpenSettings={openSettings}
-                onNewWork={() => openNewCreation()}
-                onOpenNewCreation={openNewCreation}
-                onCompleteWork={(sid, wid, title) => run(() => handleCompleteWork(sid, wid, title))}
-                onPreviewWork={openPreviewWork}
-                onCheckoutRevision={(sid, wid, title) => run(() => handleCheckoutRevision(sid, wid, title))}
-                onOpenDerive={openDeriveModal}
-                onDeleteChildPage={page => run(() => handleDeleteChildPage(page))}
-                onPromoteChildPage={(cid, rid, title) => run(() => handlePromoteChildPage(cid, rid, title))}
+                onOpenRoster={() => setMode('roster')}
                 activePartnerId={activePartnerId}
                 activePartnerSessionId={activePartnerSessionMap[activePartnerId] || ''}
                 onSelectPartner={selectPartner}
                 onOpenPartner={openPartner}
                 onSelectPartnerSession={selectPartnerSession}
-                activeWorkId={activeWork.workId}
-                activeBoundSessionId={activeBoundSessionId}
-                sessionSheetOpen={sessionSheetOpen}
-                onOpenWork={openWorkPage}
-                onOpenWorkSession={(sid, wid, sessId) => run(() => openWorkSession(sid, wid, sessId))}
-                onOpenWorksGallery={openWorksGallery}
-                onNewWorkInSpace={sid => run(() => createWorkPage('article', { spaceId: sid }))}
-                pinnedKeys={pinnedKeys}
-                onTogglePin={togglePin}
               />
             </ErrorBoundary>
           )}
-        </aside>
+          {mode === 'work' && (
+            <ErrorBoundary name="创作台案头栏">
+              <StudioSidebar
+                mode={mode}
+                sidebarOpen={sidebarOpen}
+                onToggleSidebar={() => setSidebarOpen(v => !v)}
+                activeWorkId={activeWork.workId}
+                activeDraft={{
+                  spaceId: activeWork.spaceId,
+                  workId: activeWork.workId,
+                  title: activeWork.title,
+                  kind: currentDraftKind,
+                }}
+                onOpenWork={(sid, wid, title) => openWorkPage(sid, wid, title)}
+                onPreviewWork={(sid, wid, title, spaceName) => openPreviewWork(sid, wid, title, spaceName)}
+                onOpenWorksGallery={openWorksGallery}
+                onOpenNewCreation={openNewCreation}
+                onDiscardDraft={handleDiscardDraft}
+                onCompleteWork={(sid, wid, title) => run(() => handleCompleteWork(sid, wid, title))}
+                onCheckoutRevision={(sid, wid, title) => run(() => handleCheckoutRevision(sid, wid, title))}
+                onOpenDerive={(pid, title) => openDeriveModal(pid, title)}
+                onDeleteChildPage={page => run(() => handleDeleteChildPage(page))}
+                onPromoteChildPage={(cid, rid, title) => run(() => handlePromoteChildPage(cid, rid, title))}
+              />
+            </ErrorBoundary>
+          )}
+        </AnimatedColumn>
         <div id="sideResizer" className="col-resizer" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" tabIndex={0} />
 
         <div id="mainArea">
-          <div id="stageBody">
-            <section id="gallerySlot" aria-label="创作空间、语料库与自动化">
-              {galleryContent}
-            </section>
+              <div id="stageBody">
+                <section id="gallerySlot" aria-label="作品库、语料库与自动化">
+                  {galleryContent}
+                </section>
 
-            {/* Partner Conversation View (2-col full-screen OR 3-col with right multi-tab dock) */}
-            <section id="centerHost" aria-label="伙伴独立交流界面">
-              <ErrorBoundary name="伙伴对话区">
-                <NoeCenter
-                  sidebarOpen={sidebarOpen}
-                  onToggleSidebar={() => setSidebarOpen(v => !v)}
-                  partnerId={activePartnerId}
-                  sessionId={activePartnerSessionMap[activePartnerId] || ''}
-                  onSelectPartnerSession={selectPartnerSession}
-                  isActiveView={mode === 'partner'}
-                  partnerPanelOpen={partnerPanelOpen}
-                  partnerTabCount={partnerTabs.length}
-                  onOpenSwarmPanel={openSwarmTab}
-                  onTogglePartnerPanel={() => {
-                    if (partnerPanelOpen) {
-                      setPartnerPanelOpen(false)
-                      setPartnerPanelExpanded(false)
-                    } else if (!partnerTabs.length) {
-                      if (activePartnerSwarmState && (activePartnerSwarmState.tasks.length > 0 || activePartnerSwarmState.workMode === 'swarm')) {
-                        openSwarmTab()
-                      } else {
-                        openNewBrowserTab('https://www.bing.com', '浏览器')
-                      }
-                    } else {
-                      setPartnerPanelOpen(true)
-                    }
-                  }}
-                />
-              </ErrorBoundary>
-            </section>
-            <div id="chatResizer" className="col-resizer" role="separator" aria-orientation="vertical" aria-label="调整对话区宽度" tabIndex={0} />
-
-            {/* Creation Page / Browser / Artifact Stage */}
-            <section id="rightArea" aria-label="创作与组件舞台">
-              {mode === 'work' && (
-                <div className="nf-work-topbar">
-                  <div className="nf-work-topbar-left">
-                    {!sidebarOpen && (
-                      <button
-                        type="button"
-                        className="nf-icon-btn"
-                        title="展开侧边栏 (⌘\\)"
-                        aria-label="展开侧边栏"
-                        onClick={() => setSidebarOpen(true)}
-                      >
-                        <PanelLeft size={15} />
-                      </button>
-                    )}
-                  </div>
-                  <div className="nf-work-topbar-center" title={activeGroupInfo.rootTitle}>
-                    <span className="nf-work-crumb-root">{activeGroupInfo.rootTitle || '未命名文稿'}</span>
-                    {activeGroupInfo.pages.length > 1 && activeWork.workId !== activeGroupInfo.rootId && (
-                      <>
-                        <ChevronRight size={12} className="nf-work-crumb-sep" />
-                        <span className="nf-work-crumb-sub">{activeWork.title || '衍生页'}</span>
-                      </>
-                    )}
-                  </div>
-                  <div className="nf-work-topbar-right">
-                    <button
-                      type="button"
-                      className={'nf-work-grid-btn' + (overviewOpen ? ' on' : '')}
-                      title="展开/收起当前创作的多页面总览 (⌥ + S)"
-                      aria-label="切换多页面总览"
-                      aria-pressed={overviewOpen}
-                      onClick={toggleOverview}
-                    >
-                      <LayoutGrid size={15} />
-                      {activeGroupInfo.pages.length > 1 && (
-                        <em className="nf-work-grid-cnt">{activeGroupInfo.pages.length}</em>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              )}
-              <div id="rightBody">
-                <EditorStudioPane
-                  sidebarOpen={sidebarOpen}
-                  hideSidebarToggle={mode === 'work'}
-                  onOpenSidebar={() => setSidebarOpen(true)}
-                  sessionOpen={mode === 'work' && sessionSheetOpen}
-                  sessionCount={boundSessionCount}
-                  sessionRunning={boundSessionRunning}
-                  onToggleSession={() => {
-                    if (sessionSheetOpen) {
-                      setSessionSheetOpen(false)
-                      setFloatBarHidden(false)
-                    } else {
-                      setSessionSheetOpen(true)
-                      setFloatBarHidden(false)
-                    }
-                  }}
-                  SessionSheetComp={
-                    <WorkSessionSheet
-                      spaceId={activeWork.spaceId || currentSpaceId}
-                      workId={activeWork.workId}
-                      workTitle={activeWork.title || '未命名文稿'}
-                      activeSessionId={activeBoundSessionId}
-                      onSelectSessionId={setActiveBoundSessionId}
-                      onMaterialized={(newWid, sid) => setActiveWork(prev => ({ ...prev, workId: newWid, spaceId: sid }))}
-                      onCollapseToFloat={() => { setSessionSheetOpen(false); setFloatBarHidden(false) }}
-                      onCloseAll={() => { setSessionSheetOpen(false); setFloatBarHidden(true) }}
-                    />
-                  }
-                  corpusOpen={corpusOpen && mode === 'work' && !!CorpusDrawerComp}
-                  onToggleCorpus={() => setCorpusOpen(v => !v)}
-                  onCloseCorpus={() => setCorpusOpen(false)}
-                  CorpusDrawerComp={CorpusDrawerComp}
-                  isRevisionTask={isRevisionTask}
-                  isDerivedPerspective={activeGroupInfo.isDerivedPerspective}
-                  onPromoteToMain={() => run(() => handlePromoteChildPage(activeWork.workId, activeGroupInfo.rootId, activeWork.title))}
-                  onCompleteWork={() => run(() => handleCompleteWork())}
-                />
-                {mode === 'work' && overviewOpen && (
-                  <ErrorBoundary name="多页面总览">
-                    <WorkSpaceOverview
-                      rootTitle={activeGroupInfo.rootTitle}
-                      pages={activeGroupInfo.pages}
-                      activeWorkId={activeWork.workId || activeGroupInfo.rootId}
-                      focusedId={overviewFocusedId || activeWork.workId || activeGroupInfo.rootId}
-                      enterFromRect={overviewEnterRect}
-                      onFocusChange={setOverviewFocusedId}
-                      onSelectPage={selectOverviewPage}
-                      onDeleteChild={page => run(() => handleDeleteChildPage(page))}
-                      onOpenDerive={() => openDeriveModal(activeGroupInfo.rootId, activeGroupInfo.rootTitle)}
-                      onClose={closeOverviewWithFlip}
-                    />
-                  </ErrorBoundary>
-                )}
-
-                <section id="browserSlot" aria-label="伙伴右侧多标签面板">
-                  <ErrorBoundary name="伙伴右侧面板">
-                    <PartnerRightDock
-                      tabs={partnerTabs}
-                      activeTabKey={activePartnerTabKey}
-                      expanded={partnerPanelExpanded}
-                      activePartnerSpaceId={activePartnerSpaceId}
-                      activePartnerSessionId={activePartnerEffectiveSessionId}
-                      activePartnerName={activePartnerObj?.name || 'Susie'}
-                      swarmRunning={activePartnerSwarmState?.status === 'running'}
-                      onSelectTab={setActivePartnerTabKey}
-                      onCloseTab={closePartnerTab}
-                      onAddBrowserTab={openNewBrowserTab}
-                      onOpenSwarmTab={openSwarmTab}
-                      onUpdateTab={updatePartnerTab}
-                      onToggleExpand={() => setPartnerPanelExpanded(v => !v)}
-                      onClosePanel={() => { setPartnerPanelOpen(false); setPartnerPanelExpanded(false) }}
+                {/* Partner Conversation View */}
+                <section id="centerHost" aria-label="伙伴对话舞台">
+                  <ErrorBoundary name="伙伴对话区">
+                    <NoeCenter
+                      sidebarOpen={sidebarOpen}
+                      onToggleSidebar={() => setSidebarOpen(v => !v)}
+                      partnerId={activePartnerId}
+                      sessionId={activePartnerSessionMap[activePartnerId] || ''}
+                      onSelectPartnerSession={selectPartnerSession}
+                      isActiveView={mode === 'partner'}
+                      partnerPanelOpen={rightInspectorOpen}
+                      partnerTabCount={partnerTabs.length}
+                      onOpenSwarmPanel={openSwarmTab}
+                      onTogglePartnerPanel={() => selectRightRailTab('browser')}
                     />
                   </ErrorBoundary>
                 </section>
 
-                <section id="artifactSlot" aria-label="文件与产物预览" />
+                {/* Focused Creation Studio */}
+                <section id="rightArea" aria-label="专注创作台">
+                  {mode === 'work' && !!activeWork.workId && (
+                    <div className="nf-work-topbar">
+                      <div className="nf-work-topbar-left">
+                        {!sidebarOpen && !zenMode && (
+                          <button
+                            type="button"
+                            className="nf-icon-btn"
+                            title="展开案头栏"
+                            aria-label="展开案头栏"
+                            onClick={() => setSidebarOpen(true)}
+                          >
+                            <PanelLeft size={15} />
+                          </button>
+                        )}
+                      </div>
+                      <div className="nf-work-topbar-center" title={activeGroupInfo.rootTitle}>
+                        <span className="nf-work-crumb-root">{activeGroupInfo.rootTitle || '未命名文稿'}</span>
+                        {activeGroupInfo.pages.length > 1 && activeWork.workId !== activeGroupInfo.rootId && (
+                          <>
+                            <ChevronRight size={12} className="nf-work-crumb-sep" />
+                            <span className="nf-work-crumb-sub">{activeWork.title || '衍生页'}</span>
+                          </>
+                        )}
+                      </div>
+                      <div className="nf-work-topbar-right">
+                        <button
+                          type="button"
+                          className={'nf-work-grid-btn' + (overviewOpen ? ' on' : '')}
+                          title="展开/收起当前创作的多页面总览 (⌥ + S)"
+                          aria-label="切换多页面总览"
+                          aria-pressed={overviewOpen}
+                          onClick={toggleOverview}
+                        >
+                          <LayoutGrid size={16} />
+                          {activeGroupInfo.pages.length > 1 && (
+                            <em className="nf-work-grid-cnt">{activeGroupInfo.pages.length}</em>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className={'nf-work-focus-btn' + (zenMode ? ' on' : '')}
+                          title={zenMode ? '退出专注模式 (Esc / ⇧⌘F)' : '进入专注模式 (⇧⌘F)'}
+                          aria-label={zenMode ? '退出专注模式' : '专注模式'}
+                          aria-pressed={zenMode}
+                          onClick={() => setZenMode(v => !v)}
+                        >
+                          {zenMode ? <Minimize2 size={15.5} /> : <Maximize2 size={15.5} />}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <div id="rightBody">
+                    {mode === 'work' && !activeWork.workId && (
+                      <ErrorBoundary name="创作台首页">
+                        <StudioEmptyDesk
+                          sidebarOpen={sidebarOpen}
+                          onOpenSidebar={() => setSidebarOpen(true)}
+                          onCreateKind={kind => run(() => createWorkPage(kind))}
+                          onOpenWork={(sid, wid, title) => openWorkPage(sid, wid, title)}
+                          onStartFromCorpus={q => run(() => handleStartFromCorpus(q))}
+                        />
+                      </ErrorBoundary>
+                    )}
+                    <EditorStudioPane
+                      sidebarOpen={sidebarOpen}
+                      hideSidebarToggle={mode === 'work'}
+                      onOpenSidebar={() => setSidebarOpen(true)}
+                      sessionOpen={mode === 'work' && sessionSheetOpen}
+                      sessionCount={boundSessionCount}
+                      sessionRunning={boundSessionRunning}
+                      onToggleSession={() => {
+                        if (sessionSheetOpen) {
+                          setSessionSheetOpen(false)
+                          setFloatBarHidden(false)
+                        } else {
+                          setSessionSheetOpen(true)
+                          setFloatBarHidden(false)
+                        }
+                      }}
+                      SessionSheetComp={
+                        <WorkSessionSheet
+                          spaceId={activeWork.spaceId || currentSpaceId}
+                          workId={activeWork.workId}
+                          workTitle={activeWork.title || '未命名文稿'}
+                          activeSessionId={activeBoundSessionId}
+                          onSelectSessionId={setActiveBoundSessionId}
+                          onMaterialized={(newWid, sid) => setActiveWork(prev => ({ ...prev, workId: newWid, spaceId: sid }))}
+                          onCollapseToFloat={() => { setSessionSheetOpen(false); setFloatBarHidden(false) }}
+                          onCloseAll={() => { setSessionSheetOpen(false); setFloatBarHidden(true) }}
+                        />
+                      }
+                      corpusOpen={corpusOpen && mode === 'work' && !!CorpusDrawerComp}
+                      onToggleCorpus={() => setCorpusOpen(v => !v)}
+                      onCloseCorpus={() => setCorpusOpen(false)}
+                      CorpusDrawerComp={CorpusDrawerComp}
+                      isRevisionTask={isRevisionTask}
+                      isDerivedPerspective={activeGroupInfo.isDerivedPerspective}
+                      onPromoteToMain={() => run(() => handlePromoteChildPage(activeWork.workId, activeGroupInfo.rootId, activeWork.title))}
+                      onCompleteWork={() => run(() => handleCompleteWork())}
+                    />
+                    {mode === 'work' && overviewOpen && (
+                      <ErrorBoundary name="多页面总览">
+                        <WorkSpaceOverview
+                          rootTitle={activeGroupInfo.rootTitle}
+                          pages={activeGroupInfo.pages}
+                          activeWorkId={activeWork.workId || activeGroupInfo.rootId}
+                          focusedId={overviewFocusedId || activeWork.workId || activeGroupInfo.rootId}
+                          enterFromRect={overviewEnterRect}
+                          onFocusChange={setOverviewFocusedId}
+                          onSelectPage={selectOverviewPage}
+                          onDeleteChild={page => run(() => handleDeleteChildPage(page))}
+                          onOpenDerive={() => openDeriveModal(activeGroupInfo.rootId, activeGroupInfo.rootTitle)}
+                          onClose={closeOverviewWithFlip}
+                        />
+                      </ErrorBoundary>
+                    )}
+                    <section id="artifactSlot" aria-label="文件与产物预览" />
+                  </div>
+                </section>
               </div>
-            </section>
-          </div>
-        </div>
+            </div>
+
+        {rightInspectorOpen && (
+          <div
+            id="rightInspectorResizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整右侧抽屉宽度"
+            onPointerDown={onInspectorResizerDown}
+            onDoubleClick={() => { setRightInspectorExpanded(false); setInspectorW(DEFAULT_INSPECTOR) }}
+          />
+        )}
+        {(() => {
+          const activePartnerObj = (noe.partners || []).find(p => p.id === activePartnerId) || { id: activePartnerId, name: 'Susie', spaceId: `partner:${activePartnerId}` }
+          const activePartnerSpace = activePartnerObj.spaceId || `partner:${activePartnerId}`
+          const partnerSessList = noe.partnerSessionsByPartner?.[activePartnerId] || []
+          const activePartnerSess = activePartnerSessionMap[activePartnerId] || activePartnerObj.activeSessionId || partnerSessList[0]?.id || ''
+          const activeSwarm = getSessionSwarmState(activePartnerSpace, activePartnerSess)
+          const timelineTasks = activeSwarm?.tasks || []
+          const timelineRunning = activeSwarm?.status === 'running' || timelineTasks.some(t => t.status === 'running')
+          const activeDockTab = partnerTabs.find(t => t.key === activePartnerTabKey) || partnerTabs[0] || null
+          const railActiveTool = rightInspectorTab === 'inbox'
+            ? 'inbox'
+            : activeDockTab?.type === 'timeline'
+              ? 'timeline'
+              : activeDockTab?.type === 'files'
+                ? 'files'
+                : 'browser'
+          const webTabCount = partnerTabs.filter(t => t.type === 'web' || t.type === 'artifact').length
+          const inspectorTitle = rightInspectorTab === 'inbox' ? '收件箱' : '右侧工具工作台'
+          return (
+            <>
+              <AnimatedColumn
+                id="rightInspectorSheet"
+                open={rightInspectorOpen}
+                width={rightInspectorExpanded ? Math.min(560, Math.round(vw * 0.48)) : inspectorW}
+                side="right"
+                unmountOnClose
+                className={rightInspectorExpanded ? 'is-expanded' : ''}
+                ariaLabel={inspectorTitle}
+                onFinish={() => d.studio?.resize()}
+              >
+                <ErrorBoundary name={inspectorTitle}>
+                  {rightInspectorTab === 'inbox' ? (
+                    <InboxPane
+                      expanded={rightInspectorExpanded}
+                      onToggleExpand={() => setRightInspectorExpanded(v => !v)}
+                      onClose={() => { setRightInspectorOpen(false); setRightInspectorExpanded(false) }}
+                      onOpenWork={(sid, wid, title) => openWorkPage(sid, wid, title)}
+                      onOpenPartnerSession={(pid, sessId) => selectPartnerSession(pid, sessId || '')}
+                      onNewCreation={() => openNewCreation()}
+                      onOpenInboxSettings={() => openSettings('inbox')}
+                    />
+                  ) : (
+                    <PartnerRightDock
+                      tabs={partnerTabs}
+                      activeTabKey={activePartnerTabKey}
+                      spaceId={activePartnerSpace}
+                      sessionId={activePartnerSess}
+                      partnerName={activePartnerObj.name || 'Susie'}
+                      expanded={rightInspectorExpanded}
+                      onSelectTab={setActivePartnerTabKey}
+                      onCloseTab={closePartnerTab}
+                      onAddBrowserTab={openNewBrowserTab}
+                      onOpenToolTab={tool => openDockToolTab(tool, { toggle: false })}
+                      onUpdateTab={updatePartnerTab}
+                      onToggleExpand={() => setRightInspectorExpanded(v => !v)}
+                      onClosePanel={() => { setRightInspectorOpen(false); setRightInspectorExpanded(false) }}
+                    />
+                  )}
+                </ErrorBoundary>
+              </AnimatedColumn>
+
+              <RightUtilityRail
+                open={rightInspectorOpen}
+                activeTab={railActiveTool}
+                inboxActionableCount={inboxActionableCount}
+                browserTabCount={webTabCount}
+                timelineTaskCount={timelineTasks.length}
+                timelineRunning={timelineRunning}
+                onSelectTab={selectRightRailTab}
+              />
+            </>
+          )
+        })()}
       </div>
 
       {showFloatComposer && (
@@ -1267,11 +1563,24 @@ export function AppShell() {
       )}
 
       <div id="modalRoot">
-        {mode === 'settings' && (
+        {settingsOpen && (
           <ErrorBoundary name="设置">
-            <SettingsView initialTab={settingsTab} onClose={closeSettings} />
+            <SettingsView
+              initialTab={settingsTab}
+              onClose={closeSettings}
+              onOpenReleaseNotes={() => setReleaseNotesOpen(true)}
+            />
           </ErrorBoundary>
         )}
+
+        <ErrorBoundary name="更新公告">
+          <ReleaseNotesModal
+            open={releaseNotesOpen}
+            onOpenChange={setReleaseNotesOpen}
+          />
+        </ErrorBoundary>
+
+        <UpdateInstallingOverlay />
 
         <ErrorBoundary name="命令面板">
           <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} onExecute={handleExecuteCommand} />

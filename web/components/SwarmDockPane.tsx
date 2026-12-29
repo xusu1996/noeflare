@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useSyncExternalStore } from 'react'
 import {
-  CheckCircle2, AlertCircle, Network, Clock, FileText, Sparkles, ArrowUpRight
+  CheckCircle2, AlertCircle, Network, Clock, FileText, Sparkles, ArrowUpRight,
+  Maximize2, Minimize2, X, ListTree
 } from 'lucide-react'
 import { UnderlineTabs } from '../Primitives.jsx'
 import { resolveSubagentRole } from '../TraceWidgets.jsx'
@@ -16,6 +17,10 @@ export interface SwarmDockPaneProps {
   spaceId: string
   sessionId: string
   partnerName?: string
+  embedded?: boolean
+  expanded?: boolean
+  onToggleExpand?: () => void
+  onClose?: () => void
 }
 
 const useNoeHub = () => useSyncExternalStore(subscribeNoe, readNoeVersion)
@@ -43,12 +48,6 @@ function formatElapsed(startMs: number, endMs: number): string {
   return s ? `${m}m ${s}s` : `${m}m`
 }
 
-function modeBadgeLabel(workMode: string): string {
-  if (workMode === 'swarm') return '蜂巢模式'
-  if (workMode === 'chat') return '单聊模式'
-  return '子母模式'
-}
-
 function feedKindLabel(kind: SwarmFeedEntry['kind']): string {
   if (kind === 'dispatch') return '派发'
   if (kind === 'done') return '完成'
@@ -56,7 +55,19 @@ function feedKindLabel(kind: SwarmFeedEntry['kind']): string {
   return '进展'
 }
 
-export function SwarmDockPane({ spaceId, sessionId, partnerName = 'Noe' }: SwarmDockPaneProps) {
+/**
+ * Right-side「时间线」plugin panel (DeepSeek Harness Screenshot 4 visual grammar):
+ * Clean task-tree progress bar + per-subagent live status cards + chronological feed.
+ */
+export function SwarmDockPane({
+  spaceId,
+  sessionId,
+  partnerName = 'Susie',
+  embedded = false,
+  expanded = false,
+  onToggleExpand,
+  onClose,
+}: SwarmDockPaneProps) {
   const hubVersion = useNoeHub()
   const [subTab, setSubTab] = useState<'overview' | 'board'>('overview')
 
@@ -71,45 +82,57 @@ export function SwarmDockPane({ spaceId, sessionId, partnerName = 'Noe' }: Swarm
   const finishedTasks = tasks.filter(t => t.status !== 'running')
   const doneCount = tasks.filter(t => t.status === 'done').length
   const totalCount = tasks.length
-  const progressPct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0
+  const progressPct = totalCount > 0 ? Math.round((doneCount / totalCount) * 10000) / 100 : 0
+  const progressLabel = totalCount > 0 ? `${Number.isInteger(progressPct) ? progressPct : progressPct.toFixed(1)}%` : '0%'
   const isRunning = swarm?.status === 'running' || runningTasks.length > 0
   const isDone = !isRunning && swarm?.status === 'done' && totalCount > 0
   const isError = !isRunning && swarm?.status === 'error'
 
   return (
-    <div className="nf-swarm-pane">
-      {/* Top Header: Active Goal + Live Status Pill */}
-      <div className="nf-swarm-head">
-        <div className="nf-swarm-head-main">
-          <div className="nf-swarm-head-eyebrow">
-            <Network size={12.5} />
-            <span>{swarm ? modeBadgeLabel(swarm.workMode) : '协同看板'}</span>
-          </div>
-          <h3 className="nf-swarm-goal-title" title={swarm?.goal || `${partnerName} 的实时协同看板`}>
-            {swarm?.goal || `${partnerName} 的实时协同看板`}
-          </h3>
+    <div className="nf-swarm-pane nf-timeline-pane">
+      {/* Standalone sheet header (omitted when embedded inside unified PartnerRightDock tab strip) */}
+      {!embedded && (
+      <header className="nf-inbox-head">
+        <div className="nf-files-head-title">
+          <h3>时间线</h3>
+          <span className="nf-timeline-sub-label">任务树与协同动态</span>
         </div>
-        <span
-          className={
-            'nf-swarm-status'
-            + (isRunning ? ' is-running' : isDone ? ' is-done' : isError ? ' is-error' : ' is-idle')
-          }
-        >
-          {isRunning && <i className="nf-swarm-live-dot" aria-hidden="true" />}
-          {isDone && <CheckCircle2 size={12} />}
-          {isError && <AlertCircle size={12} />}
-          <span>{isRunning ? '运行中' : isDone ? '已完成' : isError ? '已中断' : '待命'}</span>
-        </span>
-      </div>
+        <div className="nf-inbox-head-acts">
+          {swarm && (
+            <span
+              className={
+                'nf-swarm-status'
+                + (isRunning ? ' is-running' : isDone ? ' is-done' : isError ? ' is-error' : ' is-idle')
+              }
+            >
+              {isRunning && <i className="nf-swarm-live-dot" aria-hidden="true" />}
+              {isDone && <CheckCircle2 size={11.5} />}
+              {isError && <AlertCircle size={11.5} />}
+              <span>{isRunning ? '进行中' : isDone ? '已完成' : isError ? '已中断' : '待命'}</span>
+            </span>
+          )}
+          {onToggleExpand && (
+            <button type="button" className="nf-icon-btn" title={expanded ? '恢复默认宽度' : '加宽显示'} onClick={onToggleExpand}>
+              {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </button>
+          )}
+          {onClose && (
+            <button type="button" className="nf-icon-btn" title="收起时间线" onClick={onClose}>
+              <X size={15} />
+            </button>
+          )}
+        </div>
+      </header>
+      )}
 
-      {/* Sub-tabs: 概览 / 动态 */}
+      {/* Sub-tabs: 任务树 / 动态 */}
       <UnderlineTabs
         className="nf-swarm-utabs"
-        ariaLabel="协同看板视图切换"
+        ariaLabel="时间线视图切换"
         value={subTab}
         onChange={(v: string) => setSubTab(v === 'board' ? 'board' : 'overview')}
         tabs={[
-          { value: 'overview', label: '概览' },
+          { value: 'overview', label: '任务树', count: totalCount > 0 ? totalCount : null },
           { value: 'board', label: '动态', count: feed.length > 0 ? feed.length : null },
         ]}
       />
@@ -119,35 +142,24 @@ export function SwarmDockPane({ spaceId, sessionId, partnerName = 'Noe' }: Swarm
         {!swarm ? (
           <div className="nf-swarm-empty">
             <span className="nf-swarm-empty-ico">
-              <Network size={18} />
+              <ListTree size={18} />
             </span>
-            <strong>当前对话尚未启动多工位协同</strong>
+            <strong>当前对话暂无多伙伴任务树</strong>
             <p>
-              在输入框底部选择「蜂巢」模式，或发送 <code>/swarm 专题目标</code>，{partnerName} 会自动拆解并行工位并在此实时汇报进度与产出。
+              当 {partnerName} 拆解复合任务并并行分派多个专职伙伴（或使用 <code>/swarm</code>）时，每个子任务的实时进度、耗时与产出都会汇集在这里。
             </p>
           </div>
         ) : subTab === 'overview' ? (
           <div className="nf-swarm-overview">
-            {/* Goal & Progress Card */}
-            <div className="nf-swarm-summary-card">
-              <div className="nf-swarm-summary-top">
-                <span className="nf-swarm-summary-label">协同目标</span>
-                {swarm.startedAt > 0 && (
-                  <span className="nf-swarm-elapsed">
-                    <Clock size={11} />
-                    <span>{formatElapsed(swarm.startedAt, isRunning ? Date.now() : swarm.updatedAt)}</span>
-                  </span>
-                )}
-              </div>
-              <p className="nf-swarm-summary-goal">{swarm.goal}</p>
+            <div className="nf-timeline-goal-banner" title={swarm.goal}>
+              {swarm.goal || `${partnerName} 的多伙伴协同`}
+            </div>
 
-              <div className="nf-swarm-progress-row">
-                <span className="nf-swarm-progress-text">
-                  {totalCount > 0
-                    ? `已完成 ${doneCount} / 总计 ${totalCount} 个子任务`
-                    : (isRunning ? '主伙伴正在拆解目标并编排工位…' : '本轮未派发独立子任务')}
-                </span>
-                {totalCount > 0 && <em className="nf-swarm-progress-pct">{progressPct}%</em>}
+            {/* DeepSeek Harness Screenshot 4 Progress Card */}
+            <div className="nf-timeline-progress-card">
+              <div className="nf-timeline-progress-top">
+                <span className="nf-timeline-progress-eyebrow">进度</span>
+                <span className="nf-timeline-progress-pct">{progressLabel}</span>
               </div>
               <div className="nf-swarm-progress-track" aria-hidden="true">
                 <span
@@ -155,13 +167,26 @@ export function SwarmDockPane({ spaceId, sessionId, partnerName = 'Noe' }: Swarm
                   style={totalCount > 0 ? { width: `${Math.max(4, progressPct)}%` } : undefined}
                 />
               </div>
+              <div className="nf-timeline-progress-foot">
+                <span>
+                  {totalCount > 0
+                    ? `${doneCount}/${totalCount} 项任务已完成`
+                    : (isRunning ? '正在拆解任务并编排伙伴…' : '本轮未派发独立子任务')}
+                </span>
+                {swarm.startedAt > 0 && (
+                  <span className="nf-swarm-elapsed">
+                    <Clock size={11} />
+                    <span>已用时间：{formatElapsed(swarm.startedAt, isRunning ? Date.now() : swarm.updatedAt)}</span>
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Live Running Subagents */}
             {runningTasks.length > 0 && (
               <section className="nf-swarm-section">
                 <div className="nf-swarm-sec-head">
-                  <span>进行中工位</span>
+                  <span>进行中</span>
                   <em>{runningTasks.length}</em>
                 </div>
                 <div className="nf-swarm-card-list">
@@ -188,19 +213,18 @@ export function SwarmDockPane({ spaceId, sessionId, partnerName = 'Noe' }: Swarm
               </section>
             )}
 
-            {/* Planning Placeholder when Swarm just started */}
             {isRunning && totalCount === 0 && (
               <div className="nf-swarm-planning">
                 <Sparkles size={14} />
-                <span>{partnerName} 正在规划并行任务轨道，专职分身就绪后将自动出现在这里…</span>
+                <span>{partnerName} 正在规划并行任务轨道，伙伴就绪后将自动出现在这里…</span>
               </div>
             )}
 
-            {/* Completed Receipts */}
+            {/* Completed / Finished Tasks */}
             {finishedTasks.length > 0 && (
               <section className="nf-swarm-section">
                 <div className="nf-swarm-sec-head">
-                  <span>已完成回执</span>
+                  <span>已完成与回执</span>
                   <em>{finishedTasks.length}</em>
                 </div>
                 <div className="nf-swarm-card-list">
@@ -240,7 +264,7 @@ export function SwarmDockPane({ spaceId, sessionId, partnerName = 'Noe' }: Swarm
           <div className="nf-swarm-board">
             {feed.length === 0 ? (
               <div className="nf-swarm-empty compact">
-                <p>暂无协同动态，工位派发与进度汇报会按时间顺序实时记录在这里。</p>
+                <p>暂无协同动态，派发与进度汇报会按时间顺序实时记录在这里。</p>
               </div>
             ) : (
               <ol className="nf-swarm-feed-list">

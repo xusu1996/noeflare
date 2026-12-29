@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { ChevronDown, ChevronRight, Download, RefreshCw } from 'lucide-react'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import { desk as d } from './services/desk.js'
 import { isWin, fmtShortcut } from './platform.js'
 import { SegmentedControl } from './Primitives.jsx'
@@ -7,9 +7,9 @@ import { MotionCollapse } from './motion.js'
 import { getActiveAccount } from './OnboardingGate.jsx'
 import { SplashGallery } from './SplashGallery.jsx'
 import { getSplashPlugin } from './splash-themes.js'
-import { UpdateModal } from './components/UpdateModal.tsx'
+import { Toggle } from './SettingsExtensions.jsx'
+import { SEASON_META, resolveActiveSeason } from './components/SeasonalAccent.tsx'
 import { useWorkbenchVersion } from './workbench/store.js'
-import { toast } from './ui.js'
 
 export function SettingsGeneralTab({
   displayName, setDisplayName,
@@ -21,33 +21,11 @@ export function SettingsGeneralTab({
 }) {
   useWorkbenchVersion()
   const activeAcc = getActiveAccount(d.prefs)
-  const [checkingUpdate, setCheckingUpdate] = useState(false)
-  const [updateModalOpen, setUpdateModalOpen] = useState(false)
-  const appInfo = d.appInfo || { displayName: 'Susie', version: '' }
-  const updateState = d.updateState
-  const hasNewUpdate = updateState?.status === 'available' && !!updateState?.latestVersion
-
-  const handleCheckUpdate = async () => {
-    setCheckingUpdate(true)
-    try {
-      const st = await d.checkUpdate?.(true)
-      if (st?.status === 'available') {
-        setUpdateModalOpen(true)
-      } else if (st?.status === 'up-to-date') {
-        toast(`当前已是最新版本 v${st.currentVersion}`)
-      } else if (st?.error) {
-        toast(st.error)
-      }
-    } catch (e) {
-      toast(e?.message || '检查更新失败')
-    } finally {
-      setCheckingUpdate(false)
-    }
-  }
 
   return (
     <>
-      <h2 className="nf-sec-title">通用</h2>
+      <h2 className="nf-sec-title">常规</h2>
+      <p className="nf-sec-intro">配置你的创作者身份、对话展示偏好与系统快捷键权限。</p>
 
       {activeAcc && (
         <div className="nf-card">
@@ -173,54 +151,6 @@ export function SettingsGeneralTab({
           </div>
         </div>
       </div>
-
-      <h3 className="nf-group-label">软件版本与更新</h3>
-      <div className="nf-card">
-        <div className="nf-card-row">
-          <div className="nf-card-meta">
-            <span className="nf-label">
-              {appInfo.displayName || 'Susie'} {appInfo.version ? `v${appInfo.version}` : ''}
-            </span>
-            <span className="nf-desc">
-              {hasNewUpdate
-                ? `发现新版本 v${updateState.latestVersion}，点击即可下载安装`
-                : updateState?.status === 'error' && updateState?.error
-                  ? updateState.error
-                  : updateState?.checkedAt
-                    ? '当前已是最新版本（启动时自动静默检查更新）'
-                    : '启动时自动静默检查 GitHub Releases 新版本'}
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {hasNewUpdate ? (
-              <button
-                type="button"
-                className="nf-btn-pill-primary"
-                onClick={() => setUpdateModalOpen(true)}
-              >
-                <Download size={13} />
-                <span>更新到 v{updateState.latestVersion}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="nf-btn-soft"
-                disabled={checkingUpdate || updateState?.status === 'checking'}
-                onClick={handleCheckUpdate}
-              >
-                <RefreshCw size={13} className={(checkingUpdate || updateState?.status === 'checking') ? 'nf-spin' : ''} />
-                <span>{checkingUpdate ? '检查中…' : '检查更新'}</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      <UpdateModal
-        open={updateModalOpen}
-        onOpenChange={setUpdateModalOpen}
-        state={updateState}
-      />
     </>
   )
 }
@@ -234,6 +164,9 @@ export function SettingsAppearanceTab({
   updatePref,
 }) {
   const [splashOpen, setSplashOpen] = useState(false)
+  const seasonalEnabled = d.prefs?.seasonalAccent !== false
+  const seasonalTheme = d.prefs?.seasonalTheme || 'auto'
+  const currentSeasonMeta = SEASON_META[resolveActiveSeason(seasonalTheme)]
 
   const activeSplash = getSplashPlugin(splashPlugin)
   const splashName = activeSplash?.name || 'Susie · 入座'
@@ -254,6 +187,33 @@ export function SettingsAppearanceTab({
             onChange={updateTheme}
             options={[['auto', '跟随系统'], ['ink', '宣纸浅色'], ['night', '墨夜深色']]}
           />
+        </div>
+        <div className="nf-card-row">
+          <div className="nf-card-meta">
+            <span className="nf-label">季节性点缀</span>
+            <span className="nf-desc">当前：{currentSeasonMeta.label} · {currentSeasonMeta.desc}</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {seasonalEnabled && (
+              <select
+                className="nf-pill-select"
+                aria-label="季节氛围风格"
+                value={seasonalTheme}
+                onChange={e => updatePref({ seasonalTheme: e.target.value })}
+              >
+                <option value="auto">跟随季节</option>
+                <option value="winter">冬日微雪</option>
+                <option value="spring">春日落樱</option>
+                <option value="summer">夏夜萤火</option>
+                <option value="autumn">秋日银杏</option>
+              </select>
+            )}
+            <Toggle
+              checked={seasonalEnabled}
+              label="季节性点缀"
+              onChange={v => updatePref({ seasonalAccent: v })}
+            />
+          </div>
         </div>
       </div>
 

@@ -38,7 +38,7 @@ await build({
   banner: {js: `// Hearth ${pkg.version} — WebView client for noe/1.`},
 })
 mkdirSync(join(out, 'mcp'), {recursive: true})
-for (const mcpName of ['feishu-mcp', 'qq-mail-mcp']) {
+for (const mcpName of ['feishu-mcp', 'qq-mail-mcp', 'susie-host-mcp']) {
   await build({
     entryPoints: [join(root, `src/mcp-servers/${mcpName}.ts`)],
     outfile: join(out, `mcp/${mcpName}.mjs`),

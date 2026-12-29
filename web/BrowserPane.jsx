@@ -1,22 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, RotateCw, Globe, ExternalLink } from 'lucide-react'
-import { IconNoeSpark } from './AppIcon.jsx'
+import { ChevronLeft, ChevronRight, RotateCw, Search, Sparkles, MoreVertical, Globe } from 'lucide-react'
 import { desk as d } from './services/desk.js'
-import { toast } from './ui.js'
+import { openMenu, toast } from './ui.js'
 import { registerActiveBrowserReader, getWorkbenchArtifactState } from './workbench/store.js'
 
-const BOOKMARKS = [
+const QUICK_SITES = [
   { label: '少数派', url: 'https://sspai.com' },
-  { label: '维基百科', url: 'https://zh.wikipedia.org' },
-  { label: 'DeepSeek', url: 'https://chat.deepseek.com' },
-  { label: 'ChatGPT', url: 'https://chatgpt.com' },
   { label: '知乎', url: 'https://www.zhihu.com' },
-  { label: 'Hacker News', url: 'https://news.ycombinator.com' }
+  { label: '维基百科', url: 'https://zh.wikipedia.org' },
+  { label: 'Hacker News', url: 'https://news.ycombinator.com' },
 ]
 
 export function normalizeUrl(raw) {
   const s = String(raw || '').trim()
-  if (!s) return 'https://sspai.com'
+  if (!s) return ''
   if (/^https?:\/\//i.test(s)) return s
   if (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/:?#].*)?$/i.test(s)) return 'https://' + s
   return 'https://www.bing.com/search?q=' + encodeURIComponent(s)
@@ -25,22 +22,31 @@ export function normalizeUrl(raw) {
 function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterTabApi }) {
   const wvRef = useRef(null)
   const pendingExtract = useRef(new Map())
-  const [initialUrl] = useState(tab.url)
-  const [urlInput, setUrlInput] = useState(tab.url)
+  const hasRealUrl = Boolean(tab.url && /^https?:\/\//i.test(tab.url))
+  const [mountUrl, setMountUrl] = useState(() => (hasRealUrl ? tab.url : ''))
+  const [urlInput, setUrlInput] = useState(hasRealUrl ? tab.url : '')
+  const [ntpQuery, setNtpQuery] = useState('')
   const [loading, setLoading] = useState(false)
   const [canBack, setCanBack] = useState(false)
   const [canForward, setCanForward] = useState(false)
   const preloadUrl = window.noeflareElectron?.browserPreloadUrl || ''
 
   useEffect(() => {
-    setUrlInput(tab.url)
-  }, [tab.id])
+    const isReal = Boolean(tab.url && /^https?:\/\//i.test(tab.url))
+    setUrlInput(isReal ? tab.url : '')
+    if (isReal && !mountUrl) {
+      setMountUrl(tab.url)
+    }
+  }, [tab.id, tab.url, mountUrl])
 
   const navigate = (raw) => {
     const target = normalizeUrl(raw)
+    if (!target) return
     setUrlInput(target)
-    onUpdateTab(tab.id, { url: target })
-    if (wvRef.current && typeof wvRef.current.loadURL === 'function') {
+    onUpdateTab(tab.id, { url: target, title: tab.title === '新标签页' ? target.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0] : tab.title })
+    if (!mountUrl) {
+      setMountUrl(target)
+    } else if (wvRef.current && typeof wvRef.current.loadURL === 'function') {
       wvRef.current.loadURL(target).catch(() => {})
     }
   }
@@ -48,7 +54,7 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterTabApi }) {
   const extractPage = () => new Promise((resolve, reject) => {
     const wv = wvRef.current
     if (!wv || typeof wv.send !== 'function') {
-      reject(new Error('内置浏览器尚未就绪'))
+      reject(new Error('当前为新标签页，请先打开一个网页'))
       return
     }
     const reqId = crypto.randomUUID()
@@ -74,7 +80,6 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterTabApi }) {
     if (!wv || typeof wv.executeJavaScript !== 'function') {
       return { ok: false, filledTitle: false, filledBody: false, message: '内置浏览器尚未就绪，正文已复制到剪贴板' }
     }
-    // Intentionally NEVER clicks any publish/post/send/submit button.
     const script = `(() => {
       const p = ${JSON.stringify(payload || {})};
       const isVisible = (el) => {
@@ -182,11 +187,11 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterTabApi }) {
   useEffect(() => {
     onRegisterTabApi(tab.id, { extractPage, getWebContentsId, fillPage })
     return () => onRegisterTabApi(tab.id, null)
-  }, [tab.id])
+  }, [tab.id, mountUrl])
 
   useEffect(() => {
     const wv = wvRef.current
-    if (!wv) return
+    if (!wv || !mountUrl) return
     const syncNav = () => {
       try {
         setCanBack(wv.canGoBack())
@@ -206,7 +211,6 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterTabApi }) {
       if (e.title) onUpdateTab(tab.id, { title: e.title })
     }
     const onFailLoad = e => {
-      // Ignore ERR_ABORTED (-3) which is benign during redirects or fast tab switches
       if (e.errorCode === -3) return
       setLoading(false)
       onUpdateTab(tab.id, { loading: false })
@@ -264,67 +268,159 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterTabApi }) {
       wv.removeEventListener('did-fail-load', onFailLoad)
       wv.removeEventListener('ipc-message', onIpc)
     }
-  }, [tab.id, tab.title, tab.url])
+  }, [tab.id, tab.title, tab.url, mountUrl])
 
   async function sendPageToNoe() {
     try {
       const page = await extractPage()
       window.dispatchEvent(new CustomEvent('attach-webpage', { detail: page }))
       window.dispatchEvent(new CustomEvent('ensure-chat-open'))
-      toast(`🌐 已将《${page.title.slice(0, 22)}》附带到 Noe 对话`)
+      toast(`已将《${page.title.slice(0, 22)}》附带到当前对话`)
     } catch (e) {
       toast(e.message || '无法读取当前页面')
     }
   }
 
+  const openMoreBrowserMenu = e => {
+    openMenu(e.currentTarget, [
+      {
+        label: '读取当前网页送入对话',
+        disabled: !mountUrl,
+        onClick: () => sendPageToNoe(),
+      },
+      {
+        label: '在系统默认浏览器中打开',
+        disabled: !mountUrl,
+        onClick: () => { if (tab.url) window.open(tab.url, '_blank') },
+      },
+      null,
+      {
+        label: '返回纯净新标签页',
+        disabled: !mountUrl,
+        onClick: () => {
+          setMountUrl('')
+          setUrlInput('')
+          onUpdateTab(tab.id, { url: '', title: '新标签页' })
+        },
+      },
+    ], true)
+  }
+
+  const recentClippedUrls = (d.corpus || [])
+    .filter(c => c.originUrl && /^https?:\/\//i.test(c.originUrl))
+    .reduce((acc, c) => {
+      if (!acc.some(x => x.url === c.originUrl)) {
+        acc.push({ title: c.originTitle || c.originUrl.replace(/^https?:\/\/(www\.)?/i, '').slice(0, 36), url: c.originUrl })
+      }
+      return acc
+    }, [])
+    .slice(0, 4)
+
   return (
-    <div className="nf-browser-instance" style={{ display: isActive ? 'flex' : 'none' }}>
-      <div className="nf-browser-bar">
-        <button className="nf-icon-btn" title="后退" disabled={!canBack} onClick={() => wvRef.current?.goBack()}>
-          <ArrowLeft size={15} />
+    <div className="nf-browser-instance" style={{ display: isActive ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      <div className="nf-brw-navbar">
+        <button type="button" className="nf-icon-btn" title="后退" disabled={!canBack || !mountUrl} onClick={() => wvRef.current?.goBack()}>
+          <ChevronLeft size={15} />
         </button>
-        <button className="nf-icon-btn" title="前进" disabled={!canForward} onClick={() => wvRef.current?.goForward()}>
-          <ArrowRight size={15} />
+        <button type="button" className="nf-icon-btn" title="前进" disabled={!canForward || !mountUrl} onClick={() => wvRef.current?.goForward()}>
+          <ChevronRight size={15} />
         </button>
-        <button className="nf-icon-btn" title="刷新" onClick={() => wvRef.current?.reload()}>
-          <RotateCw size={14} />
+        <button type="button" className="nf-icon-btn" title="刷新" disabled={!mountUrl} onClick={() => wvRef.current?.reload()}>
+          <RotateCw size={13.5} className={loading ? 'nf-spin' : ''} />
         </button>
-        <form className="nf-url-form" onSubmit={e => { e.preventDefault(); navigate(urlInput) }}>
-          <Globe size={13} />
+
+        <form className="nf-brw-omnibox" onSubmit={e => { e.preventDefault(); navigate(urlInput) }}>
+          <Search size={13} />
           <input
             type="text"
             value={urlInput}
             onChange={e => setUrlInput(e.target.value)}
             onFocus={e => e.target.select()}
-            placeholder="输入网址或搜索词，在页面划选文字可直接收入语料…"
-            aria-label="内置浏览器地址栏"
+            placeholder="新标签页 · 搜索或输入网址"
+            aria-label="浏览器地址栏"
           />
         </form>
-        <button className="nf-browser-ask" type="button" onClick={sendPageToNoe} title="提取当前网页全文发给 Noe 讨论">
-          <IconNoeSpark size={13} />
-          <span>读本页</span>
-        </button>
-        <button className="nf-icon-btn" title="在系统浏览器打开" onClick={() => window.open(tab.url, '_blank')}>
-          <ExternalLink size={14} />
+
+        {mountUrl && (
+          <button type="button" className="nf-icon-btn" title="提取当前网页全文发给伙伴讨论" onClick={sendPageToNoe}>
+            <Sparkles size={14} />
+          </button>
+        )}
+        <button type="button" className="nf-icon-btn" title="更多浏览器操作" onClick={openMoreBrowserMenu}>
+          <MoreVertical size={14} />
         </button>
       </div>
 
-      <div className="nf-bookmarks">
-        {BOOKMARKS.map(b => (
-          <button key={b.url} type="button" onClick={() => navigate(b.url)}>{b.label}</button>
-        ))}
-      </div>
+      {!mountUrl ? (
+        <div className="nf-brw-ntp">
+          <form
+            className="nf-brw-ntp-search"
+            onSubmit={e => {
+              e.preventDefault()
+              if (ntpQuery.trim()) navigate(ntpQuery)
+            }}
+          >
+            <Search size={15} />
+            <input
+              type="text"
+              value={ntpQuery}
+              onChange={e => setNtpQuery(e.target.value)}
+              placeholder="搜索或输入网址"
+              autoFocus
+            />
+          </form>
 
-      <div className="nf-webview-wrap">
-        {loading && <div className="nf-browser-loading" />}
-        <webview
-          ref={wvRef}
-          src={initialUrl}
-          partition="persist:noeflare-browser"
-          preload={preloadUrl || undefined}
-          allowpopups="true"
-        />
-      </div>
+          <div className="nf-brw-ntp-sec">
+            <div className="nf-brw-ntp-sec-head">
+              <span>• 正在运行与最近摘录的页面</span>
+            </div>
+            {recentClippedUrls.length === 0 ? (
+              <div className="nf-brw-ntp-card">
+                伙伴或你打开的网页会出现在这里，在页面中划选任意文字可直接零误差收入语料库或送入当前对话。
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {recentClippedUrls.map(item => (
+                  <button
+                    key={item.url}
+                    type="button"
+                    className="nf-brw-ntp-link"
+                    style={{ width: '100%', justifyContent: 'flex-start', height: 36 }}
+                    onClick={() => navigate(item.url)}
+                  >
+                    <Globe size={13} style={{ color: 'var(--muted)', flex: 'none' }} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.title}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="nf-brw-ntp-sec">
+            <div className="nf-brw-ntp-sec-head">
+              <span>常用参考站点</span>
+            </div>
+            <div className="nf-brw-ntp-links">
+              {QUICK_SITES.map(site => (
+                <button key={site.url} type="button" className="nf-brw-ntp-link" onClick={() => navigate(site.url)}>
+                  <span>{site.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="nf-webview-wrap">
+          {loading && <div className="nf-browser-loading" />}
+          <webview
+            ref={wvRef}
+            src={mountUrl}
+            partition="persist:noeflare-browser"
+            preload={preloadUrl || undefined}
+            allowpopups="true"
+          />
+        </div>
+      )}
     </div>
   )
 }
@@ -390,7 +486,7 @@ export function BrowserPane({ tabs, activeTabId, onUpdateTab }) {
   if (!tabs.length) return null
 
   return (
-    <div className="nf-browser-shell">
+    <div className="nf-browser-shell" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       {tabs.map(tab => (
         <SingleBrowserTab
           key={tab.id}

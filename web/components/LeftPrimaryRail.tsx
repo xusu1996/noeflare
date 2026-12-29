@@ -1,0 +1,292 @@
+import React, { useEffect, useState } from 'react'
+import * as Popover from '@radix-ui/react-popover'
+import {
+  MessageSquare, PenLine, FileText, Quote, Clock, Users, Puzzle, MoreHorizontal,
+  Pin, RotateCcw, Download
+} from 'lucide-react'
+import { desk as d } from '../services/desk.js'
+import { noe } from '../hearth.js'
+import { getActiveAccount } from '../OnboardingGate.jsx'
+import { UpdateModal } from './UpdateModal.tsx'
+import { useWorkbenchVersion } from '../workbench/store.js'
+import { resolveDeskStage } from '../workbench/studio-desk.js'
+
+export interface LeftPrimaryRailProps {
+  mode: string
+  sidebarOpen: boolean
+  onSelectMode: (mode: string) => void
+  onToggleSidebar: () => void
+  onOpenSettings: (tab?: string) => void
+  onOpenReleaseNotes?: () => void
+}
+
+const RAIL_SCHEMA_VERSION = 2
+const DEFAULT_PINNED = ['partner', 'work', 'corpus', 'works', 'roster', 'extensions']
+
+type RailGroupId = 'workspace' | 'assets' | 'system'
+
+interface RailModuleSpec {
+  id: string
+  label: string
+  group: RailGroupId
+  icon: React.ComponentType<{ size?: number; style?: React.CSSProperties }>
+}
+
+const ALL_MODULES: RailModuleSpec[] = [
+  // Group 1: Dynamic Workspaces (Dialogue <-> Creation Studio)
+  { id: 'partner', label: '对话', group: 'workspace', icon: MessageSquare },
+  { id: 'work', label: '创作台', group: 'workspace', icon: PenLine },
+  // Group 2: Static Asset Vaults (Input Seeds -> Output Portfolio)
+  { id: 'corpus', label: '语料库', group: 'assets', icon: Quote },
+  { id: 'works', label: '作品库', group: 'assets', icon: FileText },
+  // Group 3: Team & Capability Infrastructure
+  { id: 'roster', label: '伙伴', group: 'system', icon: Users },
+  { id: 'extensions', label: '插件', group: 'system', icon: Puzzle },
+  { id: 'automation', label: '自动化', group: 'system', icon: Clock },
+]
+
+const GROUP_ORDER: RailGroupId[] = ['workspace', 'assets', 'system']
+
+export function LeftPrimaryRail({
+  mode,
+  sidebarOpen,
+  onSelectMode,
+  onToggleSidebar,
+  onOpenSettings,
+}: LeftPrimaryRailProps) {
+  useWorkbenchVersion()
+  const [updateModalOpen, setUpdateModalOpen] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [worksPulsing, setWorksPulsing] = useState(false)
+  const [pinnedIds, setPinnedIds] = useState<string[]>(() => {
+    const saved = (d.layout as any)?.pinnedRailIds
+    const schema = Number((d.layout as any)?.pinnedRailSchema || 0)
+    if (schema >= RAIL_SCHEMA_VERSION && Array.isArray(saved) && saved.length > 0) {
+      return saved
+    }
+    return DEFAULT_PINNED
+  })
+
+  useEffect(() => {
+    let timer = 0
+    const onWorkCompleted = () => {
+      setWorksPulsing(true)
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => setWorksPulsing(false), 1200)
+    }
+    window.addEventListener('work-completed', onWorkCompleted)
+    return () => {
+      window.removeEventListener('work-completed', onWorkCompleted)
+      window.clearTimeout(timer)
+    }
+  }, [])
+
+  const activeAccount = getActiveAccount(d.prefs)
+  const userName = activeAccount?.displayName || d.prefs.displayName || '本地用户'
+  const avatarBg = activeAccount?.avatarColor || (d.prefs as any)?.avatarColor || ''
+  const updateState = d.updateState
+  const hasNewUpdate = updateState?.status === 'available' && !!updateState?.latestVersion
+  const enabledAutomations = (noe.automations || []).filter((a: any) => a.enabled).length
+  const actionableCount = noe.inbox?.counts?.totalActionable || 0
+
+  const wbTasks: any[] = Array.isArray(noe.workbenchTasks) ? noe.workbenchTasks : []
+  const rootWbTasks = wbTasks.filter(w => !w?.parent)
+  const activeDeskCount = rootWbTasks.filter(w => resolveDeskStage(w) !== 'later').length
+  const hasPendingWorkProposal = wbTasks.some(w => !!w?.hasPendingProposal)
+
+  const savePinned = (next: string[]) => {
+    setPinnedIds(next)
+    try { (d as any).remember?.({ pinnedRailIds: next, pinnedRailSchema: RAIL_SCHEMA_VERSION }) } catch {}
+  }
+
+  const togglePin = (id: string) => {
+    if (id === 'partner' || id === 'work') return // Always keep Dialogue & Creation Studio pinned
+    const next = pinnedIds.includes(id)
+      ? pinnedIds.filter(x => x !== id)
+      : [...pinnedIds, id]
+    savePinned(next)
+  }
+
+  const handleModuleClick = (id: string) => {
+    setMoreOpen(false)
+    if (id === 'partner' || id === 'work') {
+      if (mode === id) {
+        onToggleSidebar()
+      } else {
+        onSelectMode(id)
+        if (!sidebarOpen) onToggleSidebar()
+      }
+      return
+    }
+    onSelectMode(id)
+  }
+
+  const pinnedGroups = GROUP_ORDER
+    .map(g => ({
+      group: g,
+      items: ALL_MODULES.filter(m => m.group === g && pinnedIds.includes(m.id)),
+    }))
+    .filter(sec => sec.items.length > 0)
+
+  return (
+    <nav className="nf-left-rail" aria-label="一级空间导航">
+      <div className="nf-rail-group">
+        {pinnedGroups.map((sec, idx) => (
+          <React.Fragment key={sec.group}>
+            {idx > 0 && <div className="nf-rail-sep" role="separator" aria-hidden="true" />}
+            {sec.items.map(mod => {
+              const Icon = mod.icon
+              const isActive = mode === mod.id
+              const toggleTitle = (mod.id === 'partner' && mode === 'partner')
+                ? (sidebarOpen ? '收起对话栏' : '展开对话栏')
+                : (mod.id === 'work' && mode === 'work')
+                  ? (sidebarOpen ? '收起案头栏' : '展开案头栏')
+                  : mod.label
+              return (
+                <button
+                  key={mod.id}
+                  type="button"
+                  className={
+                    'nf-rail-btn'
+                    + (isActive ? ' active' : '')
+                    + (mod.id === 'works' && worksPulsing ? ' is-pulse' : '')
+                  }
+                  title={toggleTitle}
+                  aria-label={mod.label}
+                  onClick={() => handleModuleClick(mod.id)}
+                >
+                  <Icon size={18} />
+                  {mod.id === 'partner' && actionableCount > 0 && (
+                    <span className="nf-rail-badge">{actionableCount > 99 ? '99+' : actionableCount}</span>
+                  )}
+                  {mod.id === 'work' && hasPendingWorkProposal && (
+                    <i className="nf-rail-dot is-point" aria-label="有待审改稿建议" />
+                  )}
+                  {mod.id === 'work' && !hasPendingWorkProposal && activeDeskCount > 0 && (
+                    <span className="nf-rail-badge is-subtle">{activeDeskCount > 99 ? '99+' : activeDeskCount}</span>
+                  )}
+                  {mod.id === 'automation' && enabledAutomations > 0 && (
+                    <i className="nf-rail-dot" aria-hidden="true" />
+                  )}
+                </button>
+              )
+            })}
+          </React.Fragment>
+        ))}
+
+        <Popover.Root open={moreOpen} onOpenChange={setMoreOpen}>
+          <Popover.Trigger asChild>
+            <button
+              type="button"
+              className={'nf-rail-btn' + (moreOpen || (!pinnedIds.includes(mode) && ALL_MODULES.some(m => m.id === mode)) ? ' active' : '')}
+              title="更多功能与钉选管理"
+              aria-label="更多功能"
+            >
+              <MoreHorizontal size={18} />
+            </button>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content side="right" align="start" sideOffset={8} className="nf-rail-more-pop">
+              {ALL_MODULES.map(mod => {
+                const Icon = mod.icon
+                const isPinned = pinnedIds.includes(mod.id)
+                const isCoreLocked = mod.id === 'partner' || mod.id === 'work'
+                return (
+                  <div key={mod.id} className="nf-rail-more-row">
+                    <button
+                      type="button"
+                      className="nf-rail-more-main"
+                      onClick={() => handleModuleClick(mod.id)}
+                    >
+                      <Icon size={15} style={{ color: mode === mod.id ? 'var(--point)' : 'var(--muted)' }} />
+                      <span>{mod.label}</span>
+                    </button>
+                    {!isCoreLocked && (
+                      <button
+                        type="button"
+                        className={'nf-rail-pin-btn' + (isPinned ? ' pinned' : '')}
+                        title={isPinned ? '从侧边栏取消固定' : '固定到侧边栏'}
+                        onClick={() => togglePin(mod.id)}
+                      >
+                        <Pin size={13} />
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
+              <div className="nf-rail-more-sep" />
+              <div className="nf-rail-more-row">
+                <button
+                  type="button"
+                  className="nf-rail-more-main"
+                  style={{ color: 'var(--muted)' }}
+                  onClick={() => savePinned(DEFAULT_PINNED)}
+                >
+                  <RotateCcw size={14} />
+                  <span>恢复默认</span>
+                </button>
+              </div>
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+      </div>
+
+      <div className="nf-rail-spacer" />
+
+      <div className="nf-rail-group">
+        {hasNewUpdate && (() => {
+          const isReady = !!(updateState.readyToInstall || updateState.downloadedPath)
+          const isDownloading = !!updateState.downloading
+          const isStaging = !!updateState.staging
+          const badgeLabel = isDownloading
+            ? `${Math.min(99, Math.max(0, Math.round(updateState.progress || 0)))}%`
+            : isStaging
+              ? '安装中'
+              : updateState.readyToInstall
+                ? '重启'
+                : updateState.downloadedPath
+                  ? '安装'
+                  : '新版本'
+          const tooltipText = isDownloading
+            ? `正在下载新版本 ${updateState.latestVersion}（${updateState.progress || 0}%）`
+            : isReady
+              ? `新版本 ${updateState.latestVersion} 已就绪，点击安装或重启`
+              : `发现新版本 ${updateState.latestVersion}，点击查看更新`
+          return (
+            <button
+              type="button"
+              className={
+                'nf-rail-update-btn'
+                + (isDownloading ? ' is-downloading' : '')
+                + (isReady ? ' is-ready' : '')
+              }
+              title={tooltipText}
+              aria-label={tooltipText}
+              onClick={() => setUpdateModalOpen(true)}
+            >
+              <Download size={14} />
+              <span>{badgeLabel}</span>
+            </button>
+          )
+        })()}
+
+        <button
+          type="button"
+          className="nf-rail-avatar-btn"
+          style={avatarBg ? { background: avatarBg } : undefined}
+          title={`${userName} · 系统设置 (⌘,)`}
+          aria-label={`${userName} 系统设置`}
+          onClick={() => onOpenSettings('general')}
+        >
+          {userName.slice(0, 1)}
+        </button>
+      </div>
+
+      <UpdateModal
+        open={updateModalOpen}
+        onOpenChange={setUpdateModalOpen}
+        state={updateState}
+      />
+    </nav>
+  )
+}

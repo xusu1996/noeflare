@@ -2,15 +2,21 @@ import React, { useEffect, useId, useState } from 'react'
 import {
   ChevronRight, FolderOpen, Copy, Plug, CheckCircle2, Circle,
   Sparkles, Terminal, FileText, FileCode2, FolderSearch, Globe,
-  Zap, Wrench, HelpCircle, MessageSquare, ArrowRight
+  Zap, Wrench, HelpCircle, MessageSquare, ArrowRight,
+  Film, Image as ImageIcon, Music, GitBranch, FileEdit
 } from 'lucide-react'
 import { IconSubagent, IconCorpus } from './AppIcon.jsx'
 import { noe } from './hearth.js'
-import { WORKBENCH_SPACE_ID } from './hearth-tasks.js'
 import { desk as d } from './services/desk.js'
 import { toast } from './ui.js'
-import { store, signal } from './noe-store.js'
+import { store } from './noe-store.js'
 import { getTraceRenderer } from './workbench/registry.js'
+import {
+  extractActionCards,
+  dispatchResourceIntent,
+  isStudioWorkCard,
+  isMediaCard,
+} from './workbench/action-cards.js'
 import { MotionCollapse } from './motion.js'
 
 export const SUBAGENT_ROLE_META = {
@@ -131,55 +137,8 @@ function cleanToolSummary(summary, fallback) {
   return s || String(fallback || '')
 }
 
-function isWorkspaceVisualFile(absPath) {
-  const p = String(absPath || '')
-  if (!p || /^\/(?:private\/)?tmp\//i.test(p) || /\/noeflare-(?:scratch|runs|tool-spill)\//i.test(p)) return false
-  return true
-}
-
 export function extractDeliverables(traceSteps = []) {
-  const out = []
-  const seen = new Set()
-  for (const s of traceSteps) {
-    if (s?.type !== 'tool' || !s.ok || !s.result) continue
-    const norm = String(s.name || '').replace(/_/g, '.')
-    const createdWorkId = s.result.workId || s.result.id
-    if (norm === 'work.create' && createdWorkId) {
-      const key = `work:${createdWorkId}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      out.push({
-        kind: 'work',
-        key,
-        workId: createdWorkId,
-        spaceId: s.result.spaceId || '',
-        workKind: s.result.kind || 'article',
-        openWorkCard: !!s.result.openWorkCard,
-        title: s.result.title || s.result.rel || '新文稿',
-        rel: s.result.rel || '',
-        absPath: s.result.absPath || '',
-        charCount: Number(s.result.charCount || 0),
-        badge: 'M↓',
-      })
-    } else if (norm === 'fs.write' && s.result.path && isWorkspaceVisualFile(s.result.path)) {
-      const abs = String(s.result.path)
-      const key = `file:${abs}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      const base = abs.split(/[\\/]/).pop() || abs
-      const ext = (base.match(/\.([a-z0-9]{1,4})$/i)?.[1] || 'FILE').toUpperCase()
-      out.push({
-        kind: 'file',
-        key,
-        title: base,
-        rel: s.result.displayPath || base,
-        absPath: abs,
-        bytes: Number(s.result.bytes || 0),
-        badge: ext.slice(0, 3),
-      })
-    }
-  }
-  return out
+  return extractActionCards(traceSteps)
 }
 
 function fmtBytes(n) {
@@ -189,78 +148,232 @@ function fmtBytes(n) {
   return `${(n / 1024 / 1024).toFixed(1)} MB`
 }
 
+function mediaActionLabels(card) {
+  if (card.kind === 'media_video') {
+    return { primary: '灯箱观看', alt: card.altPresentation === 'dock' ? '右侧伴看' : '', Icon: Film, tone: 'is-video', tag: '视频产物' }
+  }
+  if (card.kind === 'media_image') {
+    return { primary: '灯箱放大', alt: card.altPresentation === 'dock' ? '右侧伴看' : '', Icon: ImageIcon, tone: 'is-image', tag: '图片产物' }
+  }
+  if (card.kind === 'media_audio') {
+    return { primary: '右侧收听', alt: card.altPresentation === 'lightbox' ? '灯箱播放' : '', Icon: Music, tone: 'is-audio', tag: '音频产物' }
+  }
+  return { primary: '右侧打开', alt: '', Icon: null, tone: '', tag: '' }
+}
+
+function studioCardPresentation(item, autoOpened) {
+  if (item.kind === 'studio_derive') {
+    const subParts = [
+      workKindLabel(item.workKind),
+      item.charCount ? `${item.charCount.toLocaleString()} 字` : '',
+      autoOpened ? '已自动打开' : '已衍生至创作台',
+    ].filter(Boolean)
+    return {
+      Icon: GitBranch,
+      tone: 'is-derive',
+      heading: `已衍生：《${item.title}》`,
+      sub: item.subtitle || subParts.join(' · '),
+    }
+  }
+  if (item.kind === 'studio_proposal') {
+    return {
+      Icon: FileEdit,
+      tone: 'is-proposal',
+      heading: `改稿建议：《${item.title}》`,
+      sub: item.subtitle || '点击进入创作台查看对照修改',
+    }
+  }
+  const subParts = [
+    workKindLabel(item.workKind),
+    item.charCount ? `${item.charCount.toLocaleString()} 字` : '',
+    autoOpened ? '已自动打开' : '已放入创作台待编辑',
+  ].filter(Boolean)
+  return {
+    Icon: FileText,
+    tone: 'is-work',
+    heading: `已立项：《${item.title}》`,
+    sub: item.subtitle || subParts.join(' · '),
+  }
+}
+
 export function DeliverableBar({ deliverables = [], autoOpenedIds = null, isPartnerChat = false }) {
   if (!deliverables.length) return null
 
-  const openItem = item => {
-    if (item.kind === 'work') {
-      const targetSpaceId = item.spaceId || (isPartnerChat || item.openWorkCard ? WORKBENCH_SPACE_ID : (noe.space?.id || WORKBENCH_SPACE_ID))
-      signal('open-article-tab', {
-        workId: item.workId,
-        spaceId: targetSpaceId,
-        title: item.title || '未命名文稿',
-      })
-    } else if (item.absPath) {
-      signal('artifact-open-file', { localPath: item.absPath, title: item.title, switchTab: true })
-    }
+  const openWith = (item, presentationOverride) => {
+    dispatchResourceIntent(item, presentationOverride, { isPartnerChat })
   }
 
   const revealItem = item => {
-    const abs = item.absPath || (noe.space?.path && item.rel ? `${noe.space.path}/${item.rel}` : '')
+    const abs = item.localPath || item.absPath || (noe.space?.path && item.rel ? `${noe.space.path}/${item.rel}` : '')
     if (!abs) return toast('未获取到本地磁盘路径')
     d.call('revealPath', { path: abs }).catch(() => toast('无法在文件管理器中定位'))
   }
 
-  const copyPath = item => {
-    d.copy(item.rel || item.absPath || item.title)
+  const copyItemTarget = item => {
+    if (item.kind === 'web_page' && item.url) {
+      d.copy(item.url)
+      toast('已复制网页链接')
+      return
+    }
+    d.copy(item.rel || item.localPath || item.absPath || item.title)
     toast('已复制路径')
   }
 
   return (
     <div className="nf-deliv-bar">
       {deliverables.map(item => {
-        if (item.kind === 'work' && (isPartnerChat || item.openWorkCard)) {
+        if (isStudioWorkCard(item)) {
+          const autoOpened = !!(item.workId && autoOpenedIds?.has?.(item.workId))
+          const { Icon, tone, heading, sub } = studioCardPresentation(item, autoOpened)
           return (
             <button
               key={item.key}
               type="button"
-              className="nf-work-jump-card"
-              onClick={() => openItem(item)}
+              className={`nf-work-jump-card ${tone}`}
+              onClick={() => openWith(item, 'stage')}
             >
               <span className="nf-work-jump-ico" aria-hidden="true">
-                <FileText size={16} />
+                <Icon size={16} />
               </span>
               <span className="nf-work-jump-info">
-                <strong className="nf-work-jump-title">已立项：《{item.title}》</strong>
-                <span className="nf-work-jump-sub">
-                  {workKindLabel(item.workKind)} · 已放入创作流待编辑
-                </span>
+                <strong className="nf-work-jump-title">{heading}</strong>
+                <span className="nf-work-jump-sub">{sub}</span>
               </span>
               <span className="nf-work-jump-cta">
-                <span>进入创作流</span>
+                <span>进入创作台</span>
                 <ArrowRight size={14} />
               </span>
             </button>
           )
         }
-        const autoOpened = item.kind === 'work' && autoOpenedIds?.has?.(item.workId)
-        const metric = item.kind === 'work'
-          ? (item.charCount ? `${item.charCount.toLocaleString()} 字` : '')
-          : fmtBytes(item.bytes)
-        const subParts = [item.rel, metric, autoOpened ? '已自动打开' : ''].filter(Boolean)
+
+        if (isMediaCard(item)) {
+          const { primary, alt, Icon, tone, tag } = mediaActionLabels(item)
+          const subParts = [item.subtitle || item.rel, fmtBytes(item.bytes), tag].filter(Boolean)
+          const hasLocal = !!(item.localPath || item.absPath)
+          return (
+            <div key={item.key} className="nf-deliv-card">
+              <div className={`nf-deliv-icon ${tone}`} aria-hidden="true">
+                {Icon ? <Icon size={16} /> : item.badge}
+              </div>
+              <div className="nf-deliv-info">
+                <div className="nf-deliv-title">{item.title}</div>
+                <div className="nf-deliv-sub">{subParts.join(' · ')}</div>
+              </div>
+              <div className="nf-deliv-actions">
+                <button
+                  type="button"
+                  className="nf-deliv-btn primary"
+                  onClick={() => openWith(item, item.defaultPresentation)}
+                >
+                  {primary}
+                </button>
+                {item.altPresentation && alt && (
+                  <button
+                    type="button"
+                    className="nf-deliv-btn secondary"
+                    onClick={() => openWith(item, item.altPresentation)}
+                  >
+                    {alt}
+                  </button>
+                )}
+                {hasLocal && (
+                  <button
+                    type="button"
+                    className="nf-deliv-btn"
+                    title="在文件管理器中显示"
+                    aria-label="在文件管理器中显示"
+                    onClick={() => revealItem(item)}
+                  >
+                    <FolderOpen size={13} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="nf-deliv-btn"
+                  title="复制路径"
+                  aria-label="复制路径"
+                  onClick={() => copyItemTarget(item)}
+                >
+                  <Copy size={13} />
+                </button>
+              </div>
+            </div>
+          )
+        }
+
+        if (item.kind === 'web_page') {
+          return (
+            <div key={item.key} className="nf-deliv-card">
+              <div className="nf-deliv-icon is-web" aria-hidden="true">
+                <Globe size={16} />
+              </div>
+              <div className="nf-deliv-info">
+                <div className="nf-deliv-title">{item.title}</div>
+                <div className="nf-deliv-sub">{item.subtitle || item.url}</div>
+              </div>
+              <div className="nf-deliv-actions">
+                <button type="button" className="nf-deliv-btn primary" onClick={() => openWith(item, 'dock')}>
+                  右侧打开
+                </button>
+                <button
+                  type="button"
+                  className="nf-deliv-btn"
+                  title="复制网页链接"
+                  aria-label="复制网页链接"
+                  onClick={() => copyItemTarget(item)}
+                >
+                  <Copy size={13} />
+                </button>
+              </div>
+            </div>
+          )
+        }
+
+        const hasLocal = !!(item.localPath || item.absPath)
+        const subParts = [item.subtitle || item.rel, fmtBytes(item.bytes)].filter(Boolean)
         return (
           <div key={item.key} className="nf-deliv-card">
-            <div className="nf-deliv-icon">{item.badge}</div>
+            <div className="nf-deliv-icon">{item.badge || 'FILE'}</div>
             <div className="nf-deliv-info">
               <div className="nf-deliv-title">{item.title}</div>
               <div className="nf-deliv-sub">{subParts.join(' · ')}</div>
             </div>
             <div className="nf-deliv-actions">
-              <button type="button" className="nf-deliv-btn primary" onClick={() => openItem(item)}>打开</button>
-              <button type="button" className="nf-deliv-btn" title="在文件管理器中显示" aria-label="在文件管理器中显示" onClick={() => revealItem(item)}>
-                <FolderOpen size={13} />
+              <button
+                type="button"
+                className="nf-deliv-btn primary"
+                onClick={() => openWith(item, item.defaultPresentation || 'dock')}
+              >
+                右侧打开
               </button>
-              <button type="button" className="nf-deliv-btn" title="复制路径" aria-label="复制路径" onClick={() => copyPath(item)}>
+              {item.altPresentation && (
+                <button
+                  type="button"
+                  className="nf-deliv-btn secondary"
+                  onClick={() => openWith(item, item.altPresentation)}
+                >
+                  {item.altPresentation === 'lightbox' ? '灯箱预览' : '右侧伴看'}
+                </button>
+              )}
+              {hasLocal && (
+                <button
+                  type="button"
+                  className="nf-deliv-btn"
+                  title="在文件管理器中显示"
+                  aria-label="在文件管理器中显示"
+                  onClick={() => revealItem(item)}
+                >
+                  <FolderOpen size={13} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="nf-deliv-btn"
+                title="复制路径"
+                aria-label="复制路径"
+                onClick={() => copyItemTarget(item)}
+              >
                 <Copy size={13} />
               </button>
             </div>

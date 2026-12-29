@@ -709,8 +709,11 @@ async function deleteWork(x) {
     const w = await request('work.read', { spaceId, workId }).catch(() => null)
     rel = w?.rel || ''
   }
-  const spacePath = noe.spaces.find(s => s.id === spaceId)?.path || noe.space?.path || ''
-  const needsTrash = !!(spacePath && rel)
+  const isManagedWorkbench = spaceId === WORKBENCH_SPACE_ID
+  // Only external user-mounted spaces use OS Trash (never fall back to a different space's path!).
+  // Managed workbench drafts delegate directly to Hearth `work.delete` for atomic cascade & recoverable cleanup.
+  const spacePath = isManagedWorkbench ? '' : (noe.spaces.find(s => s.id === spaceId)?.path || '')
+  const needsTrash = !isManagedWorkbench && !!(spacePath && rel)
   if (needsTrash) {
     // Fail closed: if OS Trash fails, propagate error and abort deletion so the article is never lost.
     await d.call('trashLocalFile', { absPath: spacePath + '/' + rel })
@@ -887,7 +890,7 @@ async function start() {
   noe.space = available.find(s => s.id === (d.db.lastSpace || d.current?.hspace)) || defSpace || available[0] || null
   noe.home = defSpace || noe.space
   if (!d.db.hearthSetup) {
-    noe.settings = await request('settings.update', { provider: 'magpie', model: 'deepseek/deepseek-flash', policy: 'suggest' })
+    noe.settings = await request('settings.update', { provider: 'magpie', model: 'deepseek/deepseek-flash', policy: 'draft' })
     d.db.hearthSetup = true
   } else {
     noe.settings = config
@@ -908,12 +911,29 @@ async function start() {
     window.__nfNoe = noe
     window.__nfDesk = d
   }
+  Promise.all([
+    refreshEngines().catch(() => {}),
+    refreshInbox().catch(() => {}),
+  ]).catch(() => {})
   on('work/changed', ev => {
     if (ev.spaceId !== noe.space?.id) return
     later()
     if (ev.reason !== 'delete') refreshWork(ev.workId, ev.spaceId).catch(report)
   })
   on('corpus/changed', () => loadCorpus().catch(() => {}))
+  on('inbox/changed', () => {
+    refreshInbox().catch(() => {})
+  })
+  on('inbox/notify', ev => {
+    if (ev?.title) toast(`${ev.title}${ev.body ? ' · ' + ev.body : ''}`)
+  })
+  on('automation/ran', () => {
+    refreshAutomations().catch(() => {})
+    refreshInbox().catch(() => {})
+  })
+  on('proposal/created', () => { refreshInbox().catch(() => {}) })
+  on('proposal/resolved', () => { refreshInbox().catch(() => {}) })
+  on('run/finished', () => { refreshInbox().catch(() => {}) })
   on('ext/changed', infoExt => {
     emit('nf-ext-changed', infoExt)
   })
@@ -1053,6 +1073,131 @@ async function query(q) {
   return res.items || []
 }
 
+async function refreshEngines(force = false) {
+  if (!noe.connected) return noe.engines
+  try {
+    const listE = await request(force ? 'engine.refresh' : 'engine.list', {})
+    noe.engines = Array.isArray(listE) ? listE : []
+    emit()
+    return noe.engines
+  } catch {
+    return noe.engines
+  }
+}
+
+async function refreshInbox() {
+  if (!noe.connected) return noe.inbox
+  try {
+    const res = await request('inbox.list', { includeArchived: true })
+    const all = Array.isArray(res?.entries) ? res.entries : []
+    noe.inbox = {
+      entries: all,
+      counts: res?.counts || {
+        itemAll: 0, itemTodo: 0, itemActive: 0, itemLater: 0, itemArchived: 0,
+        msgAll: 0, msgReply: 0, msgFyi: 0, msgLater: 0, msgArchived: 0,
+        totalActionable: 0,
+      },
+    }
+    emit()
+    return noe.inbox
+  } catch {
+    return noe.inbox
+  }
+}
+
+async function updateInboxStatus(id, status) {
+  const res = await request('inbox.updateStatus', { id, status })
+  await refreshInbox()
+  return res
+}
+
+async function markInboxRead(id) {
+  const res = await request('inbox.markRead', { id })
+  await refreshInbox()
+  return res
+}
+
+async function markOriginRead(spaceId, sessionId) {
+  if (!noe.connected || !spaceId || !sessionId) return { dismissed: 0 }
+  try {
+    const res = await request('inbox.markOriginRead', { spaceId, sessionId })
+    if (res?.dismissed > 0) await refreshInbox()
+    return res
+  } catch {
+    return { dismissed: 0 }
+  }
+}
+
+async function archiveAllInboxFyi(channel) {
+  const res = await request('inbox.archiveAllDone', channel ? { channel } : {})
+  await refreshInbox()
+  return res
+}
+
+async function removeInboxEntry(id) {
+  const res = await request('inbox.remove', { id })
+  await refreshInbox()
+  return res
+}
+
+async function resetPartnerDefault(partnerId) {
+  const res = await request('partner.resetDefault', { partnerId })
+  await refreshPartners()
+  return res
+}
+
+async function fetchPanorama(includeArchived = false) {
+  if (!noe.connected) return noe.panorama
+  const res = await request('panorama.overview', { includeArchived })
+  noe.panorama = res
+  emit()
+  return res
+}
+
+async function setSessionEngine(spaceId, sessionId, engineId) {
+  const res = await request('session.setEngine', { spaceId, sessionId, engineId })
+  if (spaceId?.startsWith('partner:')) {
+    await listPartnerSessions(spaceId.slice('partner:'.length)).catch(() => {})
+  }
+  emit()
+  return res
+}
+
+async function setSessionWorkspace(spaceId, sessionId, opts = {}) {
+  const res = await request('session.setWorkspace', { spaceId, sessionId, ...opts })
+  if (spaceId?.startsWith('partner:')) {
+    await listPartnerSessions(spaceId.slice('partner:'.length)).catch(() => {})
+  }
+  emit()
+  return res
+}
+
+async function addWorkspace(dirPath, name = '') {
+  const cleanPath = String(dirPath || '').trim().replace(/[\\/]+$/, '')
+  if (!cleanPath) return noe.settings?.workspaces || []
+  const fallbackName = cleanPath.split(/[\\/]/).filter(Boolean).pop() || cleanPath
+  const cleanName = String(name || fallbackName).trim() || fallbackName
+  const cur = Array.isArray(noe.settings?.workspaces) ? noe.settings.workspaces : []
+  const key = cleanPath.toLowerCase()
+  const next = cur.some(w => String(w.path || '').toLowerCase() === key)
+    ? cur.map(w => (String(w.path || '').toLowerCase() === key ? { ...w, name: cleanName } : w))
+    : [{ path: cleanPath, name: cleanName, addedAt: Date.now() }, ...cur]
+  const updated = await request('settings.update', { workspaces: next })
+  noe.settings = updated
+  notifyWorkbench()
+  return updated?.workspaces || next
+}
+
+async function removeWorkspace(dirPath) {
+  const key = String(dirPath || '').trim().replace(/[\\/]+$/, '').toLowerCase()
+  const cur = Array.isArray(noe.settings?.workspaces) ? noe.settings.workspaces : []
+  const next = cur.filter(w => String(w.path || '').replace(/[\\/]+$/, '').toLowerCase() !== key)
+  const updated = await request('settings.update', { workspaces: next })
+  noe.settings = updated
+  notifyWorkbench()
+  return updated?.workspaces || next
+}
+
 export const noe = {
   connected: false,
   failure: '',
@@ -1072,15 +1217,27 @@ export const noe = {
   sessionsBySpace: {},
   partnerSessionsByPartner: {},
   partners: [],
+  engines: [],
+  inbox: {
+    entries: [],
+    counts: {
+      itemAll: 0, itemTodo: 0, itemActive: 0, itemLater: 0, itemArchived: 0,
+      msgAll: 0, msgReply: 0, msgFyi: 0, msgLater: 0, msgArchived: 0,
+      totalActionable: 0,
+    },
+  },
+  panorama: null,
   automations: [],
   idea: null,
   get activeArticleId() { return getActiveWorkId() },
   set activeArticleId(v) { setActiveWorkId(v) },
-  settings: { speakingRate: 240, provider: 'magpie', policy: 'suggest', workMode: 'subagent', autoCompactTokens: 0, disabledSkills: [], includeSharedSkills: false },
+  settings: { speakingRate: 240, provider: 'magpie', policy: 'draft', workMode: 'subagent', autoCompactTokens: 0, disabledSkills: [], includeSharedSkills: false, workspaces: [] },
   get work() { return d.current?.hlink || null },
   get linked() { return !!(noe.connected && d.current?.hlink) },
   start, reconnect, request, call, on, refresh, refreshSessions, refreshPartners, refreshAutomations, newPartnerTopic,
-  savePartner, deletePartner, listPartnerSessions, subagentRoles,
+  savePartner, deletePartner, resetPartnerDefault, listPartnerSessions, subagentRoles,
+  refreshEngines, refreshInbox, updateInboxStatus, markInboxRead, markOriginRead, archiveAllInboxFyi, removeInboxEntry,
+  fetchPanorama, setSessionEngine, setSessionWorkspace, addWorkspace, removeWorkspace,
   refreshWork, sync, mark, find, localDoc, conflict,
   openWork, deleteWork, openSpace, selectSpace, mountSpace, mountDefaultSpace, createWork,
   completeWork, checkoutWork, clearCompletedReceipts, reopenWork, setTaskStage, deriveWork, promoteChildWork, reorderWorkbenchTasks,

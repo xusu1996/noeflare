@@ -142,7 +142,7 @@ export async function safeResolve(root: string, rel: string, opts: {allowPrivate
   const target = resolve(root, rel)
   const inside = relative(root, target)
   if (inside.startsWith('..') || isAbsolute(inside)) fail('E_DENIED', '路径超出空间范围')
-  if (!opts.allowPrivate && inside.split(sep).some(p => p === '.noeflare')) fail('E_DENIED', '不能直接访问 .noeflare 私有目录')
+  if (!opts.allowPrivate && inside.split(sep).some(p => p === '.susie' || p === '.noeflare')) fail('E_DENIED', '不能直接访问 Susie 私有目录')
   // Symlink escape check on the deepest existing ancestor.
   let probe = target
   while (!(await exists(probe))) {

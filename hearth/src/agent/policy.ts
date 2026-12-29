@@ -10,16 +10,17 @@ declare module 'cordis' {
 export type Decision = 'allow' | 'ask' | 'deny'
 
 export const PRESETS: Record<PolicyPreset, {label: string, description: string}> = {
-  suggest: {label: '建议模式', description: '可以读取和提出修改建议；新建草稿、修改文件或执行非只读命令需经你确认。已有正文永远只以对照建议呈现。'},
-  draft: {label: '协作模式', description: '可以直接新建草稿、衍生稿与收录更新语料；移动文件、跨出工作区读取或执行非只读命令仍会征求确认。'},
-  managed: {label: '自主模式', description: '可以直接执行工作区内的写入与诊断操作（每次写入均保留快照可回滚）；跨出工作区的高风险操作仍受保护。'},
+  suggest: {label: '仅建议', description: '只读分析与对照改稿；新建草稿、修改文件或执行非只读命令需经你确认。已有正文永远只以对照建议呈现。'},
+  draft: {label: '工作区自主', description: '当前目录与临时文件放行，可直接新建草稿与衍生稿；跨目录读取、非只读命令与写入语料库均弹窗确认。'},
+  managed: {label: '完全权限', description: '自主执行当前目录内的写入与脚本诊断（每次写入均保留快照可回滚）；删稿、高危命令与写入语料库仍受保护。'},
 }
 
-const DRAFT_AUTO_ALLOW_WRITES = new Set(['work.create', 'corpus.add', 'corpus.update', 'fs.write', 'fs.edit', 'fs.patch'])
+const DRAFT_AUTO_ALLOW_WRITES = new Set(['work.create', 'fs.write', 'fs.edit', 'fs.patch'])
 
 /**
- * Permission presets. Hard rule independent of preset: no tool can delete user works,
- * publish externally, or mutate existing manuscript text without going through Proposals.
+ * Permission presets. Hard rules independent of preset: no tool can delete user works,
+ * publish externally, mutate existing manuscript text without going through Proposals,
+ * or write new items into the user's Corpus (`corpus.add`) without per-item human approval.
  */
 export class Policy extends Service {
   static inject = ['host', 'sessions']
@@ -57,6 +58,9 @@ export class Policy extends Service {
     t: Pick<ToolContext, 'policy' | 'sessionId'> & Partial<Pick<ToolContext, 'spaceId' | 'subagentTmpOnly'>>,
     args?: any,
   ): Decision {
+    // Corpus human sovereignty: agent calls to corpus.add ALWAYS require per-item human approval,
+    // regardless of preset (suggest / draft / managed) or session grants.
+    if (def.name === 'corpus.add') return 'ask'
     // Always evaluate dynamic argument risk checks BEFORE honoring any session-wide grant.
     if (args !== undefined && def.requiresApproval) {
       const needsPrompt = def.requiresApproval(args, t as ToolContext)

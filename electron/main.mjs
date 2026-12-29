@@ -587,14 +587,17 @@ async function collectStorageTargets() {
   const internalSpaceDirs = dedupeDirs([...hearthSpaceDirs, ...managedSpaceDirs])
 
   const sessionAndAssetDirs = dedupeDirs([
-    ...hearthSpaceDirs.flatMap(d => [join(d, 'sessions'), join(d, '.noeflare', 'sessions')]),
-    ...internalSpaceDirs.map(d => join(d, '.noeflare', 'assets')),
-    ...mountedSpaceDirs.flatMap(d => [join(d, '.noeflare', 'sessions'), join(d, '.noeflare', 'assets')]),
+    ...hearthSpaceDirs.flatMap(d => [join(d, 'sessions'), join(d, '.susie', 'sessions'), join(d, '.noeflare', 'sessions')]),
+    ...internalSpaceDirs.flatMap(d => [join(d, '.susie', 'assets'), join(d, '.noeflare', 'assets')]),
+    ...mountedSpaceDirs.flatMap(d => [join(d, '.susie', 'sessions'), join(d, '.susie', 'assets'), join(d, '.noeflare', 'sessions'), join(d, '.noeflare', 'assets')]),
     join(DATA_DIR, 'assets'),
   ])
 
   const snapshotDirs = dedupeDirs(
-    allSpaceDirs.flatMap(d => [join(d, '.noeflare', 'versions'), join(d, '.noeflare', 'trash')])
+    allSpaceDirs.flatMap(d => [
+      join(d, '.susie', 'versions'), join(d, '.susie', 'trash'),
+      join(d, '.noeflare', 'versions'), join(d, '.noeflare', 'trash'),
+    ])
   )
   const tempDir = join(tmpdir(), 'noeflare-tool-spill')
 
@@ -1145,7 +1148,7 @@ function createWindow() {
     backgroundColor: bootBg,
     autoHideMenuBar: !isMac,
     titleBarStyle: isMac ? 'hiddenInset' : 'default',
-    trafficLightPosition: isMac ? { x: 14, y: 14 } : undefined,
+    trafficLightPosition: isMac ? { x: 11, y: 14 } : undefined,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -2292,7 +2295,7 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
         for (const dir of snapshotDirs) {
           const parentName = basename(dirname(dir))
           const leafName = basename(dir)
-          if (parentName !== '.noeflare' || (leafName !== 'versions' && leafName !== 'trash')) continue
+          if ((parentName !== '.susie' && parentName !== '.noeflare') || (leafName !== 'versions' && leafName !== 'trash')) continue
           freedBytes += await emptyDirContentsSafe(dir)
         }
         return { ok: true, freedBytes }

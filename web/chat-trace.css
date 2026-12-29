@@ -525,6 +525,26 @@ button.nf-trow:disabled { cursor: default; opacity: 1; }
   display: grid; place-items: center; font: 700 11px/1 var(--font-mono);
 }
 [data-theme="night"] .nf-deliv-icon { background: rgba(91, 145, 224, 0.16); color: #8cb7f4; }
+.nf-deliv-icon.is-video {
+  background: color-mix(in srgb, var(--point) 13%, var(--panel));
+  color: var(--point);
+}
+.nf-deliv-icon.is-image {
+  background: color-mix(in srgb, #2e7d67 13%, var(--panel));
+  color: #2e7d67;
+}
+.nf-deliv-icon.is-audio {
+  background: color-mix(in srgb, #8c5a2b 13%, var(--panel));
+  color: #8c5a2b;
+}
+.nf-deliv-icon.is-web {
+  background: color-mix(in srgb, #3a608f 13%, var(--panel));
+  color: #3a608f;
+}
+[data-theme="night"] .nf-deliv-icon.is-video { background: rgba(232, 118, 92, 0.18); color: #f59c87; }
+[data-theme="night"] .nf-deliv-icon.is-image { background: rgba(74, 184, 148, 0.16); color: #7cd8ba; }
+[data-theme="night"] .nf-deliv-icon.is-audio { background: rgba(214, 152, 86, 0.18); color: #e8b67d; }
+[data-theme="night"] .nf-deliv-icon.is-web { background: rgba(91, 145, 224, 0.18); color: #8cb7f4; }
 .nf-deliv-info { flex: 1; min-width: 0; }
 .nf-deliv-title { font-size: 13px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nf-deliv-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
@@ -538,8 +558,9 @@ button.nf-trow:disabled { cursor: default; opacity: 1; }
 .nf-deliv-btn:hover { color: var(--ink); background: var(--pale); }
 .nf-deliv-btn.primary { background: var(--ink); color: var(--paper); border-color: var(--ink); font-weight: 500; padding: 0 11px; }
 .nf-deliv-btn.primary:hover { opacity: 0.88; background: var(--ink); color: var(--paper); }
+.nf-deliv-btn.secondary { color: var(--ink); font-weight: 450; padding: 0 9px; }
 
-/* Dialogue-to-Creation Jump Card (partner:* -> work.create) */
+/* Dialogue-to-Creation Jump Card (partner:* -> work.create / work.derive / work.propose) */
 .nf-work-jump-card {
   width: 100%;
   display: flex;
@@ -558,6 +579,38 @@ button.nf-trow:disabled { cursor: default; opacity: 1; }
   border-color: var(--point);
   background: color-mix(in srgb, var(--point-soft) 45%, var(--panel));
   box-shadow: var(--shadow-lift);
+}
+.nf-work-jump-card.is-derive {
+  background: color-mix(in srgb, #3a608f 8%, var(--panel));
+  border-color: color-mix(in srgb, #3a608f 28%, var(--line));
+}
+.nf-work-jump-card.is-derive:hover {
+  border-color: #3a608f;
+  background: color-mix(in srgb, #3a608f 13%, var(--panel));
+}
+.nf-work-jump-card.is-derive .nf-work-jump-ico {
+  background: color-mix(in srgb, #3a608f 14%, var(--panel));
+  color: #3a608f;
+}
+[data-theme="night"] .nf-work-jump-card.is-derive .nf-work-jump-ico {
+  background: rgba(91, 145, 224, 0.18);
+  color: #8cb7f4;
+}
+.nf-work-jump-card.is-proposal {
+  background: color-mix(in srgb, #a36a2c 9%, var(--panel));
+  border-color: color-mix(in srgb, #a36a2c 30%, var(--line));
+}
+.nf-work-jump-card.is-proposal:hover {
+  border-color: #a36a2c;
+  background: color-mix(in srgb, #a36a2c 14%, var(--panel));
+}
+.nf-work-jump-card.is-proposal .nf-work-jump-ico {
+  background: color-mix(in srgb, #a36a2c 15%, var(--panel));
+  color: #9b6326;
+}
+[data-theme="night"] .nf-work-jump-card.is-proposal .nf-work-jump-ico {
+  background: rgba(214, 152, 86, 0.18);
+  color: #e8b67d;
 }
 .nf-work-jump-ico {
   width: 34px;

@@ -18,13 +18,18 @@ export const magpieModels = [
 ]
 export const magpieFlash = 'deepseek/deepseek-flash'
 
+export type ReasoningEffortLevel = 'off' | 'low' | 'medium' | 'high'
+
 export interface ModelMeta {
   id: string
   provider: string
   label: string
   shortLabel: string
   family: 'deepseek' | 'gemini'
+  brand?: string
   reasoning: boolean
+  /** Exact reasoning effort levels officially supported by this model (empty = non-reasoning model). */
+  reasoningLevels: ReasoningEffortLevel[]
   vision: boolean
   /** Maximum total context window in tokens (e.g. 1_048_576 for 1M, 131_072 for legacy 128K). */
   contextWindow: number
@@ -33,20 +38,23 @@ export interface ModelMeta {
   note: string
 }
 
+const DS_EFFORTS: ReasoningEffortLevel[] = ['off', 'low', 'medium', 'high']
+const GEMINI_PRO_EFFORTS: ReasoningEffortLevel[] = ['low', 'medium', 'high']
+
 export const MODEL_CATALOG: ModelMeta[] = [
   // Magpie gateway models (DeepSeek V4 & Gemini 3.1/4 all support 1M native context)
-  {id: 'deepseek/deepseek-flash', provider: 'magpie', label: 'DeepSeek V4.1 Flash', shortLabel: 'V4.1 Flash', family: 'deepseek', reasoning: true, vision: true, contextWindow: 1_048_576, maxOutputTokens: 32_768, note: '默认主力 · 1M 超长上下文'},
-  {id: 'deepseek/deepseek-v4-pro', provider: 'magpie', label: 'DeepSeek V4 Pro', shortLabel: 'V4 Pro', family: 'deepseek', reasoning: true, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '深度推理 · 1M 超长上下文'},
-  {id: 'google/models/gemini-4-neon', provider: 'magpie', label: 'Gemini 4 Neon', shortLabel: 'Gemini Neon', family: 'gemini', reasoning: true, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '均衡旗舰 · 1M 超长上下文'},
-  {id: 'google/models/gemini-4-hydrogen', provider: 'magpie', label: 'Gemini 4 Hydrogen', shortLabel: 'Gemini Hydrogen', family: 'gemini', reasoning: true, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '轻量极速 · 1M 超长上下文'},
-  {id: 'google/models/gemini-4-carbon', provider: 'magpie', label: 'Gemini 4 Carbon', shortLabel: 'Gemini Carbon', family: 'gemini', reasoning: true, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '高智推理 · 1M 超长上下文'},
-  {id: 'google/models/gemini-3.1-pro-preview', provider: 'magpie', label: 'Gemini 3.1 Pro', shortLabel: 'Gemini 3.1 Pro', family: 'gemini', reasoning: true, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '长文研究 · 1M 超长上下文'},
+  {id: 'deepseek/deepseek-flash', provider: 'magpie', label: 'DeepSeek V4.1 Flash', shortLabel: 'V4.1 Flash', family: 'deepseek', brand: 'deepseek', reasoning: true, reasoningLevels: DS_EFFORTS, vision: true, contextWindow: 1_048_576, maxOutputTokens: 32_768, note: '默认主力'},
+  {id: 'deepseek/deepseek-v4-pro', provider: 'magpie', label: 'DeepSeek V4 Pro', shortLabel: 'V4 Pro', family: 'deepseek', brand: 'deepseek', reasoning: true, reasoningLevels: DS_EFFORTS, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '深度推理'},
+  {id: 'google/models/gemini-4-neon', provider: 'magpie', label: 'Gemini 4 Neon', shortLabel: 'Gemini Neon', family: 'gemini', brand: 'gemini', reasoning: true, reasoningLevels: GEMINI_PRO_EFFORTS, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '均衡旗舰'},
+  {id: 'google/models/gemini-4-hydrogen', provider: 'magpie', label: 'Gemini 4 Hydrogen', shortLabel: 'Gemini Hydrogen', family: 'gemini', brand: 'gemini', reasoning: true, reasoningLevels: GEMINI_PRO_EFFORTS, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '轻量极速'},
+  {id: 'google/models/gemini-4-carbon', provider: 'magpie', label: 'Gemini 4 Carbon', shortLabel: 'Gemini Carbon', family: 'gemini', brand: 'gemini', reasoning: true, reasoningLevels: GEMINI_PRO_EFFORTS, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '高智推理'},
+  {id: 'google/models/gemini-3.1-pro-preview', provider: 'magpie', label: 'Gemini 3.1 Pro', shortLabel: 'Gemini 3.1 Pro', family: 'gemini', brand: 'gemini', reasoning: true, reasoningLevels: GEMINI_PRO_EFFORTS, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '长文研究'},
   // Official direct models
-  {id: 'deepseek-flash', provider: 'deepseek', label: 'DeepSeek Flash (直连)', shortLabel: 'DS Flash', family: 'deepseek', reasoning: true, vision: true, contextWindow: 1_048_576, maxOutputTokens: 32_768, note: '官方直连 · 1M 超长上下文'},
-  {id: 'deepseek-v4-pro', provider: 'deepseek', label: 'DeepSeek V4 Pro (直连)', shortLabel: 'DS V4 Pro', family: 'deepseek', reasoning: true, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '官方直连 · 1M 超长上下文'},
-  {id: 'gemini-2.5-flash', provider: 'gemini', label: 'Gemini 2.5 Flash (直连)', shortLabel: 'Gemini 2.5', family: 'gemini', reasoning: true, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '官方直连 · 1M 超长上下文'},
-  {id: 'gemini-2.5-pro', provider: 'gemini', label: 'Gemini 2.5 Pro (直连)', shortLabel: 'Gemini 2.5 Pro', family: 'gemini', reasoning: true, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '官方直连 · 1M 超长上下文'},
-  {id: 'gemini-3.1-pro-preview', provider: 'gemini', label: 'Gemini 3.1 Pro (直连)', shortLabel: 'Gemini 3.1 Pro', family: 'gemini', reasoning: true, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '官方直连 · 1M 超长上下文'},
+  {id: 'deepseek-flash', provider: 'deepseek', label: 'DeepSeek Flash (直连)', shortLabel: 'DS Flash', family: 'deepseek', brand: 'deepseek', reasoning: true, reasoningLevels: DS_EFFORTS, vision: true, contextWindow: 1_048_576, maxOutputTokens: 32_768, note: '官方直连'},
+  {id: 'deepseek-v4-pro', provider: 'deepseek', label: 'DeepSeek V4 Pro (直连)', shortLabel: 'DS V4 Pro', family: 'deepseek', brand: 'deepseek', reasoning: true, reasoningLevels: DS_EFFORTS, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '官方直连'},
+  {id: 'gemini-2.5-flash', provider: 'gemini', label: 'Gemini 2.5 Flash (直连)', shortLabel: 'Gemini 2.5', family: 'gemini', brand: 'gemini', reasoning: true, reasoningLevels: DS_EFFORTS, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '官方直连'},
+  {id: 'gemini-2.5-pro', provider: 'gemini', label: 'Gemini 2.5 Pro (直连)', shortLabel: 'Gemini 2.5 Pro', family: 'gemini', brand: 'gemini', reasoning: true, reasoningLevels: GEMINI_PRO_EFFORTS, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '官方直连'},
+  {id: 'gemini-3.1-pro-preview', provider: 'gemini', label: 'Gemini 3.1 Pro (直连)', shortLabel: 'Gemini 3.1 Pro', family: 'gemini', brand: 'gemini', reasoning: true, reasoningLevels: GEMINI_PRO_EFFORTS, vision: true, contextWindow: 1_048_576, maxOutputTokens: 65_536, note: '官方直连'},
 ]
 
 export const MAGPIE_CATALOG: ModelMeta[] = MODEL_CATALOG.filter(m => m.provider === 'magpie')
@@ -93,6 +101,35 @@ function isLegacy128kModel(id: string): boolean {
   return /(?:^|\/)(?:deepseek-chat|deepseek-reasoner|deepseek-v3(?:\.\d+)?)/i.test(id)
 }
 
+function inferModelBrand(id: string, providerId?: string): string {
+  const s = `${providerId || ''} ${id}`.toLowerCase()
+  if (s.includes('deepseek')) return 'deepseek'
+  if (s.includes('gemini') || s.includes('google')) return 'gemini'
+  if (s.includes('openai') || s.includes('gpt') || /\bo[134]\b/.test(s)) return 'openai'
+  if (s.includes('claude') || s.includes('anthropic')) return 'claude'
+  if (s.includes('qwen')) return 'qwen'
+  if (s.includes('kimi') || s.includes('moonshot')) return 'kimi'
+  if (s.includes('minimax')) return 'minimax'
+  if (s.includes('ollama')) return 'ollama'
+  return 'custom'
+}
+
+function inferReasoningLevels(id: string, providerId?: string): ReasoningEffortLevel[] {
+  const s = id.toLowerCase()
+  // Known non-reasoning models
+  if (/(?:^|\/)(?:deepseek-chat|gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-3\.5|gemini-1\.5|gemini-2\.0-flash(?!-thinking))/i.test(s)) {
+    return []
+  }
+  if (/deepseek/i.test(s)) return DS_EFFORTS
+  if (/gemini/i.test(s) || providerId === 'gemini') {
+    return /2\.5-flash/i.test(s) ? DS_EFFORTS : GEMINI_PRO_EFFORTS
+  }
+  if (/(?:^|\/)(?:o1|o3|o4|gpt-5|gpt-6|claude-(?:3\.7|4)|qwen3|qwq|r1)/i.test(s)) {
+    return GEMINI_PRO_EFFORTS
+  }
+  return []
+}
+
 export interface ContextBudgetProfile extends ModelMeta {
   /** Stage-1 soft tool-output pruning threshold (~55% of context window). */
   softPruneTokens: number
@@ -117,6 +154,7 @@ export function resolveModelProfile(modelId?: string, providerId?: string): Cont
   const effectiveWin = providerWin ?? dynamicWin
   const shortFallback = id ? id.split('/').pop() || id : (isGemini ? 'Gemini' : 'DeepSeek')
   const effectiveProvider = providerId || hit?.provider || 'magpie'
+  const inferredLevels = inferReasoningLevels(id, providerId)
   const base: ModelMeta = hit
     ? {
         ...hit,
@@ -129,11 +167,13 @@ export function resolveModelProfile(modelId?: string, providerId?: string): Cont
         label: id || (isGemini ? 'Gemini' : 'DeepSeek'),
         shortLabel: shortFallback,
         family: isGemini ? 'gemini' : 'deepseek',
-        reasoning: true,
+        brand: inferModelBrand(id, providerId),
+        reasoning: inferredLevels.length > 0,
+        reasoningLevels: inferredLevels,
         vision: true,
         contextWindow: effectiveWin || fallbackWindow,
         maxOutputTokens: legacy128k ? 16_384 : (isGemini ? 65_536 : 32_768),
-        note: (effectiveWin || fallbackWindow) >= 500_000 ? '1M 超长上下文' : `${Math.round((effectiveWin || fallbackWindow) / 1024)}K 上下文`,
+        note: (effectiveWin || fallbackWindow) >= 500_000 ? '1M 上下文' : `${Math.round((effectiveWin || fallbackWindow) / 1024)}K 上下文`,
       }
   const win = base.contextWindow
   const isMillion = win >= 500_000
@@ -164,17 +204,20 @@ export async function magpieStatus() {
       if (!magpieModels.includes(id) && /^(?:deepseek|google)\//i.test(id)) {
         const isGem = /^google\//i.test(id)
         const win = gwWin || (isLegacy128kModel(id) ? 131_072 : 1_048_576)
+        const dynLevels = inferReasoningLevels(id, 'magpie')
         extraCatalog.push({
           id,
           provider: 'magpie',
           label: String(entry?.display_name || id.split('/').pop() || id),
           shortLabel: String(entry?.display_name || id.split('/').pop() || id).slice(0, 18),
           family: isGem ? 'gemini' : 'deepseek',
-          reasoning: true,
+          brand: inferModelBrand(id, 'magpie'),
+          reasoning: dynLevels.length > 0,
+          reasoningLevels: dynLevels,
           vision: true,
           contextWindow: win,
           maxOutputTokens: win >= 500_000 ? 65_536 : 16_384,
-          note: win >= 500_000 ? '网关同步 · 1M 超长上下文' : `网关同步 · ${Math.round(win / 1024)}K 上下文`,
+          note: '网关同步',
         })
       }
     }

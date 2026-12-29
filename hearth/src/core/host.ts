@@ -101,12 +101,14 @@ export class Host extends Service {
         clearTimeout(w.timer)
         this.waiting.delete(id)
         this.ctx.rpc.notify('interaction/resolved', {id, kind, answer})
+        this.ctx.emit('host/interaction-resolved' as any, {id, kind, payload: w.payload, answer})
         resolve(answer)
       }
       const timer = setTimeout(() => finish(null), this.config.interactionTimeoutMs)
       this.waiting.set(id, {kind, payload, resolve: finish, timer})
       signal?.addEventListener('abort', () => finish(null), {once: true})
       this.ctx.rpc.notify('interaction/requested', {id, kind, ...payload})
+      this.ctx.emit('host/interaction-requested' as any, {id, kind, payload})
     })
   }
 

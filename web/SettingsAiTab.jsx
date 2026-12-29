@@ -108,8 +108,6 @@ const AI_TAB_STYLES = `
   background: var(--panel);
   border: 1px solid var(--line-soft);
   box-shadow: 0 1px 2px rgba(20, 22, 32, 0.025);
-  position: sticky;
-  top: 0;
 }
 .nf-ai-side-label {
   padding: 4px 8px 3px;
@@ -1041,7 +1039,7 @@ export function SettingsAiTab({
   return (
     <>
       <style>{AI_TAB_STYLES}</style>
-      <h2 className="nf-sec-title">模型供应商</h2>
+      <h2 className="nf-sec-title">模型</h2>
 
       <UnderlineTabs
         ariaLabel="模型供应商视图切换"

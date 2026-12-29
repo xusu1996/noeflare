@@ -52,6 +52,55 @@ export interface RouteOverride {
   model?: string
 }
 
+export interface InboxSettings {
+  openBehavior: 'origin' | 'compact'
+  aiGrouping: boolean
+  muteNotifications: boolean
+  notifyOnDecision: boolean
+  notifyOnErrorOrPlugin: boolean
+  autoFoldNormalRoutine: boolean
+  autoArchiveOnComplete: boolean
+  autoDismissReadFyi: boolean
+  autoTidyStale: boolean
+  autoTidyDays: number
+}
+
+export const DEFAULT_INBOX_SETTINGS: InboxSettings = {
+  openBehavior: 'origin',
+  aiGrouping: false,
+  muteNotifications: false,
+  notifyOnDecision: true,
+  notifyOnErrorOrPlugin: true,
+  autoFoldNormalRoutine: true,
+  autoArchiveOnComplete: true,
+  autoDismissReadFyi: true,
+  autoTidyStale: true,
+  autoTidyDays: 3,
+}
+
+export function normalizeInboxSettings(raw: unknown, base: InboxSettings = DEFAULT_INBOX_SETTINGS): InboxSettings {
+  const s = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? (raw as any) : {}
+  const days = Number(s.autoTidyDays)
+  return {
+    openBehavior: s.openBehavior === 'compact' ? 'compact' : (s.openBehavior === 'origin' ? 'origin' : base.openBehavior),
+    aiGrouping: typeof s.aiGrouping === 'boolean' ? s.aiGrouping : base.aiGrouping,
+    muteNotifications: typeof s.muteNotifications === 'boolean' ? s.muteNotifications : base.muteNotifications,
+    notifyOnDecision: typeof s.notifyOnDecision === 'boolean' ? s.notifyOnDecision : base.notifyOnDecision,
+    notifyOnErrorOrPlugin: typeof s.notifyOnErrorOrPlugin === 'boolean' ? s.notifyOnErrorOrPlugin : base.notifyOnErrorOrPlugin,
+    autoFoldNormalRoutine: typeof s.autoFoldNormalRoutine === 'boolean' ? s.autoFoldNormalRoutine : base.autoFoldNormalRoutine,
+    autoArchiveOnComplete: typeof s.autoArchiveOnComplete === 'boolean' ? s.autoArchiveOnComplete : base.autoArchiveOnComplete,
+    autoDismissReadFyi: typeof s.autoDismissReadFyi === 'boolean' ? s.autoDismissReadFyi : base.autoDismissReadFyi,
+    autoTidyStale: typeof s.autoTidyStale === 'boolean' ? s.autoTidyStale : base.autoTidyStale,
+    autoTidyDays: Number.isFinite(days) && days >= 1 && days <= 90 ? Math.round(days) : base.autoTidyDays,
+  }
+}
+
+export interface WorkspaceEntry {
+  path: string
+  name: string
+  addedAt: number
+}
+
 export interface KernelSettings {
   schema: 3
   policy: PolicyPreset
@@ -74,6 +123,8 @@ export interface KernelSettings {
   subagentRoutes?: Record<string, RouteOverride | null>
   maxConcurrentLlm?: number
   permissions: KernelPermissions
+  inbox: InboxSettings
+  workspaces: WorkspaceEntry[]
   customProvider: CustomProviderConfig
   customProviders: CustomProviderItem[]
 }
@@ -92,6 +143,25 @@ const RESERVED_PROVIDER_IDS = new Set(['magpie', 'deepseek', 'gemini', 'offline'
 function normalizeStringList(val: unknown): string[] {
   if (!Array.isArray(val)) return []
   return [...new Set(val.map(x => String(x || '').trim()).filter(Boolean))]
+}
+
+function normalizeWorkspaces(val: unknown): WorkspaceEntry[] {
+  if (!Array.isArray(val)) return []
+  const seen = new Set<string>()
+  const out: WorkspaceEntry[] = []
+  for (const raw of val) {
+    if (!raw || typeof raw !== 'object') continue
+    const path = String((raw as any).path || '').trim().replace(/[\\/]+$/, '')
+    if (!path) continue
+    const key = path.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    const fallbackName = path.split(/[\\/]/).filter(Boolean).pop() || path
+    const name = String((raw as any).name || fallbackName).trim().slice(0, 80) || fallbackName
+    const addedAt = Number((raw as any).addedAt) || Date.now()
+    out.push({path, name, addedAt})
+  }
+  return out
 }
 
 const SUBAGENT_ROUTE_ALIASES: Record<string, string> = {
@@ -194,7 +264,7 @@ const DEFAULT_PERMISSIONS: KernelPermissions = {
 
 const DEFAULTS: KernelSettings = {
   schema: 3,
-  policy: 'suggest',
+  policy: 'draft',
   workMode: 'subagent',
   provider: 'magpie',
   model: 'deepseek/deepseek-flash',
@@ -210,6 +280,8 @@ const DEFAULTS: KernelSettings = {
   subagentRoutes: {},
   maxConcurrentLlm: 6,
   permissions: DEFAULT_PERMISSIONS,
+  inbox: DEFAULT_INBOX_SETTINGS,
+  workspaces: [],
   customProvider: DEFAULT_CUSTOM_PROVIDER,
   customProviders: [],
 }
@@ -282,6 +354,8 @@ export class Settings extends Service {
         maxConcurrentLlm: normalizeMaxConcurrentLlm(saved.maxConcurrentLlm ?? this.defaults.maxConcurrentLlm, 6),
         customProvider,
         customProviders,
+        inbox: normalizeInboxSettings(saved.inbox, this.defaults.inbox || DEFAULT_INBOX_SETTINGS),
+        workspaces: normalizeWorkspaces(saved.workspaces),
         permissions: {
           ...DEFAULT_PERMISSIONS,
           ...(this.defaults.permissions || {}),
@@ -367,6 +441,10 @@ export class Settings extends Service {
         }
         next.maxConcurrentLlm = Math.round(c)
       }
+      if (patch.workspaces !== undefined) {
+        if (!Array.isArray(patch.workspaces)) fail('E_INVALID', 'workspaces 必须是数组')
+        next.workspaces = normalizeWorkspaces(patch.workspaces)
+      }
       if (patch.permissions !== undefined && typeof patch.permissions === 'object') {
         const merged = {...next.permissions}
         const p = patch.permissions as any
@@ -381,6 +459,9 @@ export class Settings extends Service {
           merged.allowFuelSearch = p.allowFuelSearch
         }
         next.permissions = merged
+      }
+      if (patch.inbox !== undefined && typeof patch.inbox === 'object') {
+        next.inbox = normalizeInboxSettings(patch.inbox, next.inbox || DEFAULT_INBOX_SETTINGS)
       }
       if (patch.customProviders !== undefined) {
         if (!Array.isArray(patch.customProviders)) fail('E_INVALID', 'customProviders 必须是数组')

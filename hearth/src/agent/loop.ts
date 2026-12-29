@@ -4,9 +4,9 @@ import {tmpdir} from 'node:os'
 import {dirname, join} from 'node:path'
 import {fail, toHearthError, HearthError} from '../core/errors.ts'
 import {shortId, now, truncate} from '../core/util.ts'
-import {estimateTokens, type ChatMessage, type SessionEvent, type ToolCall, type Usage} from '../session/store.ts'
+import {estimateTokens, normalizeEngineId, type ChatMessage, type EngineId, type SessionEvent, type ToolCall, type Usage} from '../session/store.ts'
 import {isPartnerSpaceId} from '../domain/spaces.ts'
-import {findPartnerProfile} from '../plugins/partners.ts'
+import {findPartnerProfile, isToolAllowedByPartnerGroups, type PartnerProfile} from '../plugins/partners.ts'
 import {resolveModelProfile} from './deepseek.ts'
 import type {Route, LlmResponse} from './llm.ts'
 import type {PolicyPreset, ToolContext, ToolOutcome} from './tools.ts'
@@ -231,6 +231,7 @@ export interface RunInput {
   selection?: {blockIds: string[]}
   attachments?: string[]
   images?: ImageAttachment[]
+  engineId?: EngineId
   route?: Route
   reasoningEffort?: ReasoningEffort
   policy?: PolicyPreset
@@ -255,6 +256,7 @@ interface ActiveRun {
   sessionId: string
   controller: AbortController
   startedAt: number
+  engineId?: EngineId
   route?: Route
   workMode?: WorkMode
   done: Promise<RunResult>
@@ -328,7 +330,7 @@ export class Agent extends Service {
   }
 
   active() {
-    return [...this.runs.values()].map(r => ({runId: r.id, spaceId: r.spaceId, sessionId: r.sessionId, startedAt: r.startedAt}))
+    return [...this.runs.values()].map(r => ({runId: r.id, spaceId: r.spaceId, sessionId: r.sessionId, startedAt: r.startedAt, engineId: r.engineId || 'hearth-native'}))
   }
 
   async start(input: RunInput) {
@@ -339,15 +341,30 @@ export class Agent extends Service {
     if (this.bySession.has(input.sessionId)) fail('E_BUSY', '这个对话正在进行中，请等待或先停止')
     const session = await this.ctx.sessions.read(input.spaceId, input.sessionId)
     const space = await this.ctx.spaces.get(input.spaceId)
+    const sessionMeta = this.ctx.sessions.resolveMeta(session)
+    let effectiveEngineId: EngineId = input.engineId
+      ? normalizeEngineId(input.engineId)
+      : (sessionMeta.engineId || 'hearth-native')
+    if (!input.engineId && !sessionMeta.engineId && isPartnerSpaceId(input.spaceId)) {
+      const pRoot = await this.ctx.spaces.root(input.spaceId).catch(() => '')
+      if (pRoot) {
+        const partner = await findPartnerProfile(dirname(pRoot), input.spaceId.slice(8)).catch(() => null)
+        if (partner?.engineId) effectiveEngineId = normalizeEngineId(partner.engineId)
+      }
+    }
     const id = shortId('run')
     const controller = new AbortController()
     this.bySession.set(input.sessionId, id)
-    const run: ActiveRun = {id, spaceId: input.spaceId, sessionId: input.sessionId, controller, startedAt: now(), done: null as any}
+    const run: ActiveRun = {id, spaceId: input.spaceId, sessionId: input.sessionId, controller, startedAt: now(), engineId: effectiveEngineId, done: null as any}
     const targetWorkId = input.activeWorkId !== undefined ? (input.activeWorkId || null) : session.header.workId
-    run.done = this.loop(run, input, targetWorkId, space.name)
+    const enginesSvc = this.ctx.get('engines' as any, true) as any
+    const execPromise = (effectiveEngineId !== 'hearth-native' && enginesSvc?.runExternalTurn)
+      ? enginesSvc.runExternalTurn(run, input, effectiveEngineId)
+      : this.loop(run, input, targetWorkId, space.name)
+    run.done = execPromise
       .finally(() => { this.runs.delete(id); this.bySession.delete(input.sessionId) })
     this.runs.set(id, run)
-    return {runId: id}
+    return {runId: id, engineId: effectiveEngineId}
   }
 
   wait(runId: string) {
@@ -760,11 +777,12 @@ export class Agent extends Service {
     const workMode: WorkMode = resolveEffectiveWorkMode(input.workMode, input.text, settings.workMode)
     run.workMode = workMode
     let route: Route = input.route || {provider: settings.provider, model: settings.model}
-    if (!input.route && isPartnerSpaceId(spaceId)) {
+    let loadedPartner: PartnerProfile | null = null
+    if (isPartnerSpaceId(spaceId)) {
       const pRoot = await this.ctx.spaces.root(spaceId).catch(() => '')
       if (pRoot) {
-        const partner = await findPartnerProfile(dirname(pRoot), spaceId.slice(8)).catch(() => null)
-        const pRoute = partner?.route
+        loadedPartner = await findPartnerProfile(dirname(pRoot), spaceId.slice(8)).catch(() => null)
+        const pRoute = !input.route ? loadedPartner?.route : null
         if (pRoute && (pRoute.provider || pRoute.model)) {
           const candidate: Route = {
             provider: pRoute.provider || settings.provider,
@@ -826,7 +844,10 @@ export class Agent extends Service {
           if (ids.length) selection = {workId, blockIds: ids, version: doc.version}
         }
       }
-      const reasoningEffort = input.reasoningEffort || settings.reasoningEffort || 'medium'
+      const partnerEffort = loadedPartner?.reasoningEffort && loadedPartner.reasoningEffort !== 'inherit'
+        ? loadedPartner.reasoningEffort
+        : undefined
+      const reasoningEffort = input.reasoningEffort || partnerEffort || settings.reasoningEffort || 'medium'
       const rc: RunContext = {
         spaceId, spaceName, workId, workTitle, workKind, workUpdatedAt, sessionId, policy, workMode, selection,
         modelId: resolvedRoute.model, contextWindow: profile.contextWindow,
@@ -974,8 +995,11 @@ export class Agent extends Service {
           pendingReminders = []
         }
 
-        const allowedMainTools = workMode === 'chat'
-          ? this.ctx.tools.list().filter(t => t.name !== 'subagent.research').map(t => t.name)
+        const hasPartnerToolFilter = Boolean(loadedPartner?.disabledToolGroups?.length)
+        const allowedMainTools = (workMode === 'chat' || hasPartnerToolFilter)
+          ? this.ctx.tools.list()
+              .filter(t => (workMode !== 'chat' || t.name !== 'subagent.research') && isToolAllowedByPartnerGroups(t.name, loadedPartner?.disabledToolGroups))
+              .map(t => t.name)
           : undefined
         const tools = this.ctx.tools.specs(tctx, allowedMainTools)
         this.ctx.emit('agent/before-model', {runId: run.id, spaceId, sessionId, step, route, messages})

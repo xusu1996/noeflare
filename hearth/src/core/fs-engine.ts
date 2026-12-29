@@ -67,7 +67,7 @@ function isSecretPath(realTarget: string): boolean {
   if (/^\.(env(\..+)?|ssh|aws|gnupg|npmrc|netrc)$/i.test(base)) return true
   if (/^id_(rsa|ed25519|ecdsa)/i.test(base)) return true
   for (const part of parts) {
-    if (part === '.noeflare') return true
+    if (part === '.susie' || part === '.noeflare') return true
     if (/^\.(ssh|aws|gnupg)$/i.test(part)) return true
   }
   if (/Library[\\/]Keychains(?:[\\/]|$)/i.test(realTarget)) return true

@@ -7,6 +7,7 @@ import { run, toast } from './ui.js'
 
 export function useWorkbenchShortcuts({
   modeRef,
+  settingsOpenRef,
   activeWorkRef,
   currentSpaceId,
   setMode,
@@ -32,6 +33,9 @@ export function useWorkbenchShortcuts({
   onConfirmOverview,
   onCloseOverview,
   overviewOpenRef,
+  zenModeRef,
+  onToggleZen,
+  onExitZen,
 }) {
   useEffect(() => {
     const onOpenSettings = e => openSettings(typeof e.detail === 'string' ? e.detail : 'general')
@@ -88,7 +92,6 @@ export function useWorkbenchShortcuts({
         setActiveBoundSessionId(null)
         setSessionSheetOpen(false)
         setCorpusOpen(false)
-        if (modeRef.current === 'work') openWorksGallery('')
       }
     }
     const onArtifactDeleted = () => {
@@ -148,10 +151,20 @@ export function useWorkbenchShortcuts({
     const onKey = e => {
       if (e.isComposing || e.defaultPrevented) return
       if ((e.metaKey || e.ctrlKey || e.altKey || e.key === 'Escape') && document.querySelector('[data-nf-dialog-open="true"], dialog[open]')) return
-      if (e.key === 'Escape' && modeRef.current === 'settings') { closeSettings(); return }
+      if (e.key === 'Escape' && (settingsOpenRef?.current || modeRef.current === 'settings')) { closeSettings(); return }
       if (e.key === 'Escape' && modeRef.current === 'work' && overviewOpenRef?.current) {
         e.preventDefault()
         onCloseOverview?.()
+        return
+      }
+      if (e.key === 'Escape' && modeRef.current === 'work' && zenModeRef?.current) {
+        e.preventDefault()
+        onExitZen?.()
+        return
+      }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f' && modeRef.current === 'work' && activeWorkRef.current?.workId) {
+        e.preventDefault()
+        onToggleZen?.()
         return
       }
       if (e.key === 'Enter' && modeRef.current === 'work' && overviewOpenRef?.current && !document.querySelector('[data-nf-dialog-open="true"], dialog[open]')) {

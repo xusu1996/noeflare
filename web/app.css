@@ -77,7 +77,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .soft { background: var(--pale); color: var(--ink); }
 .soft:hover { background: var(--line); }
 
-/* ---------------- Top-Level Two-Part Shell ---------------- */
+/* ---------------- Top-Level Base Shell + Floating Sheets ---------------- */
 #root {
   flex: 1;
   display: flex;
@@ -94,41 +94,69 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   width: 100vw;
   height: 100vh;
   overflow: hidden;
-  background: var(--paper);
+  background: var(--shell-bg, var(--sidebar-bg));
 }
 
-/* ---------------- Column 1: Cindy-style Sidebar ---------------- */
+/* ---------------- Secondary Column (Lighter Tonal Step, Managed by AnimatedColumn) ---------------- */
 #sidebarHost {
   width: var(--sidebar-w);
   flex: none;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--sidebar-bg);
+  background: var(--shell-bg, var(--sidebar-bg));
+  border-right: 0;
   position: relative;
   z-index: 5;
   overflow: hidden;
 }
-body.sidebar-closed #sidebarHost {
-  display: none !important;
-}
-body.mode-settings #sidebarHost,
-body.mode-settings #sideResizer,
-body.mode-settings #chatResizer,
-body.mode-gallery #chatResizer {
+body.mode-hub #sidebarHost,
+body.mode-hub #sideResizer,
+body.mode-hub #mainArea {
   display: none !important;
 }
 
+/* Zen Focus Mode (`mode === 'work'` + Focus button / ⇧⌘F / Esc) */
+body.mode-zen .nf-left-rail,
+body.mode-zen #sidebarHost,
+body.mode-zen #sideResizer,
+body.mode-zen #rightInspectorSheet,
+body.mode-zen #rightInspectorResizer,
+body.mode-zen .nf-right-rail {
+  display: none !important;
+}
+body.mode-zen #mainArea {
+  margin: 0 !important;
+  border-radius: 0 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+body.platform-darwin.mode-zen .nf-work-topbar {
+  padding-left: 78px;
+}
 
-/* ---------------- Main Area: Codex Top Tab Strip + Fluid Stage ---------------- */
+/* ---------------- Main Area: Floating Rounded White Canvas Sheet ---------------- */
 #mainArea {
   flex: 1;
-  min-width: 0;
+  min-width: 340px;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--paper);
+  background: var(--sheet-bg, var(--panel));
+  margin: 8px 0;
+  border-radius: var(--sheet-radius, 14px);
+  border: 1px solid var(--sheet-border, var(--line));
+  box-shadow: var(--sheet-shadow, 0 2px 10px rgba(20, 20, 18, 0.045));
+}
+#mainArea .noe-pane,
+#mainArea #gallerySlot,
+#mainArea #rightArea,
+#mainArea #studio {
+  background: var(--sheet-bg, var(--panel));
+}
+body.sidebar-closed #mainArea {
+  margin-left: 8px;
 }
 
 
@@ -157,7 +185,6 @@ body.mode-partner.chat-collapsed #rightArea {
   width: auto !important;
 }
 body.mode-gallery #centerHost,
-body.mode-gallery #chatResizer,
 body.mode-gallery #rightArea {
   display: none !important;
 }
@@ -171,7 +198,7 @@ body.platform-darwin.sidebar-closed .nf-ed-floatbar {
   left: 16px !important;
 }
 body.platform-darwin.sidebar-closed .nf-work-topbar {
-  padding-left: 78px;
+  padding-left: 14px;
 }
 .nf-partner-head-avatar {
   width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
@@ -186,26 +213,18 @@ body.platform-darwin.sidebar-closed .nf-work-topbar {
   margin: -6px 0 18px; font-size: 13px; color: var(--muted); text-align: center;
 }
 
-/* AI Chat Pane (Owns its own independent 44px top header) */
+/* AI Chat Pane (Always flex: 1 inside the Floating Center Sheet) */
 #centerHost {
-  width: var(--chat-w);
-  min-width: 220px;
-  flex: none;
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--paper);
+  background: var(--sheet-bg, var(--panel));
   position: relative;
   overflow: hidden;
 }
 body.chat-collapsed #centerHost {
-  display: none !important;
-}
-body.mode-chat.right-collapsed #centerHost {
-  flex: 1 !important;
-  width: auto !important;
-}
-body.mode-chat.right-collapsed #rightArea {
   display: none !important;
 }
 
@@ -253,6 +272,7 @@ body.mode-chat.right-collapsed #rightArea {
 
 /* Right stage slot visibility (`work` | `partner-dock` | `web` | `artifact` | `none`) */
 body[data-right="work"] #studio { display: flex; }
+body.studio-empty #studio { display: none !important; }
 body[data-right="work"] #browserSlot,
 body[data-right="work"] #artifactSlot { display: none; }
 
@@ -314,57 +334,39 @@ body.nf-resizing webview { pointer-events: none !important; }
 body.platform-darwin .nf-side-top { padding-left: 76px; }
 
 .col-resizer {
-  width: 9px; margin: 0 -4px; z-index: 22;
+  width: 8px; margin: 8px 0; z-index: 22;
   cursor: col-resize; position: relative; flex: none;
   background: transparent; touch-action: none;
 }
 .col-resizer::after {
-  content: ""; position: absolute; top: 0; bottom: 0; left: 4px; width: 1px;
-  background: var(--line-soft); transition: background-color var(--dur-fast), width var(--dur-fast);
+  content: ""; position: absolute; top: 14px; bottom: 14px; left: 3px; width: 2px;
+  border-radius: 2px;
+  background: transparent; transition: background-color var(--dur-fast), width var(--dur-fast);
 }
 .col-resizer:hover::after, .col-resizer.sliding::after {
-  background: color-mix(in srgb, var(--point) 65%, var(--line));
-  width: 2px; left: 3.5px;
+  background: color-mix(in srgb, var(--point) 55%, var(--line));
+  width: 2px; left: 3px;
 }
 .col-resizer.will-collapse::after {
   background: var(--point) !important;
-  width: 3px !important; left: 3px;
+  width: 3px !important; left: 2.5px;
 }
 
-/* Codex-style docked edge sashes: drag collapsed panes right back out! */
+/* Docked edge sash to drag collapsed sidebar right back out */
 body.sidebar-closed:not(.mode-settings) #sideResizer {
-  position: fixed; left: 0; top: 44px; bottom: 0;
+  position: fixed; left: var(--left-rail-w, 68px); top: 44px; bottom: 0;
   width: 7px; margin: 0; z-index: 32; cursor: e-resize;
 }
-body.mode-chat.chat-collapsed:not(.right-collapsed) #chatResizer {
-  position: absolute; left: 0; top: 44px; bottom: 0;
-  width: 7px; margin: 0; z-index: 26; cursor: e-resize;
-}
-body.mode-chat.right-collapsed #chatResizer {
-  position: absolute; right: 0; top: 44px; bottom: 0;
-  width: 7px; margin: 0; z-index: 26; cursor: w-resize;
-}
-body.sidebar-closed:not(.mode-settings) #sideResizer::after,
-body.mode-chat.chat-collapsed:not(.right-collapsed) #chatResizer::after,
-body.mode-chat.right-collapsed #chatResizer::after {
+body.sidebar-closed:not(.mode-settings) #sideResizer::after {
   background: transparent; width: 2.5px; left: 0;
 }
-body.mode-chat.right-collapsed #chatResizer::after {
-  left: auto; right: 0;
-}
 body.sidebar-closed:not(.mode-settings) #sideResizer:hover::after,
-body.sidebar-closed:not(.mode-settings) #sideResizer.sliding::after,
-body.mode-chat.chat-collapsed:not(.right-collapsed) #chatResizer:hover::after,
-body.mode-chat.chat-collapsed:not(.right-collapsed) #chatResizer.sliding::after,
-body.mode-chat.right-collapsed #chatResizer:hover::after,
-body.mode-chat.right-collapsed #chatResizer.sliding::after {
+body.sidebar-closed:not(.mode-settings) #sideResizer.sliding::after {
   background: var(--point);
 }
 
 /* Live snap-collapse preview tint */
-#app[data-collapse-preview="side"] #sidebarHost,
-#app[data-collapse-preview="chat"] #centerHost,
-#app[data-collapse-preview="right"] #rightArea {
+#app[data-collapse-preview="side"] #sidebarHost {
   opacity: 0.36;
 }
 

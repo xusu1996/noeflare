@@ -192,6 +192,7 @@ export class Sandbox extends Service {
         ? uniqueRealPaths(this.ctx.spaces.mountedRoots()).flatMap(p => {
             const reRoot = sbEscape(escapeSeatbeltRegex(p))
             return [
+              `(deny file-write* (subpath "${sbEscape(p)}/.susie"))`,
               `(deny file-write* (subpath "${sbEscape(p)}/.noeflare"))`,
               `(deny file-write* (regex #"^${reRoot}/.*\\.[mM][dD]$"))`,
               `(deny file-write* (regex #"^${reRoot}/.*\\.[mM][aA][rR][kK][dD][oO][wW][nN]$"))`,

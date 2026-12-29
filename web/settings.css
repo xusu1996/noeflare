@@ -1,27 +1,62 @@
-/* NoefLare · Full-Page Settings, Cards, Segmented Control, Toggles & Splash Config */
-/* ---------------- Full-Page Settings View (Cindy Screenshot 8 Style) ---------------- */
-body.mode-settings #app { display: none !important; }
-.nf-settings-page {
+/* NoefLare · Centered Modal Settings Dialog (Mira Screenshot 8 Style) */
+.nf-settings-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 600;
+  z-index: 700;
+  display: grid;
+  place-items: center;
+  background: rgba(15, 15, 14, 0.36);
+  backdrop-filter: blur(2px);
+  padding: 24px;
+  animation: nfFadeIn 150ms ease-out;
+}
+.nf-settings-page {
+  position: relative;
   display: flex;
-  width: 100%;
-  height: 100%;
+  width: min(920px, 92vw);
+  height: min(660px, 86vh);
   min-height: 0;
+  border-radius: 16px;
+  overflow: hidden;
   background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: 0 24px 64px rgba(15, 15, 14, 0.22);
+  animation: nfDialogPop 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes nfFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes nfDialogPop {
+  from { opacity: 0; transform: scale(0.97) translateY(6px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+.nf-settings-close-x {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+  z-index: 10;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+.nf-settings-close-x:hover {
+  background: var(--sidebar-hover);
   color: var(--ink);
 }
 .nf-settings-sidebar {
-  width: 220px;
+  width: 210px;
   flex: none;
   background: var(--sidebar-bg);
   border-right: 1px solid var(--line-soft);
-  padding: 46px 14px 16px;
+  padding: 18px 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  -webkit-app-region: drag;
 }
 .nf-settings-sidebar button, .nf-settings-sidebar label, .nf-settings-sidebar nav { -webkit-app-region: no-drag; }
 .nf-settings-back {
@@ -31,8 +66,8 @@ body.mode-settings #app { display: none !important; }
   height: 32px;
   padding: 0 8px;
   border-radius: 8px;
-  font-size: 18px;
-  font-weight: 500;
+  font-size: 16px;
+  font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--ink);
   text-align: left;
@@ -50,12 +85,29 @@ body.mode-settings #app { display: none !important; }
   border: 1px solid var(--line-soft);
   color: var(--faint);
 }
-.nf-settings-search input { flex: 1; font-size: 13px; color: var(--ink); }
+.nf-settings-search input { flex: 1; font-size: 12.5px; color: var(--ink); }
 .nf-settings-nav {
   display: flex;
   flex-direction: column;
   gap: 2px;
   margin-top: 2px;
+  overflow-y: auto;
+}
+.nf-settings-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nf-settings-nav-group + .nf-settings-nav-group {
+  margin-top: 12px;
+}
+.nf-settings-group-label {
+  padding: 2px 10px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--faint);
+  letter-spacing: 0.02em;
+  user-select: none;
 }
 .nf-settings-nav button {
   height: 34px;
@@ -72,10 +124,9 @@ body.mode-settings #app { display: none !important; }
 }
 .nf-settings-nav button:hover { background: var(--sidebar-hover); color: var(--ink); }
 .nf-settings-nav button[aria-selected="true"] {
-  background: var(--panel);
-  color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
   font-weight: 500;
-  box-shadow: 0 1px 3px rgba(20, 22, 32, 0.05);
 }
 .nf-settings-nav button svg { width: 15px; height: 15px; stroke-width: 1.55; flex: none; }
 .nf-settings-ver {
@@ -86,11 +137,11 @@ body.mode-settings #app { display: none !important; }
 }
 
 .nf-settings-main {
-  --settings-max-w: 820px;
+  --settings-max-w: 680px;
   flex: 1;
   min-width: 0;
   overflow: auto;
-  padding: 44px 48px 72px;
+  padding: 28px 36px 48px;
   -webkit-user-select: text;
   user-select: text;
 }

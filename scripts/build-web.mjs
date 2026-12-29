@@ -26,7 +26,7 @@ const assets = 'assets/NoefLare-Icons'
 const art = (type, state) => read(`${assets}/svg/${type}/ember/noeflare-${type}-ember-${state}.svg`)
 const productCss = [
   'theme', 'library', 'editor', 'noe', 'gallery',
-  'components/reader', 'components/creation', 'app', 'sidebar', 'chat-trace', 'canvas-panes', 'settings', 'overlays'
+  'components/reader', 'components/creation', 'components/shell-rails', 'app', 'sidebar', 'chat-trace', 'canvas-panes', 'settings', 'overlays'
 ]
   .map(n => read(`web/${n}.css`))
   .join('\n') + '\n' + read(`${assets}/css/noeflare-icon-states.css`)

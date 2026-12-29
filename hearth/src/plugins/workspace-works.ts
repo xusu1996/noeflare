@@ -111,6 +111,7 @@ export const workspaceWorksPlugin = {
         if (stage === 'active') delete d.stages[workId]
         else d.stages[workId] = stage
       })
+      if (isWorkbenchSpaceId(spaceId)) ctx.emit('work/workbench-changed' as any, {workId, stage})
       return {ok: true, spaceId, workId, stage}
     }, '更新创作任务分桶状态（待处理/进行中/稍后处理）')
 
@@ -176,6 +177,7 @@ export const workspaceWorksPlugin = {
         body: p.body, parent: p.parent, topic: p.topic,
       })
       if (p.addToDesk !== false) await ctx.spaces.deskUpdate(spaceId, d => { d.items.unshift({workId: doc.id, addedAt: Date.now()}) })
+      if (isWorkbenchSpaceId(spaceId)) ctx.emit('work/workbench-changed' as any, {workId: doc.id})
       return doc
     }, '新建文稿')
     m('work.write', p => ctx.works.write(str(p.spaceId, 'spaceId'), str(p.workId, 'workId'), {body: p.body, meta: p.meta}, {
@@ -572,6 +574,13 @@ export const workspaceWorksPlugin = {
               ...(d.completed || []).filter(r => !(r.targetSpaceId === destSpaceId && r.targetWorkId === delivered.id)),
             ].slice(0, 30)
           }).catch(() => {})
+          ctx.emit('work/completed' as any, {
+            spaceId: WORKBENCH_SPACE_ID,
+            workId: rootId,
+            title: delivered.title,
+            deliveredWorkId: delivered.id,
+            destSpaceId,
+          })
           return {work: delivered, deliveredCount, receipt, removedSessions, removedProposals}
         }
 
@@ -637,6 +646,7 @@ export const workspaceWorksPlugin = {
         ctx.proposals.purgeWork(spaceId, workId).catch(() => {}),
         ctx.works.purgeVersions(spaceId, workId).catch(() => {}),
       ])
+      ctx.emit('work/deleted' as any, {spaceId, workId})
       return res
     }
     m('work.delete', async p => {
@@ -684,8 +694,18 @@ export const workspaceWorksPlugin = {
     // ---- proposals ----
     m('proposal.list', p => ctx.proposals.list(str(p.spaceId, 'spaceId'), {workId: p.workId, status: p.status, sessionId: p.sessionId}), '列出修改建议')
     m('proposal.get', p => ctx.proposals.get(str(p.spaceId, 'spaceId'), str(p.proposalId, 'proposalId')), '读取单条修改建议')
-    m('proposal.accept', p => ctx.proposals.accept(str(p.spaceId, 'spaceId'), str(p.proposalId, 'proposalId')), '采纳修改建议')
-    m('proposal.reject', p => ctx.proposals.reject(str(p.spaceId, 'spaceId'), str(p.proposalId, 'proposalId')), '放弃修改建议')
+    m('proposal.accept', async p => {
+      const pid = str(p.proposalId, 'proposalId')
+      const res = await ctx.proposals.accept(str(p.spaceId, 'spaceId'), pid)
+      ctx.emit('proposal/resolved' as any, {proposalId: pid, decision: 'accepted'})
+      return res
+    }, '采纳修改建议')
+    m('proposal.reject', async p => {
+      const pid = str(p.proposalId, 'proposalId')
+      const res = await ctx.proposals.reject(str(p.spaceId, 'spaceId'), pid)
+      ctx.emit('proposal/resolved' as any, {proposalId: pid, decision: 'rejected'})
+      return res
+    }, '放弃修改建议')
     m('proposal.undo', p => ctx.proposals.undo(str(p.spaceId, 'spaceId'), str(p.proposalId, 'proposalId')), '撤销已采纳的建议')
 
     // ---- agent tools ----

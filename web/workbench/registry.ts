@@ -82,6 +82,16 @@ export interface CommandItem {
   [key: string]: any
 }
 
+export interface RightToolDef {
+  id: string
+  label: string
+  description?: string
+  icon?: any
+  order?: number
+  defaultPinned?: boolean
+  component?: any
+}
+
 export interface UIPluginDef {
   id: string
   name?: string
@@ -90,6 +100,7 @@ export interface UIPluginDef {
   kernelPlugins?: string[]
   nav?: NavItem[]
   sidebarWidgets?: SidebarWidget[]
+  rightTools?: RightToolDef[]
   canvasTabs?: CanvasTabType[]
   canvasDrawers?: CanvasDrawer[]
   fullViews?: FullViewDef[]
@@ -108,6 +119,7 @@ export type RegisteredUIPlugin = Required<
     | 'kernelPlugins'
     | 'nav'
     | 'sidebarWidgets'
+    | 'rightTools'
     | 'canvasTabs'
     | 'canvasDrawers'
     | 'fullViews'
@@ -149,6 +161,7 @@ export function registerUIPlugin(def: UIPluginDef): () => boolean {
     kernelPlugins: [],
     nav: [],
     sidebarWidgets: [],
+    rightTools: [],
     canvasTabs: [],
     canvasDrawers: [],
     fullViews: [],
@@ -175,6 +188,12 @@ export function getNavItems(): Array<NavItem & { pluginId: string }> {
 export function getSidebarWidgets(): Array<SidebarWidget & { pluginId: string }> {
   return getUIPlugins()
     .flatMap(p => (p.sidebarWidgets || []).map(item => ({ ...item, pluginId: p.id })))
+    .sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
+}
+
+export function getRightTools(): Array<RightToolDef & { pluginId: string }> {
+  return getUIPlugins()
+    .flatMap(p => (p.rightTools || []).map(item => ({ ...item, pluginId: p.id })))
     .sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
 }
 

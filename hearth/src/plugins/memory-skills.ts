@@ -18,7 +18,7 @@ const fmtTime = (ms?: number) => {
  */
 export const memorySkillsPlugin = {
   name: 'plugin-memory-skills',
-  inject: ['rpc', 'sessions', 'works', 'agent', 'memory', 'skills', 'proposals', 'prompt', 'tools'],
+  inject: ['rpc', 'sessions', 'spaces', 'works', 'agent', 'memory', 'skills', 'proposals', 'prompt', 'tools'],
   apply(ctx: Context) {
     const m = (name: string, handler: (p: any) => any, description?: string) =>
       ctx.rpc.method(name, handler, {description, plugin: 'plugin-memory-skills'})
@@ -45,10 +45,27 @@ export const memorySkillsPlugin = {
       await ctx.sessions.append(str(p.spaceId, 'spaceId'), str(p.sessionId, 'sessionId'), [{type: 'title', title: str(p.title, 'title').slice(0, 80)}])
       return true
     }, '重命名会话')
+    m('session.pin', p => ctx.sessions.setPinned(str(p.spaceId, 'spaceId'), str(p.sessionId, 'sessionId'), p.pinned !== false), '置顶或取消置顶会话')
     m('session.archive', p => ctx.sessions.archive(str(p.spaceId, 'spaceId'), str(p.sessionId, 'sessionId')), '归档会话')
     m('session.listArchived', p => ctx.sessions.listArchived(str(p.spaceId, 'spaceId')), '列出已归档会话')
     m('session.restore', p => ctx.sessions.restore(str(p.spaceId, 'spaceId'), str(p.sessionId, 'sessionId')), '恢复已归档会话')
+    m('session.delete', p => ctx.sessions.delete(str(p.spaceId, 'spaceId'), str(p.sessionId, 'sessionId')), '彻底删除会话并清理其临时目录')
     m('session.deleteArchived', p => ctx.sessions.deleteArchived(str(p.spaceId, 'spaceId'), str(p.sessionId, 'sessionId')), '彻底删除已归档会话')
+    m('sandbox.stats', () => ctx.spaces.sandboxStats(), '统计各会话临时目录占用空间')
+    m('sandbox.prune', p => ctx.spaces.pruneSandboxes({keepSessionIds: Array.isArray(p?.keepSessionIds) ? p.keepSessionIds : undefined}), '一键清理未挂载会话临时目录')
+    m('sandbox.listFiles', async p => {
+      const spaceId = str(p.spaceId, 'spaceId')
+      const sessionId = str(p.sessionId, 'sessionId')
+      let workspaceMode: 'sandbox' | 'mounted' = 'sandbox'
+      let mountedPath: string | undefined
+      try {
+        const s = await ctx.sessions.read(spaceId, sessionId)
+        const meta = ctx.sessions.resolveMeta(s)
+        workspaceMode = meta.workspaceMode
+        mountedPath = meta.mountedPath
+      } catch { /* fallback to sandbox */ }
+      return ctx.spaces.listSessionFiles(sessionId, workspaceMode, mountedPath)
+    }, '列出当前会话工作目录中的文件')
     m('session.stats', p => ctx.sessions.stats(str(p.spaceId, 'spaceId'), str(p.sessionId, 'sessionId')), '获取会话 Token 估算与压缩状态')
     m('session.compact', p => ctx.agent.compactSession(str(p.spaceId, 'spaceId'), str(p.sessionId, 'sessionId'), p.route, Number(p.keepTail || 3)), '手动触发结构化上下文压缩')
     m('session.search', p => ctx.sessions.search(str(p.spaceId, 'spaceId'), str(p.query, 'query'), Number(p.limit || 12)), '跨会话全文检索')

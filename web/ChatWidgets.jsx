@@ -1,13 +1,15 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
+import * as Popover from '@radix-ui/react-popover'
 import MarkdownIt from 'markdown-it'
 import { diffChars } from 'diff'
 import {
   ChevronDown, ChevronRight, GitFork, X, Copy,
   FilePlus2, Shield, Brain, FolderOpen, Layers,
-  Check, Undo2, TriangleAlert, Plug
+  Check, Undo2, TriangleAlert, Plug, Search, LayoutGrid, Sparkles
 } from 'lucide-react'
 import { IconNoeSpark, IconCorpus } from './AppIcon.jsx'
 import { BrandMark } from './BrandMark.jsx'
+import { ModelBrandIcon } from './components/ModelBrandIcons.tsx'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { toast, report, dialog, openMenu } from './ui.js'
@@ -18,6 +20,7 @@ import {
 import { getTraceRenderer } from './workbench/registry.js'
 import { M, animateEnter, animateExit } from './motion.js'
 import { WORKBENCH_SPACE_ID } from './hearth-tasks.js'
+import { isStudioWorkCard } from './workbench/action-cards.js'
 import {
   WorkTrace, DeliverableBar, extractDeliverables,
   SubagentRoleBadge, resolveSubagentRole, SUBAGENT_ROLE_META
@@ -28,7 +31,7 @@ export {
 } from './TraceWidgets.jsx'
 
 export const EFFORT_LABELS = { off: '不思考', low: '轻度', medium: '标准', high: '深度' }
-export const POLICY_LABELS = { suggest: '建议模式', draft: '协作模式', managed: '自主模式' }
+export const POLICY_LABELS = { suggest: '仅建议', draft: '工作区自主', managed: '完全权限' }
 
 const md = new MarkdownIt({ html: false, breaks: true, linkify: true }).disable(['image'])
 const mdText = text => md.render(text || '')
@@ -88,49 +91,6 @@ export function Btn({ icon: I, label, text, cls = '', on, disabled, children, ..
   )
 }
 
-export function WorkspacePicker({ disabled, compact = false }) {
-  const defId = noe.getDefaultSpace?.()?.id
-  const sorted = [...(noe.spaces || [])].sort((a, b) => {
-    if (a.id === defId) return -1
-    if (b.id === defId) return 1
-    return 0
-  })
-  function choose(e) {
-    if (!noe.connected) return
-    openMenu(e.currentTarget, [
-      '新会话保存到',
-      ...sorted.map(s => {
-        const isDef = s.id === defId
-        const active = s.id === noe.space?.id
-        const meta = !s.available ? '离线' : isDef ? `默认 · ${s.stats?.total || 0} 篇` : `${s.stats?.total || 0} 篇`
-        return {
-          label: s.name,
-          icon: 'folder',
-          checked: active,
-          detail: active ? '' : meta,
-          onClick: s.available !== false ? async () => { await noe.selectSpace(s.id) } : null,
-        }
-      }),
-      null,
-      { label: '添加工作区…', icon: 'plus', onClick: () => noe.mountSpace() }
-    ], false)
-  }
-  const activeName = noe.space?.name || '默认空间'
-  return (
-    <button
-      type="button"
-      className={'nf-ws-chip' + (compact ? ' is-compact' : '')}
-      disabled={disabled}
-      onClick={choose}
-      title="选择新会话保存到的工作区"
-    >
-      <FolderOpen size={compact ? 12 : 13} />
-      <span>{activeName}</span>
-      <ChevronDown size={11} />
-    </button>
-  )
-}
-
 const keyStatusCache = { ts: 0, statuses: {} }
 const KEY_CACHE_TTL_MS = 5000
 
@@ -173,19 +133,80 @@ async function resolveProviderKeyStatuses(providerIds) {
   return merged
 }
 
-export function ModelPicker({ draft, disabled, onSelect, compact = false }) {
+/**
+ * Data-Driven Unified Model + Reasoning Effort Selector (Cindy Screenshot 2 grammar):
+ * - Uses official MIT-licensed brand SVGs (`ModelBrandIcon`, sourced from @lobehub/icons-static-svg).
+ * - Reads per-model `reasoningLevels` dynamically from Hearth backend `modelProfileFor` (zero hardcoded stops).
+ * - Clean Cindy-style model rows (official brand icon + model name + provider subtitle + reasoning level badge, no redundant `1M` pills).
+ */
+export function ModelPicker({ draft, disabled, onSelect, compact = false, showEffort = false }) {
   const { provider, model } = routeFor(draft)
   const profile = modelProfileFor(provider, model)
-  const ctxBadge = fmtContextBadge(profile?.contextWindow)
-  const apply = (p, m) => {
+  const activeLevels = Array.isArray(profile?.reasoningLevels) ? profile.reasoningLevels : []
+  const rawEffort = draft?.reasoningEffort || store.settings?.reasoningEffort || 'medium'
+  const effort = activeLevels.includes(rawEffort)
+    ? rawEffort
+    : (activeLevels.includes('medium') ? 'medium' : (activeLevels[0] || 'medium'))
+  const activeBrand = profile?.brand || `${provider} ${model}`
+
+  const [open, setOpen] = useState(false)
+  const [effortPopOpen, setEffortPopOpen] = useState(false)
+  const [expandedEffortKey, setExpandedEffortKey] = useState('')
+  const [query, setQuery] = useState('')
+  const [activeGroup, setActiveGroup] = useState('all')
+  const [keyStatuses, setKeyStatuses] = useState({})
+
+  const apply = (p, m, nextEffort, keepOpen = false) => {
+    const nextProf = modelProfileFor(p, m)
+    const nextLevels = Array.isArray(nextProf?.reasoningLevels) ? nextProf.reasoningLevels : []
+    if (draft) {
+      if (nextEffort && nextLevels.includes(nextEffort)) {
+        draft.reasoningEffort = nextEffort
+      } else if (nextLevels.length && !nextLevels.includes(draft.reasoningEffort || store.settings?.reasoningEffort || 'medium')) {
+        draft.reasoningEffort = nextLevels.includes('medium') ? 'medium' : nextLevels[0]
+      }
+    }
     if (onSelect) onSelect(p, m)
     else { draft.provider = p; draft.model = m; update() }
-  }
-  async function choose(e) {
-    const anchor = e.currentTarget
-    if (!store.providers.length && noe.connected) {
-      await settings().catch(() => {})
+    if (!keepOpen) {
+      setOpen(false)
+      setExpandedEffortKey('')
     }
+  }
+
+  const applyEffortOnly = k => {
+    if (!draft) return
+    draft.reasoningEffort = k
+    update()
+    setEffortPopOpen(false)
+  }
+
+  useEffect(() => {
+    if (!open) { setQuery(''); setExpandedEffortKey(''); return }
+    let cancelled = false
+    ;(async () => {
+      if (!store.providers.length && noe.connected) {
+        await settings().catch(() => {})
+      }
+      const customMap = new Map(
+        (Array.isArray(store.settings?.customProviders) ? store.settings.customProviders : []).map(cp => [cp.id, cp])
+      )
+      const providerNeedsKey = p => {
+        if (p.id === 'deepseek' || p.id === 'gemini') return true
+        if (p.id === 'custom' || p.id.startsWith('custom:')) {
+          const cp = customMap.get(p.id)
+          return cp ? !!cp.requiresKey : !!p.requiresKey
+        }
+        return false
+      }
+      const keyIds = (store.providers || []).filter(providerNeedsKey).map(p => p.id)
+      const statuses = keyIds.length ? await resolveProviderKeyStatuses(keyIds) : {}
+      if (!cancelled) setKeyStatuses(statuses)
+    })()
+    return () => { cancelled = true }
+  }, [open])
+
+  const groups = useMemo(() => {
     const disabledSet = new Set(Array.isArray(store.settings?.disabledProviders) ? store.settings.disabledProviders : [])
     const hiddenSet = new Set(Array.isArray(store.settings?.hiddenModels) ? store.settings.hiddenModels : [])
     const customMap = new Map(
@@ -199,23 +220,21 @@ export function ModelPicker({ draft, disabled, onSelect, compact = false }) {
       }
       return false
     }
-    const keyIds = store.providers.filter(providerNeedsKey).map(p => p.id)
-    const keyStatuses = keyIds.length ? await resolveProviderKeyStatuses(keyIds) : {}
-
-    const rows = []
-    const detailFor = (provId, mId) => {
-      const win = fmtContextBadge(modelProfileFor(provId, mId)?.contextWindow)
-      const active = provider === provId && model === mId
-      return [win, active ? '✓' : ''].filter(Boolean).join(' · ')
-    }
-    const groupWindowBadge = (provId, ids) => {
-      const badges = [...new Set(ids.map(mId => fmtContextBadge(modelProfileFor(provId, mId)?.contextWindow)).filter(Boolean))]
-      return badges.join(' / ')
-    }
     const isCurrentRoute = (provId, mId) => provider === provId && model === mId
-    let shownCurrent = false
+    const buildItem = (provId, mId, subLabel, fallbackBrand) => {
+      const prof = modelProfileFor(provId, mId)
+      return {
+        provider: provId,
+        model: mId,
+        label: shortModelLabel(provId, mId),
+        subLabel,
+        brand: prof?.brand || fallbackBrand || `${provId} ${mId}`,
+        reasoningLevels: Array.isArray(prof?.reasoningLevels) ? prof.reasoningLevels : [],
+      }
+    }
+    const out = []
 
-    for (const p of store.providers) {
+    for (const p of (store.providers || [])) {
       const provDisabled = disabledSet.has(p.id)
       const missingKey = providerNeedsKey(p) && !keyStatuses[p.id]
       const provBlocked = provDisabled || missingKey
@@ -226,103 +245,272 @@ export function ModelPicker({ draft, disabled, onSelect, compact = false }) {
         return true
       })
       if (!visibleIds.length) continue
-      if (visibleIds.some(mId => isCurrentRoute(p.id, mId))) shownCurrent = true
 
       if (p.id === 'magpie') {
         const dsIds = visibleIds.filter(id => id.startsWith('deepseek/'))
         const gIds = visibleIds.filter(id => id.startsWith('google/'))
         const otherIds = visibleIds.filter(id => !id.startsWith('deepseek/') && !id.startsWith('google/'))
         if (dsIds.length) {
-          const dsWin = groupWindowBadge('magpie', dsIds)
-          rows.push(`DeepSeek（本机网关${dsWin ? ` · ${dsWin}` : ''}）`)
-          for (const m of dsIds) {
-            rows.push([shortModelLabel('magpie', m), () => apply('magpie', m), detailFor('magpie', m)])
-          }
+          out.push({
+            id: 'deepseek',
+            label: 'DeepSeek',
+            brand: 'deepseek',
+            items: dsIds.map(m => buildItem('magpie', m, 'DeepSeek', 'deepseek')),
+          })
         }
         if (gIds.length) {
-          const gWin = groupWindowBadge('magpie', gIds)
-          rows.push(`Google Gemini（本机网关${gWin ? ` · ${gWin}` : ''}）`)
-          for (const m of gIds) {
-            rows.push([shortModelLabel('magpie', m), () => apply('magpie', m), detailFor('magpie', m)])
-          }
+          out.push({
+            id: 'gemini',
+            label: 'Google Gemini',
+            brand: 'gemini',
+            items: gIds.map(m => buildItem('magpie', m, 'Google Gemini', 'gemini')),
+          })
         }
         if (otherIds.length) {
-          const oWin = groupWindowBadge('magpie', otherIds)
-          rows.push(`Magpie 其他模型${oWin ? `（${oWin}）` : ''}`)
-          for (const m of otherIds) {
-            rows.push([shortModelLabel('magpie', m), () => apply('magpie', m), detailFor('magpie', m)])
-          }
+          out.push({
+            id: 'magpie-other',
+            label: '其他模型',
+            brand: 'custom',
+            items: otherIds.map(m => buildItem('magpie', m, 'Magpie', 'custom')),
+          })
         }
       } else {
-        rows.push(p.label)
-        for (const m of visibleIds) {
-          rows.push([shortModelLabel(p.id, m), () => apply(p.id, m), detailFor(p.id, m)])
-        }
+        const b = p.id === 'deepseek' ? 'deepseek' : p.id === 'gemini' ? 'gemini' : `${p.id} ${p.label || ''}`
+        out.push({
+          id: p.id,
+          label: p.label || p.id,
+          brand: b,
+          items: visibleIds.map(m => buildItem(p.id, m, p.label || p.id, b)),
+        })
       }
     }
-    if (!shownCurrent && provider && model) {
-      rows.unshift([shortModelLabel(provider, model), () => apply(provider, model), detailFor(provider, model)])
-      rows.unshift('当前模型')
-    }
-    if (!store.providers.length) {
-      rows.push(['重新连接并加载模型…', () => (noe.reconnect?.() || Promise.resolve()).then(() => settings()).catch(report)])
-    }
-    rows.push(null, ['管理模型供应商…', () => signal('open-settings', 'ai')])
-    openMenu(anchor, rows, true)
-  }
-  return (
-    <button
-      type="button"
-      className="nf-model-pill"
-      disabled={disabled}
-      onClick={choose}
-      title={`切换模型 · 当前：${shortModelLabel(provider, model, false)}${ctxBadge ? ` (${ctxBadge} 上下文)` : ''}`}
-    >
-      <IconNoeSpark size={13} />
-      <span className="nf-model-full">{shortModelLabel(provider, model, compact)}</span>
-      <span className="nf-model-short">{shortModelLabel(provider, model, true)}</span>
-      {ctxBadge && <em className="nf-ctx-badge">{ctxBadge}</em>}
-      <ChevronDown size={11} className="nf-pill-chev" />
-    </button>
-  )
-}
+    return out
+  }, [store.providers, store.settings, keyStatuses, provider, model, open])
 
-export function EffortPicker({ draft, disabled }) {
-  const current = draft.reasoningEffort || store.settings.reasoningEffort || 'medium'
-  function choose(e) {
-    openMenu(e.currentTarget, [
-      '思考深度',
-      ...['off', 'low', 'medium', 'high'].map(k => [
-        EFFORT_LABELS[k],
-        () => { draft.reasoningEffort = k; update() },
-        current === k ? '✓' : ''
-      ])
-    ], true)
+  const qLower = query.trim().toLowerCase()
+  const filteredGroups = useMemo(() => {
+    return groups
+      .filter(g => activeGroup === 'all' || g.id === activeGroup)
+      .map(g => ({
+        ...g,
+        items: g.items.filter(it => !qLower || `${it.label} ${it.model} ${g.label}`.toLowerCase().includes(qLower)),
+      }))
+      .filter(g => g.items.length > 0)
+  }, [groups, activeGroup, qLower])
+
+  const renderEffortSlider = (levels, currentVal, onPick) => {
+    const idx = Math.max(0, levels.indexOf(currentVal))
+    return (
+      <div className="nf-cm-effort-inline">
+        <div className="nf-cm-effort-head">
+          <span>推理强度</span>
+          <strong>{EFFORT_LABELS[currentVal] || EFFORT_LABELS[levels[0]]}</strong>
+        </div>
+        <div className="nf-cm-effort-track" role="radiogroup" aria-label="推理强度">
+          <span
+            className="nf-cm-effort-fill"
+            style={{ width: `${levels.length > 1 ? (idx / (levels.length - 1)) * 100 : 100}%` }}
+          />
+          {levels.map((k, i) => (
+            <button
+              key={k}
+              type="button"
+              role="radio"
+              aria-checked={currentVal === k}
+              title={EFFORT_LABELS[k]}
+              className={'nf-cm-effort-dot' + (i <= idx ? ' is-lit' : '') + (currentVal === k ? ' active' : '')}
+              onClick={e => { e.stopPropagation(); onPick(k) }}
+            />
+          ))}
+        </div>
+        <div className="nf-cm-effort-scale">
+          <span>{EFFORT_LABELS[levels[0]]}</span>
+          <span>{EFFORT_LABELS[levels[levels.length - 1]]}</span>
+        </div>
+      </div>
+    )
   }
+
   return (
-    <button type="button" className="nf-effort-pill" disabled={disabled} onClick={choose} title={`思考深度：${EFFORT_LABELS[current]}`}>
-      <Brain size={13} />
-      <span>{EFFORT_LABELS[current]}</span>
-    </button>
+    <div className="nf-model-pill-group">
+      <Popover.Root open={open} onOpenChange={v => { if (!disabled) setOpen(v) }}>
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            className="nf-model-pill"
+            disabled={disabled}
+            title={`切换模型 · 当前：${shortModelLabel(provider, model, false)}`}
+          >
+            <ModelBrandIcon brand={activeBrand} size={14} />
+            <span className="nf-model-full">{shortModelLabel(provider, model, compact)}</span>
+            <span className="nf-model-short">{shortModelLabel(provider, model, true)}</span>
+            <ChevronDown size={11} className="nf-pill-chev" />
+          </button>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content side="top" align="end" sideOffset={8} className="nf-cindy-model-pop">
+            <div className="nf-cm-shell">
+              {groups.length > 1 && (
+                <div className="nf-cm-rail" role="tablist" aria-label="模型供应商筛选">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeGroup === 'all'}
+                    className={'nf-cm-rail-btn' + (activeGroup === 'all' ? ' active' : '')}
+                    title="全部模型"
+                    onClick={() => setActiveGroup('all')}
+                  >
+                    <LayoutGrid size={14} />
+                  </button>
+                  {groups.map(g => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeGroup === g.id}
+                      className={'nf-cm-rail-btn' + (activeGroup === g.id ? ' active' : '')}
+                      title={g.label}
+                      onClick={() => setActiveGroup(g.id)}
+                    >
+                      <ModelBrandIcon brand={g.brand} size={15} />
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="nf-cm-main">
+                <div className="nf-cm-search">
+                  <Search size={13} />
+                  <input
+                    type="text"
+                    value={query}
+                    onChange={e => setQuery(e.target.value)}
+                    placeholder="搜索模型…"
+                  />
+                  {query && (
+                    <button type="button" className="nf-icon-btn" style={{ width: 20, height: 20 }} onClick={() => setQuery('')}>
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="nf-cm-list">
+                  {filteredGroups.length === 0 ? (
+                    <div className="nf-cm-empty">
+                      {groups.length === 0 ? (
+                        <button
+                          type="button"
+                          className="nf-btn-soft"
+                          onClick={() => { setOpen(false); signal('open-settings', 'ai') }}
+                        >
+                          <Sparkles size={12.5} />
+                          <span>前往配置模型</span>
+                        </button>
+                      ) : (
+                        <span>没有匹配的模型</span>
+                      )}
+                    </div>
+                  ) : (
+                    filteredGroups.map(g => (
+                      <div key={g.id} className="nf-cm-group">
+                        <div className="nf-cm-group-label">{g.label}</div>
+                        {g.items.map(it => {
+                          const rowKey = `${it.provider}:${it.model}`
+                          const isActive = provider === it.provider && model === it.model
+                          const isExpanded = expandedEffortKey === rowKey
+                          const rowEffVal = isActive && it.reasoningLevels.includes(effort)
+                            ? effort
+                            : (it.reasoningLevels.includes(rawEffort)
+                                ? rawEffort
+                                : (it.reasoningLevels.includes('medium') ? 'medium' : (it.reasoningLevels[0] || '')))
+                          return (
+                            <div key={rowKey} className={'nf-cm-row-wrap' + (isActive ? ' active' : '') + (isExpanded ? ' is-expanded' : '')}>
+                              <div className="nf-cm-row">
+                                <button
+                                  type="button"
+                                  className="nf-cm-row-hit"
+                                  onClick={() => apply(it.provider, it.model, undefined, false)}
+                                >
+                                  <span className="nf-cm-row-ico">
+                                    <ModelBrandIcon brand={it.brand} size={15} />
+                                  </span>
+                                  <div className="nf-cm-row-text">
+                                    <span className="nf-cm-row-name">{it.label}</span>
+                                    <span className="nf-cm-row-sub">{it.subLabel}</span>
+                                  </div>
+                                </button>
+                                {showEffort && it.reasoningLevels.length > 1 && (
+                                  <button
+                                    type="button"
+                                    className={'nf-cm-effort-pill' + (isActive || isExpanded ? ' is-active' : '')}
+                                    title="直接调节该模型的推理强度"
+                                    aria-expanded={isExpanded}
+                                    onClick={e => {
+                                      e.stopPropagation()
+                                      setExpandedEffortKey(cur => (cur === rowKey ? '' : rowKey))
+                                    }}
+                                  >
+                                    <Brain size={11} />
+                                    <span>{EFFORT_LABELS[rowEffVal]}</span>
+                                  </button>
+                                )}
+                              </div>
+                              {showEffort && isExpanded && it.reasoningLevels.length > 1 && (
+                                <div className="nf-cm-row-effort-drawer">
+                                  {renderEffortSlider(it.reasoningLevels, rowEffVal, k => apply(it.provider, it.model, k, false))}
+                                </div>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+
+      {showEffort && activeLevels.length > 1 && (
+        <Popover.Root open={effortPopOpen} onOpenChange={v => { if (!disabled) setEffortPopOpen(v) }}>
+          <Popover.Trigger asChild>
+            <button
+              type="button"
+              className="nf-effort-inline-btn"
+              disabled={disabled}
+              title={`直接调节推理强度 · 当前：${EFFORT_LABELS[effort]}`}
+            >
+              <Brain size={12.5} />
+              <span>{EFFORT_LABELS[effort]}</span>
+            </button>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content side="top" align="end" sideOffset={8} className="nf-effort-mini-pop">
+              {renderEffortSlider(activeLevels, effort, applyEffortOnly)}
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+      )}
+    </div>
   )
 }
 
 export function PolicyPicker({ disabled }) {
-  const current = store.settings.policy || 'suggest'
+  const current = store.settings.policy || 'draft'
   function choose(e) {
     openMenu(e.currentTarget, [
-      '协作权限',
-      ['建议模式', () => rpc('settings.update', { policy: 'suggest' }).then(s => { store.settings = s; noe.settings = s; update() }), current === 'suggest' ? '✓' : '写入需确认'],
-      ['协作模式', () => rpc('settings.update', { policy: 'draft' }).then(s => { store.settings = s; noe.settings = s; update() }), current === 'draft' ? '✓' : '可新建草稿与语料'],
-      ['自主模式', () => rpc('settings.update', { policy: 'managed' }).then(s => { store.settings = s; noe.settings = s; update() }), current === 'managed' ? '✓' : '自动执行工作区操作'],
-      null,
-      ['能力与权限设置…', () => signal('open-settings', 'privacy')]
+      '权限模式',
+      ['仅建议', () => rpc('settings.update', { policy: 'suggest' }).then(s => { store.settings = s; noe.settings = s; update() }), current === 'suggest' ? '✓' : '只读分析，写入需确认'],
+      ['工作区自主', () => rpc('settings.update', { policy: 'draft' }).then(s => { store.settings = s; noe.settings = s; update() }), current === 'draft' ? '✓' : '当前目录放行，越界弹窗'],
+      ['完全权限', () => rpc('settings.update', { policy: 'managed' }).then(s => { store.settings = s; noe.settings = s; update() }), current === 'managed' ? '✓' : '自主执行当前目录脚本'],
     ], false)
   }
   return (
-    <button type="button" className="nf-policy-pill" disabled={disabled} onClick={choose} title={`协作权限：${POLICY_LABELS[current] || '建议模式'}`}>
+    <button type="button" className="nf-policy-pill" disabled={disabled} onClick={choose} title={`权限模式：${POLICY_LABELS[current] || '工作区自主'}`}>
       <Shield size={13} />
-      <span>{POLICY_LABELS[current] || '建议模式'}</span>
+      <span>{POLICY_LABELS[current] || '工作区自主'}</span>
       <ChevronDown size={11} className="nf-pill-chev" />
     </button>
   )
@@ -558,7 +746,7 @@ export function TurnMinimap({ turns = [], activeKey = '', onJump }) {
 const OLD_MENTION_RE = /(?:旧版|原有|此前|原先|老版|同名|原来的|之前的)[\s的]*$/
 
 function linkifyWorkMentions(rawHtml, deliverables) {
-  const works = deliverables.filter(item => item.kind === 'work' && item.title)
+  const works = deliverables.filter(item => isStudioWorkCard(item) && item.title)
   if (!works.length || !rawHtml) return rawHtml
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
   const linked = new Set()
@@ -600,7 +788,7 @@ export function AnswerTurn({ r, e, traceSteps, durationMs }) {
     if (!btn) return
     const wid = btn.getAttribute('data-open-work')
     if (!wid) return
-    const hit = deliverables.find(item => item.kind === 'work' && item.workId === wid)
+    const hit = deliverables.find(item => isStudioWorkCard(item) && item.workId === wid)
     signal('open-article-tab', {
       workId: wid,
       spaceId: hit?.spaceId || (isPartnerChat ? WORKBENCH_SPACE_ID : (noe.space?.id || WORKBENCH_SPACE_ID)),

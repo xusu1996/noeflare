@@ -1,12 +1,13 @@
 import React from 'react'
-import { Globe, Plus, X, Maximize2, Minimize2, FileText, Network } from 'lucide-react'
+import { Globe, Plus, X, Maximize2, Minimize2, FileText, ListTree, Folder } from 'lucide-react'
 import { BrowserPane } from '../BrowserPane.jsx'
 import { ArtifactPane } from '../ArtifactPane.jsx'
 import { SwarmDockPane } from './SwarmDockPane.tsx'
-import { openMenu } from '../ui.js'
+import { SessionFilesPane } from './SessionFilesPane.tsx'
 import { getCanvasTabType } from '../workbench/registry.js'
+import { openMenu } from '../ui.js'
 
-export type PartnerTabType = 'web' | 'artifact' | 'swarm'
+export type PartnerTabType = 'web' | 'artifact' | 'timeline' | 'files'
 
 export interface PartnerDockTab {
   key: string
@@ -21,43 +22,42 @@ export interface PartnerDockTab {
 export interface PartnerRightDockProps {
   tabs: PartnerDockTab[]
   activeTabKey: string
+  spaceId: string
+  sessionId: string
+  partnerName?: string
   expanded?: boolean
-  activePartnerSpaceId?: string
-  activePartnerSessionId?: string
-  activePartnerName?: string
-  swarmRunning?: boolean
   onSelectTab: (key: string) => void
   onCloseTab: (key: string) => void
   onAddBrowserTab: (url?: string, title?: string) => void
-  onOpenSwarmTab?: () => void
+  onOpenToolTab: (tool: 'timeline' | 'files' | 'browser') => void
   onUpdateTab: (key: string, patch: Partial<PartnerDockTab>) => void
   onToggleExpand: () => void
   onClosePanel: () => void
 }
 
-function tabIcon(type: PartnerTabType) {
+function TabIcon({ type }: { type: PartnerTabType }) {
+  if (type === 'timeline') return <ListTree size={13} />
+  if (type === 'files') return <Folder size={13} />
   if (type === 'artifact') return <FileText size={13} />
-  if (type === 'swarm') return <Network size={13} />
   return <Globe size={13} />
 }
 
 /**
- * Clean Partner Right Multi-Tab Dock.
- * Supports live multi-tab Browser (`<webview>` kept mounted), Artifact previews,
- * and the real-time Swarm Collaboration Board (`协同看板`) in Dialogue mode.
+ * Unified Multi-Tab Right Workbench Sheet:
+ * Hosts Browser tabs, Artifact previews, Timeline (`时间线`), and Session Files (`文件`)
+ * inside a single cohesive tab strip so users can switch freely without losing state.
  */
 export function PartnerRightDock({
   tabs,
   activeTabKey,
+  spaceId,
+  sessionId,
+  partnerName = 'Susie',
   expanded = false,
-  activePartnerSpaceId = 'partner:noe',
-  activePartnerSessionId = '',
-  activePartnerName = 'Noe',
-  swarmRunning = false,
   onSelectTab,
   onCloseTab,
   onAddBrowserTab,
-  onOpenSwarmTab,
+  onOpenToolTab,
   onUpdateTab,
   onToggleExpand,
   onClosePanel,
@@ -65,53 +65,52 @@ export function PartnerRightDock({
   const webTabs = tabs.filter(t => t.type === 'web')
   const artifactTabs = tabs.filter(t => t.type === 'artifact')
   const activeTab = tabs.find(t => t.key === activeTabKey) || tabs[0] || null
-  const activeType = activeTab?.type || 'web'
+  const activeType: PartnerTabType = activeTab?.type || 'web'
   const WebComp = (getCanvasTabType('web')?.component || BrowserPane) as React.ComponentType<any>
   const ArtifactComp = (getCanvasTabType('artifact')?.component || ArtifactPane) as React.ComponentType<any>
 
-  const openAddMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
-    const items: any[] = [
-      '添加标签',
+  const openAddTabMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+    openMenu(e.currentTarget, [
       {
-        label: '浏览器',
+        label: '新建浏览器标签页',
         icon: 'globe',
-        onClick: () => onAddBrowserTab('https://www.bing.com', '新网页'),
+        onClick: () => onAddBrowserTab('', '新标签页'),
       },
-    ]
-    if (onOpenSwarmTab) {
-      items.push({
-        label: '协同看板',
-        icon: 'layers',
-        onClick: () => onOpenSwarmTab(),
-      })
-    }
-    openMenu(e.currentTarget, items, true)
+      null,
+      {
+        label: '打开「时间线」',
+        icon: 'list',
+        onClick: () => onOpenToolTab('timeline'),
+      },
+      {
+        label: '打开「文件」',
+        icon: 'folder',
+        onClick: () => onOpenToolTab('files'),
+      },
+    ], false)
   }
 
   return (
-    <div className="nf-prd-root">
-      <header className="nf-pane-head nf-prd-head" aria-label="伙伴右侧多标签面板">
-        <div className="nf-prd-tabs">
+    <div className="nf-brw-sheet">
+      <header className="nf-brw-tabstrip" aria-label="右侧工具标签栏">
+        <div className="nf-brw-tabs">
           {tabs.map(t => {
             const isActive = activeTab?.key === t.key
-            const showSwarmDot = t.type === 'swarm' && swarmRunning
             return (
-              <div key={t.key} className={'nf-prd-tab' + (isActive ? ' active' : '') + (t.type === 'swarm' ? ' is-swarm' : '')}>
+              <div key={t.key} className={'nf-brw-tab' + (isActive ? ' active' : '')}>
                 <button
                   type="button"
-                  className="nf-prd-tab-main"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, flex: 1 }}
                   title={t.title}
                   onClick={() => onSelectTab(t.key)}
                 >
-                  {showSwarmDot
-                    ? <i className="nf-swarm-tab-dot" aria-label="协同运行中" />
-                    : tabIcon(t.type)
-                  }
-                  <span>{t.title || (t.type === 'swarm' ? '协同看板' : '网页')}</span>
+                  <TabIcon type={t.type} />
+                  <span className="nf-brw-tab-label">{t.title || '新标签页'}</span>
                 </button>
                 <button
                   type="button"
-                  className="nf-prd-tab-x"
+                  className="nf-icon-btn"
+                  style={{ width: 18, height: 18 }}
                   aria-label="关闭标签"
                   onClick={() => onCloseTab(t.key)}
                 >
@@ -122,21 +121,21 @@ export function PartnerRightDock({
           })}
           <button
             type="button"
-            className="nf-prd-add"
-            title="添加浏览器或协同看板标签"
-            aria-label="添加标签"
-            onClick={openAddMenu}
+            className="nf-icon-btn"
+            style={{ width: 26, height: 26 }}
+            title="新建标签页或打开工具"
+            aria-label="新建标签页或打开工具"
+            onClick={openAddTabMenu}
           >
             <Plus size={14} />
           </button>
         </div>
 
-        <div className="nf-prd-tools">
+        <div className="nf-inbox-head-acts">
           <button
             type="button"
             className="nf-icon-btn"
-            title={expanded ? '恢复三栏分屏' : '展开全屏'}
-            aria-label={expanded ? '恢复三栏分屏' : '展开全屏'}
+            title={expanded ? '恢复默认宽度' : '加宽显示'}
             onClick={onToggleExpand}
           >
             {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
@@ -145,7 +144,6 @@ export function PartnerRightDock({
             type="button"
             className="nf-icon-btn"
             title="收起右侧面板"
-            aria-label="收起右侧面板"
             onClick={onClosePanel}
           >
             <X size={15} />
@@ -153,29 +151,19 @@ export function PartnerRightDock({
         </div>
       </header>
 
-      <div className="nf-prd-body">
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         {webTabs.length > 0 && (
-          <div className="nf-prd-layer" hidden={activeType !== 'web'}>
+          <div style={{ flex: 1, minHeight: 0, display: activeType === 'web' ? 'flex' : 'none', flexDirection: 'column' }}>
             <WebComp
-              tabs={webTabs.map(t => ({ id: t.key, url: t.url || 'https://www.bing.com', title: t.title, loading: t.loading }))}
+              tabs={webTabs.map(t => ({ id: t.key, url: t.url || '', title: t.title || '新标签页', loading: t.loading }))}
               activeTabId={activeType === 'web' ? activeTab?.key || webTabs[0].key : webTabs[0].key}
               onUpdateTab={(id: string, patch: any) => onUpdateTab(id, patch)}
             />
           </div>
         )}
 
-        {activeType === 'swarm' && (
-          <div className="nf-prd-layer">
-            <SwarmDockPane
-              spaceId={activePartnerSpaceId}
-              sessionId={activePartnerSessionId}
-              partnerName={activePartnerName}
-            />
-          </div>
-        )}
-
         {activeType === 'artifact' && artifactTabs.length > 0 && (
-          <div className="nf-prd-layer">
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
             <ArtifactComp
               tabs={artifactTabs.map(t => ({ key: t.key, localPath: t.localPath || '', url: t.url || '', title: t.title, rev: t.rev }))}
               activeTabId={activeTab?.key || artifactTabs[0].key}
@@ -185,6 +173,23 @@ export function PartnerRightDock({
               }}
             />
           </div>
+        )}
+
+        {activeType === 'timeline' && (
+          <SwarmDockPane
+            embedded
+            spaceId={spaceId}
+            sessionId={sessionId}
+            partnerName={partnerName}
+          />
+        )}
+
+        {activeType === 'files' && (
+          <SessionFilesPane
+            embedded
+            spaceId={spaceId}
+            sessionId={sessionId}
+          />
         )}
       </div>
     </div>

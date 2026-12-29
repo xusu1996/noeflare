@@ -1,70 +1,52 @@
 /**
- * NoefLare Workbench Bidirectional 3-Column Split Layout Engine (web/workbench/layout-engine.ts)
+ * NoefLare Workbench Split Layout Engine (web/workbench/layout-engine.ts)
  *
- * Clean Creation Agent Harness layout (`Sidebar | Chat | Right Stage`):
- * 1. Exact JS / CSS min-width parity (180 + 220 + 240 = 640px < 920px window minWidth).
- * 2. Zero React re-renders during drag (`pointermove` mutates CSS vars directly on `#app`).
- * 3. Live snap-collapse preview (`#app[data-collapse-preview]` + `.will-collapse`) before release.
- * 4. Bidirectional edge sashes: collapsed Sidebar / Chat / Right Stage keep thin edge sashes so
- *    users can drag them right back out smoothly.
- * 5. Corpus (`语料匣`) now lives as a floating sheet inside `#studio`, freeing the full stage width.
+ * Clean floating-sheet shell layout (`Left Rail | Collapsible Sidebar | Main Canvas | Right Inspector | Right Rail`):
+ * 1. Zero React re-renders during drag (`pointermove` mutates `--sidebar-w` directly on `#app`).
+ * 2. Live snap-collapse preview (`#app[data-collapse-preview="side"]` + `.will-collapse`) before release.
+ * 3. Bidirectional edge sash: collapsed sidebar keeps a thin edge sash so users can drag it back out smoothly.
  */
 
-import { stopAllColumnSprings } from '../motion.js'
+export const LEFT_RAIL_W = 68
+export const RIGHT_RAIL_W = 46
 
-export const MIN_SIDEBAR = 180
+export const MIN_SIDEBAR = 196
 export const MAX_SIDEBAR = 300
-export const DEFAULT_SIDEBAR = 236
+export const DEFAULT_SIDEBAR = 240
 export const SNAP_SIDEBAR = 115
 
-export const MIN_CHAT = 220
-export const DEFAULT_CHAT = 360
-export const SNAP_CHAT = 135
-
-export const MIN_STUDIO = 240
-export const SNAP_RIGHT = 150
+export const DEFAULT_INSPECTOR = 396
+export const MIN_INSPECTOR = 350
+export const MAX_INSPECTOR = 580
 
 export interface LayoutInput {
   vw: number
   sidebarOpen: boolean
-  isChatMode: boolean
-  chatOpen?: boolean
-  rightOpen: boolean
+  hasLeftRail?: boolean
+  hasRightRail?: boolean
   sideW?: number
-  chatW?: number
 }
 
 export interface LayoutWidths {
   effSide: number
-  effChat: number
 }
 
 export interface SplitLayoutState {
   sidebarOpen: boolean
-  chatOpen: boolean
-  rightOpen: boolean
-  isChatMode: boolean
   sideW: number
-  chatW: number
 }
 
 export interface SplitLayoutOptions {
   getAppEl: () => HTMLElement | null
-  getStageEl: () => HTMLElement | null
   getResizers: () => {
     sideResizer: HTMLElement | null
-    chatResizer: HTMLElement | null
   }
   getState: () => SplitLayoutState
   onCommitWidths: (
-    patch: Partial<Pick<SplitLayoutState, 'sideW' | 'chatW'>>,
+    patch: Partial<Pick<SplitLayoutState, 'sideW'>>,
     meta?: { source: 'drag' | 'reset' }
   ) => void
   onToggleSidebar?: (open: boolean) => void
-  onCollapseChat?: () => void
-  onExpandChat?: () => void
-  onCollapseRightPane?: () => void
-  onExpandRightPane?: () => void
   onResizeEnd?: () => void
 }
 
@@ -78,48 +60,28 @@ interface DragHandlers {
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, Math.round(v)))
 
 export function computeLayoutWidths({
-  vw,
   sidebarOpen,
-  isChatMode,
-  chatOpen = true,
-  rightOpen,
   sideW,
-  chatW,
 }: LayoutInput): LayoutWidths {
-  const showSide = !!sidebarOpen
-  const showChat = !!(isChatMode && (chatOpen || !rightOpen))
-  const effSide = showSide ? clamp(sideW || DEFAULT_SIDEBAR, MIN_SIDEBAR, MAX_SIDEBAR) : 0
-  let effChat = showChat ? Math.max(MIN_CHAT, Math.round(chatW || DEFAULT_CHAT)) : 0
-
-  if (showChat && rightOpen) {
-    const maxChat = Math.max(MIN_CHAT, vw - effSide - MIN_STUDIO)
-    if (effChat > maxChat) effChat = maxChat
-  }
-
-  return { effSide, effChat }
+  const effSide = sidebarOpen ? clamp(sideW || DEFAULT_SIDEBAR, MIN_SIDEBAR, MAX_SIDEBAR) : 0
+  return { effSide }
 }
 
 export function applyLayoutCssVars(
   appEl: HTMLElement | null,
-  { effSide, effChat }: LayoutWidths,
-  fallback: Partial<Pick<SplitLayoutState, 'sideW' | 'chatW'>> = {}
+  { effSide }: LayoutWidths,
+  fallback: Partial<Pick<SplitLayoutState, 'sideW'>> = {}
 ): void {
   if (!appEl) return
   appEl.style.setProperty('--sidebar-w', `${effSide || fallback.sideW || DEFAULT_SIDEBAR}px`)
-  appEl.style.setProperty('--chat-w', `${effChat || fallback.chatW || DEFAULT_CHAT}px`)
 }
 
 export function createSplitLayoutController({
   getAppEl,
-  getStageEl,
   getResizers,
   getState,
   onCommitWidths,
   onToggleSidebar,
-  onCollapseChat,
-  onExpandChat,
-  onCollapseRightPane,
-  onExpandRightPane,
   onResizeEnd,
 }: SplitLayoutOptions): () => void {
   const cleanups: Array<() => void> = []
@@ -152,7 +114,6 @@ export function createSplitLayoutController({
       if (e.button !== 0) return
       e.preventDefault()
       active = true
-      stopAllColumnSprings()
       document.body.classList.add('nf-resizing')
       el.classList.add('sliding')
       try { el.setPointerCapture(e.pointerId) } catch {}
@@ -194,9 +155,9 @@ export function createSplitLayoutController({
     })
   }
 
-  const { sideResizer, chatResizer } = getResizers()
+  const { sideResizer } = getResizers()
 
-  // 1. Sidebar resizer (bidirectional: drag left to collapse, drag from left edge to expand)
+  // Sidebar resizer (bidirectional: drag left to collapse, drag from left edge to expand)
   {
     let pendingSide: number | null = null
     let intent: 'collapse' | 'expand' | null = null
@@ -214,22 +175,23 @@ export function createSplitLayoutController({
         const appEl = getAppEl()
         const st = getState()
         const vw = window.innerWidth || 1360
-        const maxAllowed = Math.min(MAX_SIDEBAR, Math.max(MIN_SIDEBAR, Math.floor(vw * 0.36)))
+        const relX = e.clientX - LEFT_RAIL_W
+        const maxAllowed = Math.min(MAX_SIDEBAR, Math.max(MIN_SIDEBAR, Math.floor((vw - LEFT_RAIL_W - RIGHT_RAIL_W) * 0.36)))
 
         if (startedClosed) {
-          if (e.clientX >= 32) {
+          if (relX >= 32) {
             if (!expandedLive) {
               expandedLive = true
               onToggleSidebar?.(true)
             }
-            const nextSide = clamp(e.clientX, MIN_SIDEBAR, maxAllowed)
+            const nextSide = clamp(relX, MIN_SIDEBAR, maxAllowed)
             pendingSide = nextSide
             if (appEl) appEl.style.setProperty('--sidebar-w', `${nextSide}px`)
           }
           return
         }
 
-        if (e.clientX < SNAP_SIDEBAR) {
+        if (relX < SNAP_SIDEBAR) {
           intent = 'collapse'
           pendingSide = null
           setPreview(appEl, sideResizer, 'side')
@@ -238,7 +200,7 @@ export function createSplitLayoutController({
         }
         intent = null
         clearPreview(appEl, sideResizer)
-        const nextSide = clamp(e.clientX, MIN_SIDEBAR, maxAllowed)
+        const nextSide = clamp(relX, MIN_SIDEBAR, maxAllowed)
         pendingSide = nextSide
         if (appEl) {
           const w = computeLayoutWidths({ ...st, vw, sideW: nextSide })
@@ -260,103 +222,6 @@ export function createSplitLayoutController({
         const st = getState()
         if (!st.sidebarOpen) onToggleSidebar?.(true)
         onCommitWidths({ sideW: DEFAULT_SIDEBAR }, { source: 'reset' })
-      },
-    })
-  }
-
-  // 2. Chat <-> Right Stage resizer (bidirectional, independent of Sidebar)
-  {
-    let pendingChat: number | null = null
-    let collapseIntent: 'chat' | 'right' | null = null
-    let mode: 'split' | 'expand-chat' | 'expand-right' = 'split'
-    let expandedLive = false
-    bind(chatResizer, {
-      onStart() {
-        const st = getState()
-        pendingChat = null
-        collapseIntent = null
-        expandedLive = false
-        if (!st.chatOpen && st.rightOpen) mode = 'expand-chat'
-        else if (st.chatOpen && !st.rightOpen) mode = 'expand-right'
-        else mode = 'split'
-      },
-      onMove(e) {
-        const stage = getStageEl()?.getBoundingClientRect()
-        const appEl = getAppEl()
-        if (!stage || !appEl) return
-        const x = e.clientX - stage.left
-
-        if (mode === 'expand-chat') {
-          if (x >= 36) {
-            if (!expandedLive) {
-              expandedLive = true
-              onExpandChat?.()
-            }
-            const maxChat = Math.max(MIN_CHAT, Math.round(stage.width - MIN_STUDIO))
-            const nextChat = clamp(x, MIN_CHAT, maxChat)
-            pendingChat = nextChat
-            appEl.style.setProperty('--chat-w', `${nextChat}px`)
-          }
-          return
-        }
-
-        if (mode === 'expand-right') {
-          const fromRight = stage.width - x
-          if (fromRight >= 36) {
-            if (!expandedLive) {
-              expandedLive = true
-              onExpandRightPane?.()
-            }
-            const maxChat = Math.max(MIN_CHAT, Math.round(stage.width - MIN_STUDIO))
-            const nextChat = clamp(x, MIN_CHAT, maxChat)
-            pendingChat = nextChat
-            appEl.style.setProperty('--chat-w', `${nextChat}px`)
-          }
-          return
-        }
-
-        const maxChat = Math.max(MIN_CHAT, Math.round(stage.width - MIN_STUDIO))
-
-        if (x < SNAP_CHAT) {
-          collapseIntent = 'chat'
-          pendingChat = null
-          setPreview(appEl, chatResizer, 'chat')
-          appEl.style.setProperty('--chat-w', `${MIN_CHAT}px`)
-          return
-        }
-        if (stage.width - x < SNAP_RIGHT) {
-          collapseIntent = 'right'
-          pendingChat = null
-          setPreview(appEl, chatResizer, 'right')
-          appEl.style.setProperty('--chat-w', `${maxChat}px`)
-          return
-        }
-
-        collapseIntent = null
-        clearPreview(appEl, chatResizer)
-
-        const nextChat = clamp(Math.round(x), MIN_CHAT, maxChat)
-        pendingChat = nextChat
-        appEl.style.setProperty('--chat-w', `${nextChat}px`)
-      },
-      onEnd() {
-        if (collapseIntent === 'chat') {
-          onCollapseChat?.()
-        } else if (collapseIntent === 'right') {
-          onCollapseRightPane?.()
-        } else if (pendingChat != null) {
-          onCommitWidths({ chatW: pendingChat }, { source: 'drag' })
-        }
-        pendingChat = null
-        collapseIntent = null
-        mode = 'split'
-        expandedLive = false
-      },
-      onReset() {
-        const st = getState()
-        if (!st.chatOpen) onExpandChat?.()
-        if (!st.rightOpen) onExpandRightPane?.()
-        onCommitWidths({ chatW: DEFAULT_CHAT }, { source: 'reset' })
       },
     })
   }

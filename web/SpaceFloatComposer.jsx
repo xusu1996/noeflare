@@ -311,7 +311,7 @@ export function SpaceFloatComposer({
           ref={fieldRef}
           type="text"
           className="nf-float-input"
-          placeholder="让 Noe 处理这篇文章…（@ 引用语料，/ 调用技能）"
+          placeholder="让 Susie 处理这篇文章…（@ 引用语料，/ 调用技能）"
           value={draft.text}
           onChange={e => setDraft(p => ({ ...p, text: e.target.value }))}
           onKeyDown={onKeyDown}

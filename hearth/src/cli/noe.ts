@@ -316,12 +316,29 @@ async function selftest() {
       `OS 进程沙箱（${sbStatus.backend}）只读防写、密钥脱敏与内置 node (${bundledNodeOut || 'n/a'}) PATH 注入正常`
     )
 
-    // 7. Session-scoped approval grant (`allow_session`)
+    // 7. Session-scoped approval grant (`allow_session`) & Corpus human sovereignty
     const writeToolDef = {name: 'selftest.write', risk: 'write' as const, description: 't', parameters: {type: 'object' as const}, async run() { return null }}
     const beforeGrant = kernel.ctx.policy.decide(writeToolDef, {policy: 'suggest', sessionId: session.id})
     kernel.ctx.policy.grantForSession(session.id, 'selftest.write')
     const afterGrant = kernel.ctx.policy.decide(writeToolDef, {policy: 'suggest', sessionId: session.id})
     ok(beforeGrant === 'ask' && afterGrant === 'allow', '策略引擎支持「本会话始终允许」细粒度授权')
+
+    const corpusAddDef = kernel.ctx.tools.get('corpus.add')!
+    const corpusUpdateDef = kernel.ctx.tools.get('corpus.update')!
+    kernel.ctx.policy.grantForSession(session.id, 'corpus.add')
+    const dCorpusDraft = kernel.ctx.policy.decide(corpusAddDef, {policy: 'draft', sessionId: session.id}, {text: '测试语料'})
+    const dCorpusManaged = kernel.ctx.policy.decide(corpusAddDef, {policy: 'managed', sessionId: session.id}, {text: '测试语料'})
+    const dCorpusManagedNoArgs = kernel.ctx.policy.decide(corpusAddDef, {policy: 'managed', sessionId: session.id})
+    const dCorpusUpdateDraft = kernel.ctx.policy.decide(corpusUpdateDef, {policy: 'draft', sessionId: session.id}, {qid: 'q-test', note: 'x'})
+    const corpusGrantKey = corpusAddDef.sessionGrantKey?.({text: '测试语料'}, {policy: 'managed', sessionId: session.id} as any)
+    ok(
+      dCorpusDraft === 'ask' &&
+      dCorpusManaged === 'ask' &&
+      dCorpusManagedNoArgs === 'ask' &&
+      dCorpusUpdateDraft === 'ask' &&
+      corpusGrantKey === null,
+      '语料库人类主权护栏：corpus.add 在协作/自主模式及会话授权后均强制弹窗确认且禁止本会话批量放行，corpus.update 在协作模式不再自动放行'
+    )
 
     // 8. Usage cachedTokens, dynamic customProvider & Automation Heartbeat
     const uParsed = usageOf({prompt_tokens: 100, completion_tokens: 20, prompt_tokens_details: {cached_tokens: 64}, completion_tokens_details: {reasoning_tokens: 12}})
@@ -2011,6 +2028,134 @@ rl.on('line', line => {
     } finally {
       await k12.dispose()
       rmSync(root12, {recursive: true, force: true})
+    }
+
+    // 13. Pluggable Execution Engines, Session Sandbox, Unified Inbox (事项|消息) & Coordinator Hub-and-Spoke Dispatch
+    const root13 = mkdtempSync(join(tmpdir(), 'hearth-host-v2-'))
+    const data13 = join(root13, 'data')
+    const proj13 = join(root13, 'project-dir')
+    const works13 = join(root13, 'works-lib')
+    mkdirSync(data13, {recursive: true})
+    mkdirSync(proj13, {recursive: true})
+    mkdirSync(works13, {recursive: true})
+    const k13 = await createKernel({
+      dataDir: data13,
+      credentials: 'env',
+      defaults: {provider: 'offline'},
+    })
+    try {
+      // 13a. Engines detection & session sandbox/workspace metadata
+      const engines: any[] = await k13.call('engine.list', {})
+      const engineIds = engines.map(e => e.id)
+      const enginesOk = engineIds.includes('hearth-native')
+        && engineIds.includes('codex')
+        && engineIds.includes('antigravity')
+        && engineIds.includes('deepseek-harness')
+        && engines.find(e => e.id === 'hearth-native')?.available === true
+
+      const partners13: any[] = await k13.call('partner.list', {})
+      const teamSeedOk = partners13.some(p => p.id === 'noe' && p.isCoordinator)
+        && partners13.some(p => p.id === 'qinghe')
+        && partners13.some(p => p.id === 'yanqiu')
+        && partners13.some(p => p.id === 'yunzhi')
+
+      const sess13: any = await k13.call('session.create', {spaceId: 'partner:noe', title: '沙箱测试会话'})
+      const wsDefault: any = await k13.call('session.setWorkspace', {spaceId: 'partner:noe', sessionId: sess13.id, workspaceMode: 'sandbox'})
+      const wsMounted: any = await k13.call('session.setWorkspace', {spaceId: 'partner:noe', sessionId: sess13.id, workspaceMode: 'mounted', mountedPath: proj13})
+      const engSet: any = await k13.call('session.setEngine', {spaceId: 'partner:noe', sessionId: sess13.id, engineId: 'codex'})
+      const sessListAfter: any[] = await k13.call('partner.sessions', {partnerId: 'noe'})
+      const sessSummary13 = sessListAfter.find(s => s.id === sess13.id)
+      const sandboxMetaOk = existsSync(wsDefault.sandboxDir)
+        && wsMounted.meta.workspaceMode === 'mounted'
+        && wsMounted.meta.mountedPath === proj13
+        && engSet.meta.engineId === 'codex'
+        && sessSummary13?.engineId === 'codex'
+        && sessSummary13?.workspaceMode === 'mounted'
+
+      // 13b. Async Signal Tray Inbox (待处理|动态): plain drafts stay in workbench only; pending proposals project as proposal_review, support later & auto-archive on work.complete
+      await k13.call('space.mount', {path: works13, name: '作品库13'})
+      const wbDoc: any = await k13.call('work.create', {spaceId: 'workbench:default', title: '收件箱测试稿', kind: 'article', body: '# 收件箱测试稿\n\n测试正文内容。\n'})
+      const inboxPlainRes: any = await k13.call('inbox.list', {channel: 'item'})
+      const plainNotInInbox = !inboxPlainRes.entries.some((e: any) => e.workRef?.workId === wbDoc.id)
+      await k13.ctx.proposals.createWorkEdit({
+        spaceId: 'workbench:default',
+        workId: wbDoc.id,
+        edits: [],
+        newTitle: '收件箱测试稿（改稿建议）',
+        rationale: '伙伴优化标题结构',
+        origin: 'thread',
+      })
+      const inboxItemsRes: any = await k13.call('inbox.list', {channel: 'item'})
+      const wbInboxEntry = inboxItemsRes.entries.find((e: any) => e.workRef?.workId === wbDoc.id && e.kind === 'proposal_review')
+      await k13.call('inbox.updateStatus', {id: wbInboxEntry.id, status: 'later'})
+      const afterLater: any = await k13.call('inbox.list', {channel: 'item', status: 'later'})
+      const movedLaterOk = afterLater.entries.some((e: any) => e.id === wbInboxEntry.id)
+      await k13.call('work.complete', {spaceId: 'workbench:default', workId: wbDoc.id})
+      const afterComplete: any = await k13.call('inbox.list', {channel: 'item', includeArchived: true})
+      const archivedAfterComplete = afterComplete.entries.find((e: any) => e.id === wbInboxEntry.id)?.status === 'archived'
+
+      // Message channel: FYI auto-dismissed on markOriginRead
+      const fyiEntry: any = await k13.call('inbox.post', {
+        channel: 'message',
+        status: 'fyi',
+        kind: 'automation_digest',
+        title: '早间热点巡检',
+        summary: '一切正常，发现 3 条参考线索',
+        spaceId: 'partner:noe',
+        sessionId: sess13.id,
+      })
+      const readRes: any = await k13.call('inbox.markOriginRead', {spaceId: 'partner:noe', sessionId: sess13.id})
+      const afterReadMsgs: any = await k13.call('inbox.list', {channel: 'message', includeArchived: true})
+      const fyiArchivedOk = readRes.dismissed >= 1 && afterReadMsgs.entries.find((e: any) => e.id === fyiEntry.id)?.status === 'archived'
+
+      // Inbox settings persistence
+      const updatedSettings13: any = await k13.call('settings.update', {inbox: {openBehavior: 'compact', muteNotifications: true, autoTidyDays: 5}})
+      const inboxSettingsOk = updatedSettings13.inbox?.openBehavior === 'compact'
+        && updatedSettings13.inbox?.muteNotifications === true
+        && updatedSettings13.inbox?.autoTidyDays === 5
+
+      // 13c. Hub-and-Spoke Coordinator dispatch -> isolated task_run (clean 1v1 DM list) + panorama.overview
+      const qingheBefore: any[] = await k13.call('partner.sessions', {partnerId: 'qinghe'})
+      const dispatchRes: any = await k13.call('partner.dispatch', {
+        spaceId: 'partner:noe',
+        sessionId: sess13.id,
+        assignments: [{partnerId: 'qinghe', title: '调研离线测试', instruction: '请输出一条简短测试结论'}],
+      })
+      const qingheAfter: any[] = await k13.call('partner.sessions', {partnerId: 'qinghe'})
+      const pano: any = await k13.call('panorama.overview', {})
+      const taskRunId = dispatchRes.results?.[0]?.sessionId
+      const dispatchIsolatedOk = dispatchRes.dispatched === 1
+        && !!taskRunId
+        && qingheAfter.length === qingheBefore.length
+        && !qingheAfter.some(s => s.id === taskRunId)
+        && pano.sessions.some((s: any) => s.id === taskRunId && s.kind === 'task_run' && s.dispatchedBy === 'noe')
+        && pano.partners.length >= 4
+
+      // 13d. Per-partner reasoningEffort, disabledToolGroups, defaultWorkspace & partner.resetDefault
+      const qSaved: any = await k13.call('partner.save', {
+        id: 'qinghe',
+        name: '青禾',
+        reasoningEffort: 'low',
+        defaultWorkspace: proj13,
+        disabledToolGroups: ['shell', 'automation'],
+      })
+      const qReset: any = await k13.call('partner.resetDefault', {partnerId: 'qinghe'})
+      const partnerInspectorOk = qSaved.reasoningEffort === 'low'
+        && qSaved.defaultWorkspace === proj13
+        && Array.isArray(qSaved.disabledToolGroups) && qSaved.disabledToolGroups.includes('shell')
+        && qReset.reasoningEffort === 'inherit'
+        && qReset.defaultWorkspace === ''
+        && Array.isArray(qReset.disabledToolGroups) && qReset.disabledToolGroups.length === 0
+
+      ok(
+        enginesOk && teamSeedOk && sandboxMetaOk &&
+        plainNotInInbox && !!wbInboxEntry && movedLaterOk && archivedAfterComplete && fyiArchivedOk && inboxSettingsOk &&
+        dispatchIsolatedOk && partnerInspectorOk,
+        '13 宿主化内核总验（4大执行引擎探测、会话沙箱与挂载元数据、纯净异步信号信箱（纯草稿不入箱/待审改稿自动投影/自动归档/已读收起/设置持久化）、幕僚长星型派单、伙伴能力配置与重置默认）全部通过'
+      )
+    } finally {
+      await k13.dispose()
+      rmSync(root13, {recursive: true, force: true})
     }
 
   } finally {

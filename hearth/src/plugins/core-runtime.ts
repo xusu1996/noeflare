@@ -105,6 +105,7 @@ export const coreRuntimePlugin = {
       selection: p.selection,
       attachments: p.attachments,
       images: p.images,
+      engineId: p.engineId || undefined,
       route: p.route,
       reasoningEffort: p.reasoningEffort,
       policy: p.policy,

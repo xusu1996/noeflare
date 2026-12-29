@@ -10,6 +10,14 @@
   height: fit-content; width: min(798px, 100vw - 64px, 139vh - 180px);
   color: var(--ink); --nc-serif: 'Songti SC','STSong','Noto Serif SC','SimSun',serif;
 }
+.nf-nc-stage.is-inline {
+  position: relative;
+  inset: auto;
+  z-index: 1;
+  width: min(760px, 100% - 56px, 132vh - 200px);
+  margin: auto;
+  padding: 24px 0 36px;
+}
 .nf-nc-stage header { display: flex; align-items: center; justify-content: space-between; margin: 0 2px 25px; }
 .nf-nc-stage h2 { margin: 0; font: 600 30px/1.3 var(--nc-serif); letter-spacing: .04em; }
 .nf-nc-close, .nf-nc-go { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; }
