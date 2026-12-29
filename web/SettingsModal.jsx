@@ -1,19 +1,25 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Search, Cpu, Palette, HardDrive, RefreshCw, Inbox, X, SlidersHorizontal, Info, Trash2,
+  Folder, FolderOpen, Plus,
 } from 'lucide-react'
 import { IconSettings, IconNoeSpark } from './AppIcon.jsx'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { dialog, toast } from './ui.js'
 import { getSplashPrefs } from './splash-themes.js'
-import { notifyWorkbench } from './workbench/store.js'
+import { notifyWorkbench, useWorkbenchVersion } from './workbench/store.js'
 import { SettingsGeneralTab, SettingsAppearanceTab } from './SettingsGeneralTab.jsx'
 import { SettingsAiTab } from './SettingsAiTab.jsx'
 import { SettingsMemoryTab } from './SettingsSkillsMemoryTab.jsx'
 import { SettingsInboxTab } from './SettingsInboxTab.jsx'
 import { SettingsEnginesTab } from './SettingsEnginesTab.jsx'
 import { SettingsAboutTab } from './components/SettingsAboutTab.tsx'
+import {
+  SettingsMountedFoldersTab,
+  collectUserMountedFolders,
+  folderPathKey,
+} from './components/SettingsMountedFoldersTab.tsx'
 
 const TAB_GROUPS = [
   {
@@ -45,6 +51,7 @@ const TABS = TAB_GROUPS.flatMap(g => g.items)
 
 function resolveTabAlias(raw) {
   if (raw === 'capture') return 'storage'
+  if (typeof raw === 'string' && raw.startsWith('mount:')) return raw
   if (TABS.some(t => t[0] === raw)) return raw
   return 'general'
 }
@@ -59,14 +66,17 @@ function formatBytes(bytes) {
 }
 
 const STORAGE_CATEGORIES = [
-  ['corpusAndConfig', '语料与配置', 'corpus'],
+  ['corpusAndConfig', '原料与配置', 'corpus'],
   ['sessionsAndMedia', '会话与附图', 'sessions'],
   ['snapshotsAndTrash', '快照与恢复站', 'snapshots'],
   ['browserCache', '浏览器缓存', 'browser'],
 ]
 
 export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNotes }) {
+  const wbVer = useWorkbenchVersion()
   const [tab, setTab] = useState(() => resolveTabAlias(initialTab))
+  const [builtInDefaultPath, setBuiltInDefaultPath] = useState('')
+  const [mountRev, setMountRev] = useState(0)
   const mainRef = useRef(null)
 
   useEffect(() => {
@@ -156,7 +166,7 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
     if (!noe.connected || pruningTempSandbox) return
     const ok = await dialog(
       '清理全部会话临时空间？',
-      '将清理未挂载本地目录的会话所产生的临时脚本与缓存文件。语料库、作品库及你主动挂载的本机文件夹完全不受影响。',
+      '将清理未挂载本地目录的会话所产生的临时脚本与缓存文件。原料库、作品库及你主动挂载的本机文件夹完全不受影响。',
       '一键清理'
     )
     if (!ok) return
@@ -181,7 +191,7 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
     if (target === 'snapshots') {
       const ok = await dialog(
         '清理历史快照与恢复站？',
-        '将清空各作品库目录中残留的历史版本快照与回收站缓存。不会触碰任何正文 .md 文稿、语料库或活跃会话。',
+        '将清空各作品库目录中残留的历史版本快照与回收站缓存。不会触碰任何正文 .md 文稿、原料库或活跃会话。',
         '确认清理'
       )
       if (!ok) return
@@ -290,6 +300,54 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
     } catch (e) { toast(e?.message || '连接测试失败') }
   }
 
+  useEffect(() => {
+    d.call('hearthDefaultSpace').then(g => {
+      if (g?.path) setBuiltInDefaultPath(String(g.path))
+    }).catch(() => {})
+    const bumpMounts = () => setMountRev(v => v + 1)
+    window.addEventListener('noe-settings', bumpMounts)
+    window.addEventListener('space-mounted', bumpMounts)
+    return () => {
+      window.removeEventListener('noe-settings', bumpMounts)
+      window.removeEventListener('space-mounted', bumpMounts)
+    }
+  }, [])
+
+  const mountedFolders = useMemo(() => collectUserMountedFolders({
+    spaces: noe.spaces,
+    workspaces: noe.settings?.workspaces,
+    dataDir: d.appInfo?.dataDir,
+    builtInDefaultPath,
+    defaultSpace: noe.getDefaultSpace?.(),
+  }), [wbVer, mountRev, builtInDefaultPath, noe.spaces, noe.settings?.workspaces])
+
+  const handleMountFolder = useCallback(async () => {
+    try {
+      if (!noe.connected) {
+        toast('Hearth 内核尚未连接')
+        return
+      }
+      const mounted = await noe.mountSpace?.()
+      setMountRev(v => v + 1)
+      if (mounted?.path) {
+        const key = folderPathKey(mounted.path, mounted.id)
+        if (key) setTab('mount:' + key)
+      }
+    } catch (e) {
+      toast(e?.message || '挂载文件夹失败')
+    }
+  }, [])
+
+  const handleFolderUnmounted = useCallback((removedKey) => {
+    setMountRev(v => v + 1)
+    const remaining = mountedFolders.filter(f => f.key !== removedKey)
+    if (remaining.length > 0) {
+      setTab('mount:' + remaining[0].key)
+    } else {
+      setTab('storage')
+    }
+  }, [mountedFolders])
+
   const q = filterText.trim().toLowerCase()
   const visibleGroups = TAB_GROUPS
     .map(g => ({
@@ -297,6 +355,18 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
       items: q ? g.items.filter(t => (t[1] + ' ' + t[3] + ' ' + g.label).toLowerCase().includes(q)) : g.items,
     }))
     .filter(g => g.items.length > 0)
+
+  const mountGroupMatchesQuery = !q || '已挂载文件夹 添加文件夹 挂载 项目 工作区 agents.md'.includes(q)
+  const visibleMountedFolders = q
+    ? mountedFolders.filter(f => `${f.name} ${f.path} 已挂载文件夹 项目 工作区 agents.md`.toLowerCase().includes(q))
+    : mountedFolders
+  const showMountedGroup = mountGroupMatchesQuery || visibleMountedFolders.length > 0
+
+  const isMountTab = typeof tab === 'string' && tab.startsWith('mount:')
+  const activeMountedFolder = isMountTab
+    ? (mountedFolders.find(f => ('mount:' + f.key) === tab || (f.spaceId && ('mount:' + f.spaceId) === tab)) || null)
+    : null
+
   const monthKey = new Date().toISOString().slice(0, 7)
   const monthUsage = usage?.months?.[monthKey]
 
@@ -333,6 +403,92 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
                 ))}
               </div>
             ))}
+
+            {showMountedGroup && (
+              <div className="nf-settings-nav-group">
+                <div
+                  className="nf-settings-group-label"
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 4 }}
+                >
+                  <span>已挂载文件夹</span>
+                  <button
+                    type="button"
+                    title="添加本地文件夹"
+                    aria-label="添加文件夹"
+                    onClick={handleMountFolder}
+                    style={{
+                      width: 20,
+                      height: 20,
+                      padding: 0,
+                      borderRadius: 5,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 0,
+                    }}
+                  >
+                    <Plus size={12.5} />
+                  </button>
+                </div>
+
+                {mountedFolders.length === 0 ? (
+                  <>
+                    <div
+                      style={{
+                        padding: '2px 10px 4px',
+                        fontSize: 11.5,
+                        color: 'var(--faint)',
+                        lineHeight: 1.4,
+                      }}
+                    >
+                      暂未挂载外部文件夹
+                    </div>
+                    <button type="button" onClick={handleMountFolder}>
+                      <Plus size={14} />
+                      <span>添加文件夹</span>
+                    </button>
+                  </>
+                ) : (
+                  visibleMountedFolders.map(item => {
+                    const tabId = 'mount:' + item.key
+                    const selected = activeMountedFolder ? activeMountedFolder.key === item.key : tab === tabId
+                    const FolderIcon = selected ? FolderOpen : Folder
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        title={item.path}
+                        onClick={() => setTab(tabId)}
+                      >
+                        <FolderIcon size={15} />
+                        <span
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {item.name}
+                        </span>
+                        {!item.available && (
+                          <span
+                            title="目录不可用"
+                            aria-label="目录不可用"
+                            style={{ fontSize: 11, flexShrink: 0 }}
+                          >
+                            ⚠️
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })
+                )}
+              </div>
+            )}
           </nav>
 
           <div className="nf-settings-ver">
@@ -342,6 +498,14 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
 
         <main ref={mainRef} className="nf-settings-main">
           <div className="nf-settings-inner">
+            {isMountTab && (
+              <SettingsMountedFoldersTab
+                folder={activeMountedFolder}
+                onMountFolder={handleMountFolder}
+                onUnmounted={handleFolderUnmounted}
+              />
+            )}
+
             {tab === 'engines' && <SettingsEnginesTab />}
 
             {tab === 'general' && (
@@ -413,7 +577,7 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
               return (
                 <>
                   <h2 className="nf-sec-title">存储</h2>
-                  <p className="nf-sec-intro">所有文稿、语料与对话历史均以开放格式保存在你的本机，可随时备份或导出到 Obsidian。</p>
+                  <p className="nf-sec-intro">所有文稿、原料库与对话历史均以开放格式保存在你的本机，可随时备份或导出到 Obsidian。</p>
 
                   <div className="nf-card nf-storage-card">
                     <div className="nf-storage-head">
@@ -478,7 +642,7 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
                           会话临时空间
                           {tempSandboxStats ? ` · ${tempSandboxStats.count} 个目录` : ''}
                         </span>
-                        <span className="nf-desc">未挂载本机文件夹时，伙伴生成的脚本与中间产物保存在独立临时空间；语料库、作品库与本机目录不受影响</span>
+                        <span className="nf-desc">未挂载本机文件夹时，伙伴生成的脚本与中间产物保存在独立临时空间；原料库、作品库与本机目录不受影响</span>
                       </div>
                       <div className="nf-storage-clean-right">
                         <span className="nf-storage-size">{tempSandboxStats ? formatBytes(tempSandboxStats.totalBytes) : '—'}</span>
@@ -545,7 +709,7 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
                     <div className="nf-card-row">
                       <div className="nf-card-meta">
                         <span className="nf-label">本地数据目录{d.appInfo?.channel === 'test' ? '（隔离测试通道）' : ''}</span>
-                        <span className="nf-desc">{d.appInfo?.dataDir ? <code>{d.appInfo.dataDir}</code> : '所有稿件、语料与对话历史均以开放格式保存在本机'}</span>
+                        <span className="nf-desc">{d.appInfo?.dataDir ? <code>{d.appInfo.dataDir}</code> : '所有稿件、原料库与对话历史均以开放格式保存在本机'}</span>
                       </div>
                       <button className="nf-btn-soft" type="button" onClick={() => d.call('folder')}>打开文件夹</button>
                     </div>
@@ -559,8 +723,8 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
                     {d.appInfo?.channel === 'test' && d.appInfo?.hasReleaseCorpus && (
                       <div className="nf-card-row">
                         <div className="nf-card-meta">
-                          <span className="nf-label">从正式版只读导入语料副本</span>
-                          <span className="nf-desc">仅读取正式版 Susie 语料并追加缺失条目到当前测试通道，绝不修改正式版任何文件</span>
+                          <span className="nf-label">从正式版只读导入原料库副本</span>
+                          <span className="nf-desc">仅读取正式版 Susie 原料库并追加缺失条目到当前测试通道，绝不修改正式版任何文件</span>
                         </div>
                         <button className="nf-btn-soft accent" type="button" onClick={async () => {
                           try {
@@ -569,7 +733,7 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
                             if (res?.imported) parts.push(`已导入 ${res.imported} 条`)
                             if (res?.skipped) parts.push(`跳过重复 ${res.skipped} 条`)
                             if (res?.failed) parts.push(`失败 ${res.failed} 条`)
-                            toast(parts.length ? parts.join(' · ') : '没有需要导入的新语料')
+                            toast(parts.length ? parts.join(' · ') : '没有需要导入的新原料')
                             refreshStorageStats()
                           } catch (e) { toast(e?.message || '导入失败') }
                         }}>导入副本</button>
