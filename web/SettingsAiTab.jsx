@@ -70,9 +70,6 @@ const CTX_OPTIONS = [
 ]
 
 const AI_TAB_STYLES = `
-.nf-settings-inner:has(.nf-ai-shell) {
-  width: min(100%, 920px);
-}
 .nf-ai-top-bar {
   display: flex;
   align-items: center;
@@ -94,7 +91,7 @@ const AI_TAB_STYLES = `
 
 .nf-ai-shell {
   display: grid;
-  grid-template-columns: 214px minmax(0, 1fr);
+  grid-template-columns: 188px minmax(0, 1fr);
   gap: 14px;
   align-items: start;
 }

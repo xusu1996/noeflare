@@ -86,6 +86,7 @@ body.mode-settings #app { display: none !important; }
 }
 
 .nf-settings-main {
+  --settings-max-w: 820px;
   flex: 1;
   min-width: 0;
   overflow: auto;
@@ -94,7 +95,7 @@ body.mode-settings #app { display: none !important; }
   user-select: text;
 }
 .nf-settings-inner {
-  width: min(100%, 740px);
+  width: min(100%, var(--settings-max-w));
   margin: 0 auto;
   display: flex;
   flex-direction: column;
