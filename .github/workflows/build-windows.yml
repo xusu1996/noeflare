@@ -2,6 +2,11 @@ name: Build Windows Release
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional GitHub Release tag to attach Windows installers to (e.g. v1.0.042)'
+        required: false
+        default: ''
   push:
     tags:
       - 'v*'
@@ -34,6 +39,7 @@ jobs:
         env:
           NOEFLARE_CHANNEL: release
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           node hearth/Tools/bundle.mjs
           node hearth/dist/hearth.mjs selftest
 
@@ -42,6 +48,7 @@ jobs:
         env:
           NOEFLARE_CHANNEL: release
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           if (-not (Test-Path 'assets/NoefLare.ico')) {
             node scripts/build-win-icons.mjs
           }
@@ -77,12 +84,13 @@ jobs:
           if-no-files-found: error
 
       - name: Attach Windows installers to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = if ($env:INPUT_RELEASE_TAG) { $env:INPUT_RELEASE_TAG } else { $env:GITHUB_REF_NAME }
           $files = @(Get-ChildItem -Path 'dist-release' -Include '*.exe','*.exe.sha256' -File | ForEach-Object { $_.FullName })
           if ($files.Count -eq 0) {
             throw "No Windows release binaries found in dist-release/"

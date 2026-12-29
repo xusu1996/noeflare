@@ -3,7 +3,7 @@
 import {createRequire} from 'node:module'
 import {cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {dirname, join} from 'node:path'
-import {fileURLToPath} from 'node:url'
+import {fileURLToPath, pathToFileURL} from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const esbuildCandidates = [
@@ -12,7 +12,7 @@ const esbuildCandidates = [
 ]
 const esbuildPath = esbuildCandidates.find(p => existsSync(p))
 if (!esbuildPath) throw new Error('esbuild not found')
-const {build} = await import(esbuildPath)
+const {build} = await import(pathToFileURL(esbuildPath).href)
 const out = join(root, 'dist')
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 rmSync(out, {recursive: true, force: true})
