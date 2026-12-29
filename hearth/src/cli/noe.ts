@@ -560,7 +560,7 @@ async function selftest() {
       const boOk = await kernel.ctx.tools.execute({id: 'c_bo_ok', name: 'browser.open', args: {url: 'assets/avatar.svg'}}, tDraft)
       const boDeny = await kernel.ctx.tools.execute({id: 'c_bo_deny', name: 'browser.open', args: {url: '/etc/passwd'}}, tDraft)
       ok(
-        boOk.ok && boOk.result?.preview === true && browserOpenedLocal.endsWith('assets/avatar.svg') && !boDeny.ok,
+        boOk.ok && boOk.result?.preview === true && browserOpenedLocal.replace(/\\/g, '/').endsWith('assets/avatar.svg') && !boDeny.ok,
         'browser.open 支持预览工作区本地 SVG 并拒绝越界路径 /etc/passwd'
       )
     } finally {

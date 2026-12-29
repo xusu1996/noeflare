@@ -30,10 +30,11 @@ export interface ConfinedCommand {
 const SAFE_ENV_KEYS = new Set([
   'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE',
   'TMPDIR', 'TEMP', 'TMP', 'TERM', 'COLORTERM', 'NO_COLOR',
-  'SystemRoot', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'WINDIR',
-  'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'PROGRAMDATA',
+  'SystemRoot', 'SYSTEMROOT', 'SystemDrive', 'COMSPEC', 'PATHEXT', 'WINDIR', 'OS',
+  'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'PROGRAMDATA', 'ProgramFiles', 'ProgramFiles(x86)',
   'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS',
 ])
+const SAFE_ENV_KEYS_UPPER = new Set(Array.from(SAFE_ENV_KEYS, k => k.toUpperCase()))
 
 const SECRET_KEY_RE = /(API[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|AUTH|PRIVATE[_-]?KEY|COOKIE|SESSION)/i
 
@@ -107,11 +108,17 @@ export class Sandbox extends Service {
    */
   scrubEnv(extraEnv?: Record<string, string>): Record<string, string> {
     const out: Record<string, string> = {}
+    const isWin = process.platform === 'win32'
     for (const [k, v] of Object.entries(process.env)) {
       if (v === undefined) continue
       if (SECRET_KEY_RE.test(k)) continue
-      if (SAFE_ENV_KEYS.has(k) || k.startsWith('XDG_')) {
-        out[k] = v
+      const upper = k.toUpperCase()
+      if ((isWin ? SAFE_ENV_KEYS_UPPER.has(upper) : SAFE_ENV_KEYS.has(k)) || k.startsWith('XDG_')) {
+        if (isWin && upper === 'PATH') {
+          out.PATH = out.PATH ? `${out.PATH}${delimiter}${v}` : v
+        } else {
+          out[k] = v
+        }
       }
     }
     const nodeBinName = process.platform === 'win32' ? 'node.exe' : 'node'
