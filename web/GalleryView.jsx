@@ -6,7 +6,8 @@ import {
   Copy, PanelLeft, ArrowRight, Check, Tag, FolderInput,
   Trash2, CheckSquare, X, Upload, Link2, Play, ExternalLink,
   Image as ImageIcon, Video, AlignLeft, AlertCircle,
-  Music, File as FileIcon, ZoomIn, ZoomOut, RotateCcw, Layers, Pencil
+  Music, File as FileIcon, ZoomIn, ZoomOut, RotateCcw, Layers, Pencil,
+  Hash, Inbox
 } from 'lucide-react'
 import { IconNoeSpark, IconCapture, IconCorpus, IconNotePen } from './AppIcon.jsx'
 import { desk as d } from './services/desk.js'
@@ -17,6 +18,9 @@ import { openMenu, dialog, run, toast } from './ui.js'
 import { fileManagerName, fmtShortcut } from './platform.js'
 import { SegmentedControl } from './Primitives.jsx'
 import { buildLocalPreviewUrl } from './ArtifactPane.jsx'
+import { AnimatedColumn } from './motion.js'
+import { SecondarySidebarShell } from './components/SecondarySidebarShell.tsx'
+import { CascadingFilterMenu } from './components/CascadingFilterMenu.tsx'
 import {
   formatCorpusOriginLabel,
   getCorpusTags,
@@ -70,6 +74,144 @@ const BINDING_STATUS_SHORT = {
   draft_filled: '草稿',
   planned: '计划',
   archived: '归档',
+}
+
+const WORK_FORMAT_TABS = WORK_CATEGORIES.filter(([k]) => k !== 'series')
+
+const TIME_FILTER_OPTIONS = [
+  { value: '', label: '不限时间' },
+  { value: 'today', label: '今天' },
+  { value: '7d', label: '最近 7 天' },
+  { value: '30d', label: '最近 30 天' },
+  { value: '90d', label: '最近 90 天' },
+]
+
+const WORK_PLATFORM_FILTERS = [
+  { value: 'wechat', label: '公众号', color: '#07c160', aliases: ['wechat', 'wechat_mp', 'gzh'] },
+  { value: 'xiaohongshu', label: '小红书', color: '#ff2442', aliases: ['xiaohongshu', 'xhs'] },
+  { value: 'zhihu', label: '知乎', color: '#056de8', aliases: ['zhihu'] },
+  { value: 'bilibili', label: 'B站', color: '#fb7299', aliases: ['bilibili', 'bili'] },
+  { value: 'douyin', label: '抖音', color: '#3b4252', aliases: ['douyin'] },
+  { value: 'weibo', label: '微博', color: '#e6162d', aliases: ['weibo'] },
+  { value: 'x', label: 'X', color: '#475569', aliases: ['x', 'twitter'] },
+  { value: 'jike', label: '即刻', color: '#d4a000', aliases: ['jike'] },
+]
+
+function normalizePlatformFilterKey(platformId) {
+  const pid = String(platformId || '').toLowerCase().trim()
+  if (!pid) return ''
+  for (const pf of WORK_PLATFORM_FILTERS) {
+    if (pf.aliases.includes(pid)) return pf.value
+  }
+  return pid
+}
+
+function matchesTimeRange(ts, range) {
+  if (!range) return true
+  const t = Number(ts) || 0
+  if (!t) return false
+  if (range === 'today') {
+    const start = new Date()
+    start.setHours(0, 0, 0, 0)
+    return t >= start.getTime()
+  }
+  const days = range === '7d' ? 7 : range === '30d' ? 30 : range === '90d' ? 90 : 0
+  if (!days) return true
+  return (Date.now() - t) <= days * 24 * 60 * 60 * 1000
+}
+
+function getCorpusFileExtension(q) {
+  const cand = String(q?.media?.fileName || q?.media?.relPath || '').split(/[?#]/)[0]
+  const m = cand.match(/\.([a-z0-9]{1,8})$/i)
+  if (m) return m[1].toUpperCase()
+  const mime = String(q?.media?.mime || '').toLowerCase()
+  if (mime.includes('pdf')) return 'PDF'
+  if (mime.includes('png')) return 'PNG'
+  if (mime.includes('jpeg') || mime.includes('jpg')) return 'JPG'
+  if (mime.includes('webp')) return 'WEBP'
+  if (mime.includes('svg')) return 'SVG'
+  if (mime.includes('gif')) return 'GIF'
+  if (mime.includes('mp4')) return 'MP4'
+  if (mime.includes('webm')) return 'WEBM'
+  if (mime.includes('mpeg') && mime.startsWith('audio/')) return 'MP3'
+  if (mime.includes('wav')) return 'WAV'
+  if (mime.includes('html')) return 'HTML'
+  if (mime.includes('json')) return 'JSON'
+  if (mime.includes('markdown')) return 'MD'
+  return ''
+}
+
+function buildCorpusTagTree(quotes) {
+  const exactCounts = new Map()
+  const prefixItems = new Map()
+
+  for (const q of quotes) {
+    const tags = getCorpusTags(q)
+    for (const tag of tags) {
+      exactCounts.set(tag, (exactCounts.get(tag) || 0) + 1)
+      const parts = tag.split('/').filter(Boolean)
+      let acc = ''
+      for (let i = 0; i < parts.length; i++) {
+        acc = i === 0 ? parts[0] : `${acc}/${parts[i]}`
+        if (!prefixItems.has(acc)) prefixItems.set(acc, new Set())
+        prefixItems.get(acc).add(q.id)
+      }
+    }
+  }
+
+  const root = []
+  const nodeMap = new Map()
+
+  const ensureNode = (fullPath, label, depth) => {
+    if (nodeMap.has(fullPath)) return nodeMap.get(fullPath)
+    const node = {
+      path: fullPath,
+      label,
+      depth,
+      isExactTag: exactCounts.has(fullPath),
+      exactCount: exactCounts.get(fullPath) || 0,
+      totalCount: prefixItems.get(fullPath)?.size || 0,
+      children: [],
+    }
+    nodeMap.set(fullPath, node)
+    const slashIdx = fullPath.lastIndexOf('/')
+    if (slashIdx < 0) {
+      root.push(node)
+    } else {
+      const parentPath = fullPath.slice(0, slashIdx)
+      const parentLabel = parentPath.split('/').pop() || parentPath
+      const parent = ensureNode(parentPath, parentLabel, depth - 1)
+      parent.children.push(node)
+    }
+    return node
+  }
+
+  const allPaths = [...prefixItems.keys()].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  for (const fullPath of allPaths) {
+    const parts = fullPath.split('/')
+    ensureNode(fullPath, parts[parts.length - 1], parts.length - 1)
+  }
+
+  const sortNodes = list => {
+    list.sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
+    for (const n of list) sortNodes(n.children)
+  }
+  sortNodes(root)
+  return root
+}
+
+function filterCorpusTagTree(nodes, rawQuery) {
+  const q = String(rawQuery || '').trim().toLowerCase()
+  if (!q) return nodes
+  const out = []
+  for (const node of nodes) {
+    const filteredChildren = filterCorpusTagTree(node.children, q)
+    const selfMatch = node.label.toLowerCase().includes(q) || node.path.toLowerCase().includes(q)
+    if (selfMatch || filteredChildren.length > 0) {
+      out.push({ ...node, children: filteredChildren })
+    }
+  }
+  return out
 }
 
 function resolveWorkCanonicalId(x) {
@@ -214,7 +356,6 @@ async function assignWorkSeriesOnDisk(work, nextSeries) {
 
 const originLabel = formatCorpusOriginLabel
 const unique = xs => [...new Set(xs.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
-const optionsOf = xs => xs.map(t => [t, t])
 
 function Preview({ x }) {
   const lines = (x.doc?.content || []).slice(0, 4)
@@ -226,19 +367,6 @@ function Preview({ x }) {
         {lines.length ? lines.slice(0, 4).map((line, i) => <p key={i}>{line}</p>) : <p>暂无正文</p>}
       </article>
     </div>
-  )
-}
-
-function Filter({ label, value, set, options }) {
-  const name = options.find(([k]) => k === value)?.[1] || '全部' + label
-  return (
-    <label className="gFilter" data-active={!!value} title={name}>
-      <span>{name}</span><ChevronDown size={13} />
-      <select aria-label={label} value={value} onChange={e => set(e.target.value)}>
-        <option value="">全部{label}</option>
-        {options.map(([k, text]) => <option key={k} value={k}>{text}</option>)}
-      </select>
-    </label>
   )
 }
 
@@ -2366,6 +2494,8 @@ function CorpusCard({
   onToggleSelect,
   onInspect,
   onEnterSelect,
+  onDragStartCard,
+  onDragEndCard,
 }) {
   const srcLabel = originLabel(q)
   const tags = getCorpusTags(q)
@@ -2414,6 +2544,18 @@ function CorpusCard({
         (selected ? ' is-selected' : '')
       }
       aria-selected={selectMode ? selected : undefined}
+      draggable={!selectMode || selected}
+      onDragStart={e => {
+        if (selectMode && !selected) {
+          e.preventDefault()
+          return
+        }
+        e.dataTransfer.effectAllowed = 'copy'
+        e.dataTransfer.setData('application/x-susie-corpus-id', q.id)
+        e.dataTransfer.setData('text/plain', q.text || q.media?.fileName || q.id)
+        onDragStartCard?.(q.id)
+      }}
+      onDragEnd={() => onDragEndCard?.()}
       onClick={e => {
         if (selectMode) {
           onToggleSelect(e.shiftKey)
@@ -2421,7 +2563,7 @@ function CorpusCard({
         }
         run(() => onInspect(q, refs))
       }}
-      title={selectMode ? '点击切换选中（Shift 连选）' : '点击查看详情与编辑标签'}
+      title={selectMode ? '点击切换选中（Shift 连选）' : '点击查看详情与编辑标签；拖拽到左侧标签可快速打标'}
     >
       {selectMode && <SelectCheck selected={selected} />}
 
@@ -2587,6 +2729,7 @@ export function GalleryView({
   onOpenWork,
   onPreviewWork,
   sidebarOpen = true,
+  sidebarWidth = 240,
   onToggleSidebar,
   openSpaceCount = 0,
   onResumeSpaceEditor,
@@ -2598,18 +2741,25 @@ export function GalleryView({
   const quotes = d.corpus
   const [view, setView] = useState('grid')
   const [order, setOrder] = useState(true)
-  const [category, setCategory] = useState('all') // 'all' | 'article' | 'image_text' | 'video' | 'short_post' | 'series'
+  const [category, setCategory] = useState('all') // 'all' | 'article' | 'image_text' | 'video' | 'short_post'
   const [mediaFilter, setMediaFilter] = useState('all') // 'all' | 'text' | 'image' | 'video' | 'audio' | 'other'
   const [spaceFilter, setSpaceFilter] = useState('')
   const [clipFilter, setClipFilter] = useState('') // '' | 'noted' | 'cited' | 'uncited'
   const [source, setSource] = useState('')
+  const [timeRange, setTimeRange] = useState('') // '' | 'today' | '7d' | '30d' | '90d'
+  const [extFilter, setExtFilter] = useState('') // '' | 'PDF' | 'PNG' | ...
+  const [publishStatusFilter, setPublishStatusFilter] = useState('') // '' | 'published' | 'draft_filled' | 'planned' | 'unbound'
+  const [platformFilter, setPlatformFilter] = useState('') // '' | 'wechat' | 'xiaohongshu' | ...
+  const [untaggedOnly, setUntaggedOnly] = useState(false)
+  const [unassignedSeriesOnly, setUnassignedSeriesOnly] = useState(false)
+  const [tagSearch, setTagSearch] = useState('')
+  const [collapsedTagNodes, setCollapsedTagNodes] = useState(() => new Set())
+  const [dragOverTag, setDragOverTag] = useState(null)
   const [query, setQuery] = useState('')
   const [topic, setTopic] = useState('')
   const [inspectState, setInspectState] = useState(null) // { q, refs }
   const [createDialog, setCreateDialog] = useState(null) // { mediaType } | null
   const [seriesDialog, setSeriesDialog] = useState(null) // { initialSeries } | null
-  const [collapsedSeries, setCollapsedSeries] = useState(() => new Set())
-  const [unassignedOpen, setUnassignedOpen] = useState(true)
   const [corpusStorage, setCorpusStorage] = useState(null) // { folderPath, isDefault }
   const [workBindingsMap, setWorkBindingsMap] = useState({})
   const [selectMode, setSelectMode] = useState(false)
@@ -2618,6 +2768,7 @@ export function GalleryView({
   const [batchDialog, setBatchDialog] = useState(null) // 'tag' | 'move' | null
 
   const mainScrollRef = useRef(null)
+  const draggingCorpusIdsRef = useRef([])
 
   const refreshCorpusListFromKernel = useCallback(async () => {
     if (!noe.connected) return
@@ -2647,7 +2798,7 @@ export function GalleryView({
     return () => window.removeEventListener('corpus-loaded', onCorpusLoaded)
   }, [noe.connected, isCorpus, refreshCorpusListFromKernel])
 
-  // Fetch & subscribe to `media.workBindingsMap` for WorkCard platform destination badges
+  // Fetch & subscribe to `media.workBindingsMap` for WorkCard platform destination badges & filters
   useEffect(() => {
     let alive = true
     const reloadBindings = () => {
@@ -2668,34 +2819,12 @@ export function GalleryView({
     }
   }, [noe.connected, isCorpus])
 
-  const scrollToSeriesSection = useCallback(seriesName => {
-    if (!seriesName) return
-    requestAnimationFrame(() => {
-      setTimeout(() => {
-        const container = mainScrollRef.current || document
-        const safeAttr = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(seriesName) : seriesName.replace(/"/g, '\\"')
-        const el = container.querySelector?.(`[data-series-group="${safeAttr}"]`)
-        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      }, 45)
-    })
-  }, [])
-
   const activateSeriesFilter = useCallback(seriesName => {
     const clean = String(seriesName || '').trim()
-    setCategory('series')
-    if (clean) {
-      setTopic(clean)
-      setCollapsedSeries(prev => {
-        if (!prev.has(clean)) return prev
-        const next = new Set(prev)
-        next.delete(clean)
-        return next
-      })
-      scrollToSeriesSection(clean)
-    } else {
-      setTopic('')
-    }
-  }, [scrollToSeriesSection])
+    setUnassignedSeriesOnly(false)
+    setTopic(clean)
+    mainScrollRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' })
+  }, [])
 
   const spaceOptions = useMemo(() => {
     const map = new Map()
@@ -2706,6 +2835,8 @@ export function GalleryView({
     return [...map.entries()]
   }, [noe.spaces, works])
 
+  const defaultSpaceId = noe.getDefaultSpace?.()?.id || ''
+
   const allCorpusTags = useMemo(
     () => unique(quotes.flatMap(getCorpusTags)),
     [quotes]
@@ -2715,9 +2846,39 @@ export function GalleryView({
     [works]
   )
   const groups = unique([...existingSeriesNames, ...allCorpusTags])
-  const topics = isCorpus ? allCorpusTags : existingSeriesNames
-  const sources = unique(quotes.map(originLabel))
   const showSpaceBadge = spaceOptions.length > 1 && !spaceFilter
+
+  // Left-sidebar counts & trees
+  const untaggedCorpusCount = useMemo(
+    () => quotes.reduce((acc, q) => acc + (getCorpusTags(q).length === 0 ? 1 : 0), 0),
+    [quotes]
+  )
+  const corpusTagTree = useMemo(() => buildCorpusTagTree(quotes), [quotes])
+  const visibleCorpusTagTree = useMemo(
+    () => filterCorpusTagTree(corpusTagTree, tagSearch),
+    [corpusTagTree, tagSearch]
+  )
+
+  const unassignedSeriesCount = useMemo(
+    () => works.reduce((acc, w) => acc + (!String(w.topic || '').trim() ? 1 : 0), 0),
+    [works]
+  )
+  const seriesCounts = useMemo(() => {
+    const map = new Map()
+    for (const w of works) {
+      const s = String(w.topic || '').trim()
+      if (s) map.set(s, (map.get(s) || 0) + 1)
+    }
+    return map
+  }, [works])
+
+  const spaceWorkCounts = useMemo(() => {
+    const map = new Map()
+    for (const w of works) {
+      if (w.spaceId) map.set(w.spaceId, (map.get(w.spaceId) || 0) + 1)
+    }
+    return map
+  }, [works])
 
   const exitSelectMode = useCallback(() => {
     setSelectMode(false)
@@ -2732,21 +2893,28 @@ export function GalleryView({
     setSpaceFilter(externalSpaceFilter || '')
     setClipFilter('')
     setSource('')
+    setTimeRange('')
+    setExtFilter('')
+    setPublishStatusFilter('')
+    setPlatformFilter('')
+    setUntaggedOnly(false)
+    setUnassignedSeriesOnly(false)
+    setTagSearch('')
+    setDragOverTag(null)
     setInspectState(null)
     exitSelectMode()
+    setCategory('all')
     if (mode === 'works' && pendingSeriesJump && Date.now() - pendingSeriesJump.at < 4000) {
       const targetSeries = pendingSeriesJump.series
       pendingSeriesJump = null
-      setCategory('series')
       setTopic(targetSeries || '')
-      if (targetSeries) scrollToSeriesSection(targetSeries)
     } else {
       setTopic('')
-      setCategory('all')
     }
-  }, [mode, externalSpaceFilter, exitSelectMode, scrollToSeriesSection])
+  }, [mode, externalSpaceFilter, exitSelectMode])
 
   useEffect(() => {
+    if (mode !== 'works') return
     const onFilterSeries = ev => {
       const targetSeries = String(ev?.detail?.series || '').trim()
       pendingSeriesJump = null
@@ -2754,7 +2922,7 @@ export function GalleryView({
     }
     window.addEventListener('susie-filter-series', onFilterSeries)
     return () => window.removeEventListener('susie-filter-series', onFilterSeries)
-  }, [activateSeriesFilter])
+  }, [mode, activateSeriesFilter])
 
   useEffect(() => {
     const onOpenCreate = ev => {
@@ -2780,35 +2948,177 @@ export function GalleryView({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [selectMode, inspectState, batchDialog, seriesDialog, exitSelectMode])
 
-  const references = new Map()
-  if (isCorpus) {
+  const references = useMemo(() => {
+    const map = new Map()
+    if (!isCorpus) return map
     for (const w of works) {
       if (!w.doc) continue
       for (const id of used(w.doc)) {
-        if (!references.has(id)) references.set(id, [])
-        references.get(id).push(w)
+        if (!map.has(id)) map.set(id, [])
+        map.get(id).push(w)
       }
     }
-  }
+    return map
+  }, [isCorpus, works])
+
+  // Dynamic options for cascading filter menu
+  const corpusSourceOptions = useMemo(() => {
+    const counts = new Map()
+    for (const q of quotes) {
+      const lbl = originLabel(q)
+      counts.set(lbl, (counts.get(lbl) || 0) + 1)
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'))
+      .map(([lbl, cnt]) => ({ value: lbl, label: lbl, count: cnt }))
+  }, [quotes])
+
+  const corpusExtOptions = useMemo(() => {
+    const counts = new Map()
+    for (const q of quotes) {
+      const ext = getCorpusFileExtension(q)
+      if (ext) counts.set(ext, (counts.get(ext) || 0) + 1)
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([ext, cnt]) => ({ value: ext, label: ext, count: cnt }))
+  }, [quotes])
+
+  const corpusFilterGroups = useMemo(() => {
+    const citedCount = quotes.reduce((n, q) => n + ((references.get(q.id) || []).length > 0 ? 1 : 0), 0)
+    const uncitedCount = quotes.length - citedCount
+    const notedCount = quotes.reduce((n, q) => n + (q.note?.trim() ? 1 : 0), 0)
+    return [
+      {
+        id: 'time',
+        label: '时间',
+        value: timeRange,
+        onChange: setTimeRange,
+        options: TIME_FILTER_OPTIONS,
+      },
+      {
+        id: 'source',
+        label: '来源',
+        value: source,
+        onChange: setSource,
+        options: [
+          { value: '', label: '全部来源', count: quotes.length },
+          ...corpusSourceOptions,
+        ],
+      },
+      {
+        id: 'status',
+        label: '状态',
+        value: clipFilter,
+        onChange: setClipFilter,
+        options: [
+          { value: '', label: '全部状态', count: quotes.length },
+          { value: 'cited', label: '已被作品引用', count: citedCount },
+          { value: 'uncited', label: '尚未引用', count: uncitedCount },
+          { value: 'noted', label: '有备注', count: notedCount },
+        ],
+      },
+      {
+        id: 'format',
+        label: '格式',
+        value: extFilter,
+        onChange: setExtFilter,
+        options: [
+          { value: '', label: '全部格式' },
+          ...(corpusExtOptions.length
+            ? corpusExtOptions
+            : [{ value: '__none__', label: '暂无文件扩展名', disabled: true }]),
+        ],
+      },
+    ]
+  }, [quotes, references, timeRange, source, clipFilter, extFilter, corpusSourceOptions, corpusExtOptions])
+
+  const workFilterGroups = useMemo(() => {
+    let publishedCnt = 0
+    let draftCnt = 0
+    let plannedCnt = 0
+    let unboundCnt = 0
+    const platCounts = new Map()
+    for (const w of works) {
+      const wid = resolveWorkCanonicalId(w)
+      const bindings = workBindingsMap[wid] || EMPTY_LIST
+      if (!bindings.length) {
+        unboundCnt++
+      } else {
+        if (bindings.some(b => b.status === 'published')) publishedCnt++
+        if (bindings.some(b => b.status === 'draft_filled')) draftCnt++
+        if (bindings.some(b => b.status === 'planned')) plannedCnt++
+        const seenPlats = new Set()
+        for (const b of bindings) {
+          const pk = normalizePlatformFilterKey(b.platformId)
+          if (pk && !seenPlats.has(pk)) {
+            seenPlats.add(pk)
+            platCounts.set(pk, (platCounts.get(pk) || 0) + 1)
+          }
+        }
+      }
+    }
+    return [
+      {
+        id: 'time',
+        label: '时间',
+        value: timeRange,
+        onChange: setTimeRange,
+        options: TIME_FILTER_OPTIONS,
+      },
+      {
+        id: 'publishStatus',
+        label: '发布状态',
+        value: publishStatusFilter,
+        onChange: setPublishStatusFilter,
+        options: [
+          { value: '', label: '全部状态', count: works.length },
+          { value: 'published', label: '已发布', count: publishedCnt },
+          { value: 'draft_filled', label: '草稿箱', count: draftCnt },
+          { value: 'planned', label: '计划发布', count: plannedCnt },
+          { value: 'unbound', label: '未绑定渠道', count: unboundCnt },
+        ],
+      },
+      {
+        id: 'platform',
+        label: '目标平台',
+        value: platformFilter,
+        onChange: setPlatformFilter,
+        options: [
+          { value: '', label: '全部平台', count: works.length },
+          ...WORK_PLATFORM_FILTERS.map(pf => ({
+            value: pf.value,
+            label: pf.label,
+            dotColor: pf.color,
+            count: platCounts.get(pf.value) || 0,
+          })),
+        ],
+      },
+    ]
+  }, [works, workBindingsMap, timeRange, publishStatusFilter, platformFilter])
 
   const needle = query.toLowerCase().trim()
-  const matchesText = x => !needle || [
+  const matchesText = useCallback(x => !needle || [
     titleOf(x), x.spaceName, x.topic, getCorpusTags(x).join(' '),
     x.folder, x.note, x.source, x.originTitle, x.originApp, x.context,
     x.media?.fileName, x.media?.externalUrl, x.originUrl,
     x.doc && plainText(x.doc),
-  ].join(' ').toLowerCase().includes(needle)
+  ].join(' ').toLowerCase().includes(needle), [needle])
 
   const filteredRows = useMemo(() => {
     if (isCorpus) {
       const list = quotes.filter(x => {
         if (mediaFilter !== 'all' && getCorpusMediaType(x) !== mediaFilter) return false
-        if (topic && !getCorpusTags(x).includes(topic)) return false
+        const itemTags = getCorpusTags(x)
+        if (untaggedOnly && itemTags.length > 0) return false
+        if (topic && !itemTags.some(t => t === topic || t.startsWith(topic + '/'))) return false
+        if (timeRange && !matchesTimeRange(x.createdAt || stamp(x), timeRange)) return false
         if (source && source !== originLabel(x)) return false
         const citedCount = (references.get(x.id) || []).length
         if (clipFilter === 'noted' && !x.note?.trim()) return false
         if (clipFilter === 'cited' && citedCount === 0) return false
         if (clipFilter === 'uncited' && citedCount > 0) return false
+        if (extFilter && getCorpusFileExtension(x) !== extFilter) return false
         return matchesText(x)
       })
       return list.sort((a, b) => stamp(b) - stamp(a))
@@ -2816,8 +3126,16 @@ export function GalleryView({
     const workItems = works
       .filter(w => {
         if (spaceFilter && w.spaceId !== spaceFilter) return false
-        if (category !== 'all' && category !== 'series' && workCategoryOf(w.kind) !== category) return false
-        if (topic && String(w.topic || '').trim() !== topic) return false
+        const wSeries = String(w.topic || '').trim()
+        if (unassignedSeriesOnly && wSeries) return false
+        if (topic && wSeries !== topic) return false
+        if (category !== 'all' && workCategoryOf(w.kind) !== category) return false
+        if (timeRange && !matchesTimeRange(stamp(w), timeRange)) return false
+        const wid = resolveWorkCanonicalId(w)
+        const bindings = workBindingsMap[wid] || EMPTY_LIST
+        if (publishStatusFilter === 'unbound' && bindings.length > 0) return false
+        if (publishStatusFilter && publishStatusFilter !== 'unbound' && !bindings.some(b => b.status === publishStatusFilter)) return false
+        if (platformFilter && !bindings.some(b => normalizePlatformFilterKey(b.platformId) === platformFilter)) return false
         return matchesText(w)
       })
       .map(w => ({ key: `w:${w.spaceId || 'local'}:${w.hlink?.id || w.id}`, data: w }))
@@ -2826,41 +3144,12 @@ export function GalleryView({
       ? stamp(b.data) - stamp(a.data)
       : titleOf(a.data).localeCompare(titleOf(b.data), 'zh-CN'))
     return workItems
-  }, [isCorpus, quotes, works, category, mediaFilter, spaceFilter, topic, source, clipFilter, needle, order])
-
-  const seriesGrouping = useMemo(() => {
-    if (isCorpus || category !== 'series') return { groups: [], unassigned: [] }
-    const bySeries = new Map()
-    const unassigned = []
-    for (const entry of filteredRows) {
-      const sName = String(entry.data.topic || '').trim()
-      if (!sName) {
-        unassigned.push(entry)
-        continue
-      }
-      if (!bySeries.has(sName)) {
-        bySeries.set(sName, { name: sName, entries: [], latestAt: 0, catCounts: { article: 0, image_text: 0, video: 0, short_post: 0 } })
-      }
-      const g = bySeries.get(sName)
-      g.entries.push(entry)
-      const ts = stamp(entry.data)
-      if (ts > g.latestAt) g.latestAt = ts
-      const cat = workCategoryOf(entry.data.kind)
-      g.catCounts[cat] = (g.catCounts[cat] || 0) + 1
-    }
-    const list = [...bySeries.values()]
-    list.sort((a, b) => order ? b.latestAt - a.latestAt : a.name.localeCompare(b.name, 'zh-CN'))
-    return { groups: list, unassigned }
-  }, [isCorpus, category, filteredRows, order])
-
-  const toggleSeriesCollapsed = sName => {
-    setCollapsedSeries(prev => {
-      const next = new Set(prev)
-      if (next.has(sName)) next.delete(sName)
-      else next.add(sName)
-      return next
-    })
-  }
+  }, [
+    isCorpus, quotes, works, references, workBindingsMap,
+    category, mediaFilter, spaceFilter, topic, untaggedOnly, unassignedSeriesOnly,
+    timeRange, source, clipFilter, extFilter, publishStatusFilter, platformFilter,
+    matchesText, order,
+  ])
 
   const handleRenameSeries = async sName => {
     const nextRaw = await dialog('重命名系列', `将系列「#${sName}」下所有作品统一更新为新系列名称：`, '保存', sName)
@@ -2956,6 +3245,46 @@ export function GalleryView({
     setLastSelectedKey(q.id)
   }
 
+  const handleDragStartCorpus = useCallback(id => {
+    if (selectMode && selectedKeys.has(id)) {
+      draggingCorpusIdsRef.current = selectedCorpusItems.map(item => item.id)
+    } else {
+      draggingCorpusIdsRef.current = [id]
+    }
+  }, [selectMode, selectedKeys, selectedCorpusItems])
+
+  const handleDragEndCorpus = useCallback(() => {
+    draggingCorpusIdsRef.current = []
+    setDragOverTag(null)
+  }, [])
+
+  const handleDropCorpusOnTag = useCallback(async (e, tagPath) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setDragOverTag(null)
+    const transferredId = e.dataTransfer?.getData('application/x-susie-corpus-id') || ''
+    const ids = draggingCorpusIdsRef.current.length
+      ? [...draggingCorpusIdsRef.current]
+      : (transferredId ? [transferredId] : [])
+    draggingCorpusIdsRef.current = []
+    if (!ids.length || !tagPath) return
+    const { updated } = await d.batchTagCorpus(ids, { addTags: [tagPath], removeTags: [] })
+    if (updated > 0) {
+      toast(ids.length > 1 ? `已为 ${updated} 条原料打上 #${tagPath}` : `已添加标签 #${tagPath}`)
+    } else {
+      toast(`所选原料已有标签 #${tagPath}`)
+    }
+  }, [])
+
+  const toggleTagNodeCollapsed = useCallback(path => {
+    setCollapsedTagNodes(prev => {
+      const next = new Set(prev)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+  }, [])
+
   const handleBatchDeleteCorpus = async () => {
     const ids = selectedCorpusItems.map(q => q.id)
     if (!ids.length) return
@@ -3041,7 +3370,45 @@ export function GalleryView({
     exitSelectMode()
   }
 
-  const hasFilters = !!(query || topic || (isCorpus ? (source || !!clipFilter || mediaFilter !== 'all') : (category !== 'all' && category !== 'series' || spaceFilter)))
+  const clearCascadingFilters = useCallback(() => {
+    setTimeRange('')
+    if (isCorpus) {
+      setSource('')
+      setClipFilter('')
+      setExtFilter('')
+    } else {
+      setPublishStatusFilter('')
+      setPlatformFilter('')
+    }
+  }, [isCorpus])
+
+  const clearAllFilters = useCallback(() => {
+    setQuery('')
+    setTopic('')
+    setTimeRange('')
+    if (isCorpus) {
+      setMediaFilter('all')
+      setUntaggedOnly(false)
+      setSource('')
+      setClipFilter('')
+      setExtFilter('')
+    } else {
+      setCategory('all')
+      setSpaceFilter('')
+      setUnassignedSeriesOnly(false)
+      setPublishStatusFilter('')
+      setPlatformFilter('')
+    }
+  }, [isCorpus])
+
+  const hasFilters = !!(
+    query ||
+    topic ||
+    timeRange ||
+    (isCorpus
+      ? (untaggedOnly || source || !!clipFilter || !!extFilter || mediaFilter !== 'all')
+      : (unassignedSeriesOnly || category !== 'all' || spaceFilter || !!publishStatusFilter || !!platformFilter))
+  )
   const heading = isCorpus ? '原料库' : '作品库'
 
   const openCorpusFolderInOS = async () => {
@@ -3111,8 +3478,8 @@ export function GalleryView({
   }
 
   const corpusFolderButtonLabel = useMemo(() => {
-    if (!corpusStorage?.folderPath) return '原料位置'
-    if (corpusStorage.isDefault) return '原料（默认）'
+    if (!corpusStorage?.folderPath) return '原料 (默认)'
+    if (corpusStorage.isDefault) return '原料 (默认)'
     const segs = String(corpusStorage.folderPath).replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean)
     return segs[segs.length - 1] || '自定义目录'
   }, [corpusStorage])
@@ -3171,9 +3538,45 @@ export function GalleryView({
     openMenu(anchor, items, true)
   }
 
+  const handleOpenSpaceItemMenu = (e, spaceId) => {
+    e.stopPropagation()
+    const sp = (noe.spaces || []).find(s => s.id === spaceId)
+    if (!sp) return
+    const defId = noe.getDefaultSpace?.()?.id || ''
+    openMenu(e.currentTarget, [
+      ...(sp.available !== false && sp.id !== defId ? [{
+        label: '设为默认交付文件夹',
+        icon: 'check',
+        onClick: () => { noe.setDefaultSpace?.(sp.id); toast(`已设「${sp.name}」为默认交付文件夹`) },
+      }] : []),
+      {
+        label: '重命名…',
+        icon: 'pencil',
+        onClick: async () => {
+          const next = await dialog('重命名文件夹', null, '保存', sp.name)
+          if (next?.trim()) { await noe.request('space.rename', { spaceId: sp.id, name: next.trim() }); await noe.refresh() }
+        },
+      },
+      ...(sp.path ? [{ label: `在 ${fileManagerName} 中显示`, icon: 'folder-open', onClick: () => d.call('revealPath', { path: sp.path }) }] : []),
+      null,
+      {
+        label: '移除挂载（不删磁盘文件）',
+        icon: 'trash',
+        cls: 'danger',
+        onClick: async () => {
+          if (!await dialog('移除文件夹？', `将把「${sp.name}」从作品库列表中移除，磁盘文件完好保留。`, '移除')) return
+          await noe.request('space.unmount', { spaceId: sp.id })
+          if (spaceFilter === sp.id) setSpaceFilter('')
+          await noe.refresh()
+          toast('已移除文件夹')
+        },
+      },
+    ], true)
+  }
+
   const selectedFolderName = spaceFilter
     ? (spaceOptions.find(([id]) => id === spaceFilter)?.[1] || '文件夹')
-    : '全部文件夹'
+    : ''
 
   const captureMenu = e => openMenu(e.currentTarget, [
     ['全屏原料捕捉', () => d.call('scan'), fmtShortcut('⌥⇧S')],
@@ -3201,231 +3604,446 @@ export function GalleryView({
     )
   }
 
-  return (
-    <div className="gWrap">
-      {!sidebarOpen && (
-        <header className="nf-pane-head nf-gallery-head" aria-label={`${heading}顶栏`}>
-          <button type="button" className="nf-icon-btn" title={`展开侧边栏 (${fmtShortcut('⌘\\')})`} onClick={onToggleSidebar}>
-            <PanelLeft size={16} />
-          </button>
-          <span className="nf-gallery-head-title">{heading}</span>
-        </header>
-      )}
-      <div ref={mainScrollRef} className="gMain">
-        <div className={'max' + (selectMode ? ' has-batch-bar' : '')}>
-          <header className="gh">
-            <h1>{heading}</h1>
-            <em>{filteredRows.length} {isCorpus ? '条' : '篇'}</em>
-            <label className="find">
-              <Search size={15} />
-              <input
-                placeholder={isCorpus ? '搜索原文、来源、备注、标签或文件名…' : '搜索标题、正文、系列或文件夹…'}
-                type="search"
-                value={query}
-                onChange={e => setQuery(e.target.value)}
-              />
-            </label>
-            {isCorpus
-              ? <>
-                  <button
-                    className="soft add"
-                    onClick={handleManageCorpusFolder}
-                    title={corpusStorage?.folderPath ? `原料库存储位置：${corpusStorage.folderPath}` : '管理原料库存储位置'}
-                  >
-                    <Folder size={14} />{corpusFolderButtonLabel}<ChevronDown size={13} />
-                  </button>
-                  <button className="soft add" onClick={captureMenu}><IconCapture size={14} />捕捉<ChevronDown size={13} /></button>
-                  <button className="soft add" onClick={() => setCreateDialog({ mediaType: mediaFilter !== 'all' ? mediaFilter : 'text' })}><Plus size={15} />录入</button>
-                </>
-              : <>
-                  {openSpaceCount > 0 && (
-                    <button className="soft add nf-resume-space" onClick={() => onResumeSpaceEditor?.()}>
-                      <span>返回编辑中 ({openSpaceCount})</span><ArrowRight size={13} />
-                    </button>
-                  )}
-                  <button className="soft add" onClick={handleManageFolders} title="筛选或管理作品库文件夹">
-                    <Folder size={14} />{selectedFolderName}<ChevronDown size={13} />
-                  </button>
-                </>
+  const renderCorpusTagNodes = nodes => nodes.map(node => {
+    const hasChildren = node.children.length > 0
+    const isExpanded = !!tagSearch.trim() || !collapsedTagNodes.has(node.path)
+    const isActive = !untaggedOnly && topic === node.path
+    const isDropTarget = dragOverTag === node.path
+
+    return (
+      <div key={node.path} className="nf-gnav-tree-branch">
+        <div
+          className={
+            'nf-gnav-row nf-gnav-tag-row' +
+            (isActive ? ' active' : '') +
+            (isDropTarget ? ' is-drop-target' : '')
+          }
+          style={{ '--gnav-depth': node.depth }}
+          onDragOver={e => {
+            e.preventDefault()
+            e.dataTransfer.dropEffect = 'copy'
+            if (dragOverTag !== node.path) setDragOverTag(node.path)
+          }}
+          onDragLeave={e => {
+            if (!e.currentTarget.contains(e.relatedTarget)) {
+              setDragOverTag(prev => (prev === node.path ? null : prev))
             }
-          </header>
-
-          <div className="gTabs gToolbar">
-            <div className="gKinds">
-              {isCorpus
-                ? CORPUS_MEDIA_TYPES.map(([k, lbl]) => (
-                    <button key={k} className="tab" aria-pressed={mediaFilter === k} onClick={() => setMediaFilter(k)}>{lbl}</button>
-                  ))
-                : WORK_CATEGORIES.map(([k, lbl]) => (
-                    <button
-                      key={k}
-                      className="tab"
-                      aria-pressed={category === k}
-                      onClick={() => {
-                        setCategory(k)
-                        if (k !== 'series' && topic && category === 'series') setTopic('')
-                      }}
-                    >
-                      {lbl}
-                    </button>
-                  ))
-              }
-            </div>
-            <div className="gControls">
-              {isCorpus && (
-                <Filter
-                  label="状态"
-                  value={clipFilter}
-                  options={[['noted', '有备注'], ['cited', '已被引用'], ['uncited', '未引用']]}
-                  set={setClipFilter}
-                />
-              )}
-              {isCorpus && sources.length > 1 && <Filter label="来源" value={source} options={optionsOf(sources)} set={setSource} />}
-              {!!topics.length && <Filter label={isCorpus ? '标签' : '系列'} value={topic} options={optionsOf(topics)} set={setTopic} />}
-              {!isCorpus && (
-                <button className="sort" onClick={() => setOrder(!order)}>
-                  <ArrowDownWideNarrow size={14} />{order ? '最近更新' : '按名称'}
-                </button>
-              )}
-              <button
-                type="button"
-                className={'gSelectBtn' + (selectMode ? ' is-active' : '')}
-                aria-pressed={selectMode}
-                onClick={() => {
-                  if (selectMode) exitSelectMode()
-                  else setSelectMode(true)
-                }}
-              >
-                <CheckSquare size={13} />
-                {selectMode ? '完成' : '多选'}
-              </button>
-              <SegmentedControl
-                iconOnly
-                ariaLabel="切换网格或列表视图"
-                value={view}
-                onChange={setView}
-                options={[
-                  { value: 'grid', label: '卡片', ariaLabel: '卡片', icon: LayoutGrid },
-                  { value: 'list', label: '列表', ariaLabel: '列表', icon: List }
-                ]}
-              />
-            </div>
+          }}
+          onDrop={e => run(() => handleDropCorpusOnTag(e, node.path))}
+        >
+          {hasChildren ? (
+            <button
+              type="button"
+              className="nf-gnav-chevron-btn"
+              aria-label={isExpanded ? '收起子标签' : '展开子标签'}
+              aria-expanded={isExpanded}
+              onClick={e => {
+                e.stopPropagation()
+                toggleTagNodeCollapsed(node.path)
+              }}
+            >
+              {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            </button>
+          ) : (
+            <span className="nf-gnav-hash-ico" aria-hidden="true">
+              <Hash size={13} />
+            </span>
+          )}
+          <button
+            type="button"
+            className="nf-gnav-row-btn"
+            onClick={() => {
+              setUntaggedOnly(false)
+              setTopic(prev => (prev === node.path ? '' : node.path))
+            }}
+            title={`#${node.path}（拖拽原料到此快速打标）`}
+          >
+            <span className="nf-gnav-label">{node.label}</span>
+            <span className="nf-gnav-count">{node.totalCount}</span>
+          </button>
+        </div>
+        {hasChildren && isExpanded && (
+          <div className="nf-gnav-tree-children">
+            {renderCorpusTagNodes(node.children)}
           </div>
+        )}
+      </div>
+    )
+  })
 
-          {isCorpus ? (
-            <div className={'nf-corpus-grid ' + view}>
-              {filteredRows.map(q => (
-                <CorpusCard
-                  key={q.id}
-                  q={q}
-                  refs={references.get(q.id) || []}
-                  view={view}
-                  hasActiveWork={openSpaceCount > 0}
-                  selectMode={selectMode}
-                  selected={selectedKeys.has(q.id)}
-                  onToggleSelect={shift => toggleSelectKey(q.id, shift)}
-                  onInspect={handleOpenInspect}
-                  onEnterSelect={handleEnterSelectWith}
-                />
-              ))}
+  const corpusSidebar = (
+    <SecondarySidebarShell
+      title="原料库"
+      primaryAction={{
+        icon: Plus,
+        title: '录入原料',
+        ariaLabel: '录入原料',
+        onClick: () => setCreateDialog({ mediaType: mediaFilter !== 'all' ? mediaFilter : 'text' }),
+      }}
+      onToggleCollapse={onToggleSidebar}
+      search={
+        (allCorpusTags.length > 0 || tagSearch)
+          ? {
+              value: tagSearch,
+              onChange: setTagSearch,
+              placeholder: '筛选标签…',
+            }
+          : null
+      }
+      footer={
+        <button
+          type="button"
+          className="nf-gnav-folder-foot"
+          onClick={handleManageCorpusFolder}
+          title={corpusStorage?.folderPath ? `原料库存储位置：${corpusStorage.folderPath}` : '管理原料库存储位置'}
+        >
+          <Folder size={13.5} />
+          <span className="nf-gnav-folder-foot-label">{corpusFolderButtonLabel}</span>
+          <ChevronDown size={12} className="nf-gnav-folder-foot-caret" />
+        </button>
+      }
+    >
+      <div className="nf-gnav-scroll">
+        <div className="nf-gnav-group">
+          <button
+            type="button"
+            className={'nf-gnav-item' + (!topic && !untaggedOnly ? ' active' : '')}
+            onClick={() => {
+              setTopic('')
+              setUntaggedOnly(false)
+            }}
+          >
+            <IconCorpus size={14} />
+            <span className="nf-gnav-label">全部原料</span>
+            <span className="nf-gnav-count">{quotes.length}</span>
+          </button>
+          <button
+            type="button"
+            className={'nf-gnav-item' + (untaggedOnly ? ' active' : '')}
+            onClick={() => {
+              setTopic('')
+              setUntaggedOnly(true)
+            }}
+          >
+            <Inbox size={14} />
+            <span className="nf-gnav-label">未打标</span>
+            <span className={'nf-gnav-count' + (untaggedCorpusCount > 0 ? ' is-accent' : '')}>
+              {untaggedCorpusCount}
+            </span>
+          </button>
+        </div>
+
+        <div className="nf-gnav-divider" />
+
+        <div className="nf-gnav-section">
+          <div className="nf-gnav-sec-head">
+            <span>标签</span>
+            {allCorpusTags.length > 0 && <em>{allCorpusTags.length}</em>}
+          </div>
+          {visibleCorpusTagTree.length > 0 ? (
+            <div className="nf-gnav-tree">
+              {renderCorpusTagNodes(visibleCorpusTagTree)}
             </div>
-          ) : category === 'series' ? (
-            <div className="nf-series-stack">
-              <div className="nf-series-toolbar">
-                <div className="nf-series-summary">
-                  <Layers size={14} />
-                  <span>
-                    {topic
-                      ? `正在查看系列「#${topic}」（${filteredRows.length} 篇作品）`
-                      : `共 ${seriesGrouping.groups.length} 个系列 · ${filteredRows.length - seriesGrouping.unassigned.length} 篇系列作品`}
-                  </span>
-                  {topic && (
-                    <button type="button" className="nf-series-clear-pill" onClick={() => setTopic('')}>
-                      查看全部系列 ×
-                    </button>
-                  )}
-                </div>
-                {works.length > 0 && (
-                  <button
-                    type="button"
-                    className="soft nf-series-new-btn"
-                    onClick={() => setSeriesDialog({ initialSeries: '' })}
-                  >
-                    <Plus size={13} />新建系列 / 归入作品
-                  </button>
-                )}
-              </div>
+          ) : (
+            <div className="nf-gnav-empty">
+              {tagSearch.trim() ? '无匹配标签' : '暂无标签，点击卡片或录入时添加'}
+            </div>
+          )}
+        </div>
+      </div>
+    </SecondarySidebarShell>
+  )
 
-              {seriesGrouping.groups.map(group => {
-                const isCollapsed = collapsedSeries.has(group.name)
-                const catBadges = [
-                  ['article', '文章', group.catCounts.article],
-                  ['image_text', '图文', group.catCounts.image_text],
-                  ['video', '视频', group.catCounts.video],
-                  ['short_post', '短文', group.catCounts.short_post],
-                ].filter(([, , cnt]) => cnt > 0)
+  const worksSidebar = (
+    <SecondarySidebarShell
+      title="作品库"
+      primaryAction={{
+        icon: Plus,
+        title: '新创作',
+        ariaLabel: '新创作',
+        onClick: () => window.dispatchEvent(new CustomEvent('open-new-creation')),
+      }}
+      onToggleCollapse={onToggleSidebar}
+    >
+      <div className="nf-gnav-scroll">
+        <div className="nf-gnav-group">
+          <button
+            type="button"
+            className={'nf-gnav-item' + (!topic && !unassignedSeriesOnly && !spaceFilter ? ' active' : '')}
+            onClick={() => {
+              setTopic('')
+              setUnassignedSeriesOnly(false)
+              setSpaceFilter('')
+            }}
+          >
+            <Library size={14} />
+            <span className="nf-gnav-label">全部作品</span>
+            <span className="nf-gnav-count">{works.length}</span>
+          </button>
+          <button
+            type="button"
+            className={'nf-gnav-item' + (unassignedSeriesOnly ? ' active' : '')}
+            onClick={() => {
+              setTopic('')
+              setUnassignedSeriesOnly(true)
+            }}
+          >
+            <Inbox size={14} />
+            <span className="nf-gnav-label">未归入系列</span>
+            <span className="nf-gnav-count">{unassignedSeriesCount}</span>
+          </button>
+        </div>
 
+        <div className="nf-gnav-divider" />
+
+        <div className="nf-gnav-section">
+          <div className="nf-gnav-sec-head">
+            <span>系列</span>
+            <button
+              type="button"
+              className="nf-gnav-sec-add"
+              title="新建系列或归入作品"
+              aria-label="新建系列"
+              onClick={() => setSeriesDialog({ initialSeries: '' })}
+            >
+              <Plus size={13} />
+            </button>
+          </div>
+          {existingSeriesNames.length > 0 ? (
+            <div className="nf-gnav-list">
+              {existingSeriesNames.map(sName => {
+                const active = !unassignedSeriesOnly && topic === sName
+                const cnt = seriesCounts.get(sName) || 0
                 return (
-                  <section key={group.name} className="nf-series-group" data-series-group={group.name}>
-                    <header className="nf-series-head">
-                      <button
-                        type="button"
-                        className="nf-series-toggle"
-                        aria-expanded={!isCollapsed}
-                        onClick={() => toggleSeriesCollapsed(group.name)}
-                      >
-                        {isCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
-                        <span className="nf-series-hash">#</span>
-                        <strong className="nf-series-title">{group.name}</strong>
-                        <span className="nf-series-count">{group.entries.length} 篇</span>
-                      </button>
-                      <div className="nf-series-cats">
-                        {catBadges.map(([catKey, lbl, cnt]) => (
-                          <span key={catKey} className={'nf-work-cat is-' + catKey}>
-                            {lbl} {cnt}
-                          </span>
-                        ))}
-                      </div>
-                      <div className="nf-series-acts">
-                        <button
-                          type="button"
-                          className="nf-series-act-btn"
-                          onClick={() => setSeriesDialog({ initialSeries: group.name })}
-                        >
-                          <Plus size={12} />归入作品
-                        </button>
-                        <button
-                          type="button"
-                          className="nf-series-act-btn"
-                          onClick={() => run(() => handleRenameSeries(group.name))}
-                        >
-                          <Pencil size={12} />重命名
-                        </button>
-                      </div>
-                    </header>
-                    {!isCollapsed && (
-                      <div className={'collection ' + view}>
-                        {group.entries.map(entry => renderWorkCard(entry, { hideTopicTag: true }))}
-                      </div>
-                    )}
-                  </section>
-                )
-              })}
-
-              {seriesGrouping.unassigned.length > 0 && (
-                <section className="nf-series-group is-unassigned">
-                  <header className="nf-series-head is-unassigned">
+                  <div key={sName} className={'nf-gnav-row nf-gnav-series-row' + (active ? ' active' : '')}>
                     <button
                       type="button"
-                      className="nf-series-toggle"
-                      aria-expanded={unassignedOpen}
-                      onClick={() => setUnassignedOpen(v => !v)}
+                      className="nf-gnav-row-btn"
+                      onClick={() => {
+                        setUnassignedSeriesOnly(false)
+                        setTopic(prev => (prev === sName ? '' : sName))
+                      }}
+                      title={`查看系列 #${sName}`}
                     >
-                      {unassignedOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                      <strong className="nf-series-title">未归入系列</strong>
-                      <span className="nf-series-count">{seriesGrouping.unassigned.length} 篇</span>
+                      <Layers size={13.5} className="nf-gnav-row-ico" />
+                      <span className="nf-gnav-label">{sName}</span>
+                      <span className="nf-gnav-count">{cnt}</span>
                     </button>
-                    <div className="nf-series-acts">
+                    <div className="nf-gnav-row-acts">
+                      <button
+                        type="button"
+                        className="nf-gnav-mini-btn"
+                        title="归入作品"
+                        aria-label={`归入作品到 ${sName}`}
+                        onClick={e => {
+                          e.stopPropagation()
+                          setSeriesDialog({ initialSeries: sName })
+                        }}
+                      >
+                        <Plus size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="nf-gnav-mini-btn"
+                        title="重命名系列"
+                        aria-label={`重命名系列 ${sName}`}
+                        onClick={e => {
+                          e.stopPropagation()
+                          run(() => handleRenameSeries(sName))
+                        }}
+                      >
+                        <Pencil size={11.5} />
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="nf-gnav-empty">暂无系列，点右上角 + 创建</div>
+          )}
+        </div>
+
+        <div className="nf-gnav-divider" />
+
+        <div className="nf-gnav-section">
+          <div className="nf-gnav-sec-head">
+            <span>文件夹</span>
+            <button
+              type="button"
+              className="nf-gnav-sec-add"
+              title="管理或挂载本地文件夹"
+              aria-label="管理或挂载本地文件夹"
+              onClick={handleManageFolders}
+            >
+              <Plus size={13} />
+            </button>
+          </div>
+          <div className="nf-gnav-list">
+            {spaceOptions.length > 0 ? (
+              spaceOptions.map(([sid, sname]) => {
+                const active = spaceFilter === sid
+                const isDef = sid === defaultSpaceId
+                const cnt = spaceWorkCounts.get(sid) || 0
+                return (
+                  <div key={sid} className={'nf-gnav-row nf-gnav-folder-row' + (active ? ' active' : '')}>
+                    <button
+                      type="button"
+                      className="nf-gnav-row-btn"
+                      onClick={() => setSpaceFilter(prev => (prev === sid ? '' : sid))}
+                      title={isDef ? `${sname}（默认空间）` : sname}
+                    >
+                      {active ? <FolderOpen size={13.5} className="nf-gnav-row-ico" /> : <Folder size={13.5} className="nf-gnav-row-ico" />}
+                      <span className="nf-gnav-label">{sname}</span>
+                      {isDef && <span className="nf-gnav-badge">默认</span>}
+                      <span className="nf-gnav-count">{cnt}</span>
+                    </button>
+                    {noe.connected && (
+                      <div className="nf-gnav-row-acts">
+                        <button
+                          type="button"
+                          className="nf-gnav-mini-btn"
+                          title="管理文件夹"
+                          aria-label={`管理文件夹 ${sname}`}
+                          onClick={e => handleOpenSpaceItemMenu(e, sid)}
+                        >
+                          <Ellipsis size={12.5} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              })
+            ) : (
+              <button
+                type="button"
+                className={'nf-gnav-item' + (!spaceFilter ? ' active' : '')}
+                onClick={() => setSpaceFilter('')}
+              >
+                <Folder size={13.5} />
+                <span className="nf-gnav-label">默认空间</span>
+                <span className="nf-gnav-count">{works.length}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </SecondarySidebarShell>
+  )
+
+  return (
+    <div className="nf-hub-layout nf-gallery-hub">
+      <AnimatedColumn
+        open={sidebarOpen}
+        width={sidebarWidth}
+        side="left"
+        className="nf-hub-nav"
+        ariaLabel={isCorpus ? '原料库导航' : '作品库导航'}
+        style={{ '--sidebar-w': `${sidebarWidth}px` }}
+      >
+        {isCorpus ? corpusSidebar : worksSidebar}
+      </AnimatedColumn>
+
+      <div className="gWrap">
+        {!sidebarOpen && (
+          <header className="nf-pane-head nf-gallery-head" aria-label={`${heading}顶栏`}>
+            <button type="button" className="nf-icon-btn" title={`展开侧边栏 (${fmtShortcut('⌘\\')})`} onClick={onToggleSidebar}>
+              <PanelLeft size={16} />
+            </button>
+            <span className="nf-gallery-head-title">{heading}</span>
+          </header>
+        )}
+        <div ref={mainScrollRef} className="gMain">
+          <div className={'max' + (selectMode ? ' has-batch-bar' : '')}>
+            <header className="gh">
+              <h1>{heading}</h1>
+              <em>{filteredRows.length} {isCorpus ? '条' : '篇'}</em>
+              <label className="find">
+                <Search size={15} />
+                <input
+                  placeholder={isCorpus ? '搜索原文、来源、备注、标签或文件名…' : '搜索标题、正文、系列或文件夹…'}
+                  type="search"
+                  value={query}
+                  onChange={e => setQuery(e.target.value)}
+                />
+              </label>
+              {isCorpus
+                ? <>
+                    <button className="soft add" onClick={captureMenu}><IconCapture size={14} />捕捉<ChevronDown size={13} /></button>
+                    <button className="soft add" onClick={() => setCreateDialog({ mediaType: mediaFilter !== 'all' ? mediaFilter : 'text' })}><Plus size={15} />录入</button>
+                  </>
+                : <>
+                    {openSpaceCount > 0 && (
+                      <button className="soft add nf-resume-space" onClick={() => onResumeSpaceEditor?.()}>
+                        <span>返回编辑中 ({openSpaceCount})</span><ArrowRight size={13} />
+                      </button>
+                    )}
+                  </>
+              }
+            </header>
+
+            {/* Active orthogonal collection banner (Series / Folder / Tag / Triage Inbox) */}
+            {!isCorpus && (topic || unassignedSeriesOnly || selectedFolderName) && (
+              <div className="nf-scope-banner" role="region" aria-label="当前筛选集合">
+                <div className="nf-scope-banner-left">
+                  {topic ? (
+                    <>
+                      <span className="nf-scope-pill is-series">
+                        <Layers size={13} />
+                        <strong>#{topic}</strong>
+                        <em>{filteredRows.length} 篇</em>
+                      </span>
+                    </>
+                  ) : unassignedSeriesOnly ? (
+                    <span className="nf-scope-pill">
+                      <Inbox size={13} />
+                      <strong>未归入系列</strong>
+                      <em>{filteredRows.length} 篇</em>
+                    </span>
+                  ) : null}
+                  {selectedFolderName && (
+                    <span className="nf-scope-pill is-folder">
+                      <Folder size={12.5} />
+                      <span>{selectedFolderName}</span>
+                      <button
+                        type="button"
+                        className="nf-scope-pill-x"
+                        aria-label="清除文件夹筛选"
+                        onClick={() => setSpaceFilter('')}
+                      >
+                        <X size={11.5} />
+                      </button>
+                    </span>
+                  )}
+                </div>
+                <div className="nf-scope-banner-acts">
+                  {topic && (
+                    <>
+                      <button
+                        type="button"
+                        className="nf-series-act-btn"
+                        onClick={() => setSeriesDialog({ initialSeries: topic })}
+                      >
+                        <Plus size={12} />归入作品
+                      </button>
+                      <button
+                        type="button"
+                        className="nf-series-act-btn"
+                        onClick={() => run(() => handleRenameSeries(topic))}
+                      >
+                        <Pencil size={12} />重命名
+                      </button>
+                      <button
+                        type="button"
+                        className="nf-series-act-btn is-clear"
+                        onClick={() => setTopic('')}
+                      >
+                        <X size={12} />清除
+                      </button>
+                    </>
+                  )}
+                  {!topic && unassignedSeriesOnly && (
+                    <>
                       <button
                         type="button"
                         className="nf-series-act-btn"
@@ -3433,141 +4051,252 @@ export function GalleryView({
                       >
                         <Plus size={12} />归入系列…
                       </button>
-                    </div>
-                  </header>
-                  {unassignedOpen && (
-                    <div className={'collection ' + view}>
-                      {seriesGrouping.unassigned.map(entry => renderWorkCard(entry))}
-                    </div>
+                      <button
+                        type="button"
+                        className="nf-series-act-btn is-clear"
+                        onClick={() => setUnassignedSeriesOnly(false)}
+                      >
+                        <X size={12} />清除
+                      </button>
+                    </>
                   )}
-                </section>
-              )}
-            </div>
-          ) : (
-            <div className={'collection ' + view}>
-              {filteredRows.map(entry => renderWorkCard(entry))}
-            </div>
-          )}
+                </div>
+              </div>
+            )}
 
-          {!filteredRows.length && (
-            <div className="zero">
-              {isCorpus ? <IconCorpus size={28} /> : <Library size={28} />}
-              <h2>{hasFilters ? `没有符合条件的${heading}` : isCorpus ? '还没有原料' : '作品库还是空的'}</h2>
-              {hasFilters
-                ? <button className="soft" onClick={() => { setQuery(''); setTopic(''); if (!isCorpus && category !== 'series') setCategory('all'); setMediaFilter('all'); setSpaceFilter(''); setClipFilter(''); setSource('') }}>清空筛选</button>
-                : <p>{isCorpus ? `按 ${fmtShortcut('⌥⇧S')} 捕捉屏幕金句，或在内置浏览器划选文字，也可以点右上角「录入」添加语料、图料、视频、音频或其他文件。` : '点「新创作」开始写文章，完成后可在这里阅读或修订。'}</p>
+            {isCorpus && (topic || untaggedOnly) && (
+              <div className="nf-scope-banner" role="region" aria-label="当前原料集合">
+                <div className="nf-scope-banner-left">
+                  {topic ? (
+                    <span className="nf-scope-pill is-series">
+                      <Hash size={13} />
+                      <strong>{topic}</strong>
+                      <em>{filteredRows.length} 条</em>
+                    </span>
+                  ) : (
+                    <span className="nf-scope-pill">
+                      <Inbox size={13} />
+                      <strong>未打标 · 待整理</strong>
+                      <em>{filteredRows.length} 条</em>
+                    </span>
+                  )}
+                </div>
+                <div className="nf-scope-banner-acts">
+                  <button
+                    type="button"
+                    className="nf-series-act-btn is-clear"
+                    onClick={() => {
+                      setTopic('')
+                      setUntaggedOnly(false)
+                    }}
+                  >
+                    <X size={12} />清除
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="gTabs gToolbar">
+              <div className="gKinds">
+                {isCorpus
+                  ? CORPUS_MEDIA_TYPES.map(([k, lbl]) => (
+                      <button key={k} className="tab" aria-pressed={mediaFilter === k} onClick={() => setMediaFilter(k)}>{lbl}</button>
+                    ))
+                  : WORK_FORMAT_TABS.map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        className="tab"
+                        aria-pressed={category === k}
+                        onClick={() => setCategory(k)}
+                      >
+                        {lbl}
+                      </button>
+                    ))
+                }
+              </div>
+              <div className="gControls">
+                <CascadingFilterMenu
+                  groups={isCorpus ? corpusFilterGroups : workFilterGroups}
+                  onClearAll={clearCascadingFilters}
+                />
+                {!isCorpus && (
+                  <button className="sort" onClick={() => setOrder(!order)}>
+                    <ArrowDownWideNarrow size={14} />{order ? '最近更新' : '按名称'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={'gSelectBtn' + (selectMode ? ' is-active' : '')}
+                  aria-pressed={selectMode}
+                  onClick={() => {
+                    if (selectMode) exitSelectMode()
+                    else setSelectMode(true)
+                  }}
+                >
+                  <CheckSquare size={13} />
+                  {selectMode ? '完成' : '多选'}
+                </button>
+                <SegmentedControl
+                  iconOnly
+                  ariaLabel="切换网格或列表视图"
+                  value={view}
+                  onChange={setView}
+                  options={[
+                    { value: 'grid', label: '卡片', ariaLabel: '卡片', icon: LayoutGrid },
+                    { value: 'list', label: '列表', ariaLabel: '列表', icon: List }
+                  ]}
+                />
+              </div>
+            </div>
+
+            {isCorpus ? (
+              <div className={'nf-corpus-grid ' + view}>
+                {filteredRows.map(q => (
+                  <CorpusCard
+                    key={q.id}
+                    q={q}
+                    refs={references.get(q.id) || []}
+                    view={view}
+                    hasActiveWork={openSpaceCount > 0}
+                    selectMode={selectMode}
+                    selected={selectedKeys.has(q.id)}
+                    onToggleSelect={shift => toggleSelectKey(q.id, shift)}
+                    onInspect={handleOpenInspect}
+                    onEnterSelect={handleEnterSelectWith}
+                    onDragStartCard={handleDragStartCorpus}
+                    onDragEndCard={handleDragEndCorpus}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className={'collection ' + view}>
+                {filteredRows.map(entry => renderWorkCard(entry, { hideTopicTag: !!topic }))}
+              </div>
+            )}
+
+            {!filteredRows.length && (
+              <div className="zero">
+                {isCorpus ? <IconCorpus size={28} /> : <Library size={28} />}
+                <h2>{hasFilters ? `没有符合条件的${heading}` : isCorpus ? '还没有原料' : '作品库还是空的'}</h2>
+                {hasFilters
+                  ? <button className="soft" onClick={clearAllFilters}>清空筛选</button>
+                  : <p>{isCorpus ? `按 ${fmtShortcut('⌥⇧S')} 捕捉屏幕金句，或在内置浏览器划选文字，也可以点右上角「录入」添加语料、图料、视频、音频或其他文件。` : '点左上角「+」新创作开始写文章，完成后可在这里阅读或修订。'}</p>
+                }
+              </div>
+            )}
+          </div>
+        </div>
+
+        {selectMode && (
+          <div className="nf-batch-bar" role="toolbar" aria-label="批量操作栏">
+            <span className="nf-batch-count">已选 <strong>{selectedCount}</strong> {isCorpus ? '条' : '篇'}</span>
+            <span className="nf-batch-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="nf-batch-btn"
+              disabled={!selectableKeys.length}
+              onClick={toggleSelectAllVisible}
+            >
+              {allVisibleSelected ? '取消全选' : '全选当前'}
+            </button>
+            <span className="nf-batch-sep" aria-hidden="true" />
+            {isCorpus ? (
+              <>
+                <button
+                  type="button"
+                  className="nf-batch-btn"
+                  disabled={!selectedCount}
+                  onClick={() => setBatchDialog('tag')}
+                >
+                  <Tag size={13} />打标签…
+                </button>
+                <button
+                  type="button"
+                  className="nf-batch-btn is-danger"
+                  disabled={!selectedCount}
+                  onClick={() => run(handleBatchDeleteCorpus)}
+                >
+                  <Trash2 size={13} />批量删除
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="nf-batch-btn"
+                  disabled={!selectedCount}
+                  onClick={() => setBatchDialog('move')}
+                >
+                  <FolderInput size={13} />移动到文件夹…
+                </button>
+                <button
+                  type="button"
+                  className="nf-batch-btn is-danger"
+                  disabled={!selectedCount}
+                  onClick={() => run(handleBatchDeleteWorks)}
+                >
+                  <Trash2 size={13} />批量删除
+                </button>
+              </>
+            )}
+            <span className="nf-batch-sep" aria-hidden="true" />
+            <button type="button" className="nf-batch-btn is-exit" onClick={exitSelectMode}>
+              退出
+            </button>
+          </div>
+        )}
+
+        {inspectState && (
+          <CorpusInspectDialog
+            q={inspectState.q}
+            refs={inspectState.refs}
+            allTags={allCorpusTags}
+            onOpenWork={onPreviewWork || onOpenWork}
+            onClose={() => setInspectState(null)}
+          />
+        )}
+
+        {createDialog && (
+          <CorpusCreateDialog
+            initialMediaType={createDialog.mediaType}
+            allTags={allCorpusTags}
+            onClose={() => setCreateDialog(null)}
+          />
+        )}
+
+        {seriesDialog && !isCorpus && (
+          <SeriesAssignDialog
+            initialSeries={seriesDialog.initialSeries}
+            allWorks={works}
+            existingSeriesNames={existingSeriesNames}
+            onClose={() => setSeriesDialog(null)}
+            onSaved={savedName => {
+              if (savedName) {
+                setUnassignedSeriesOnly(false)
+                setTopic(savedName)
               }
-            </div>
-          )}
-        </div>
+            }}
+          />
+        )}
+
+        {batchDialog === 'tag' && isCorpus && (
+          <BatchTagDialog
+            selectedItems={selectedCorpusItems}
+            allTags={allCorpusTags}
+            onClose={() => setBatchDialog(null)}
+            onConfirm={handleBatchTagConfirm}
+          />
+        )}
+
+        {batchDialog === 'move' && !isCorpus && (
+          <BatchMoveDialog
+            selectedWorks={selectedWorks}
+            folderOptions={moveFolderOptions}
+            onClose={() => setBatchDialog(null)}
+            onConfirm={handleBatchMoveConfirm}
+          />
+        )}
       </div>
-
-      {selectMode && (
-        <div className="nf-batch-bar" role="toolbar" aria-label="批量操作栏">
-          <span className="nf-batch-count">已选 <strong>{selectedCount}</strong> {isCorpus ? '条' : '篇'}</span>
-          <span className="nf-batch-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="nf-batch-btn"
-            disabled={!selectableKeys.length}
-            onClick={toggleSelectAllVisible}
-          >
-            {allVisibleSelected ? '取消全选' : '全选当前'}
-          </button>
-          <span className="nf-batch-sep" aria-hidden="true" />
-          {isCorpus ? (
-            <>
-              <button
-                type="button"
-                className="nf-batch-btn"
-                disabled={!selectedCount}
-                onClick={() => setBatchDialog('tag')}
-              >
-                <Tag size={13} />打标签…
-              </button>
-              <button
-                type="button"
-                className="nf-batch-btn is-danger"
-                disabled={!selectedCount}
-                onClick={() => run(handleBatchDeleteCorpus)}
-              >
-                <Trash2 size={13} />批量删除
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="nf-batch-btn"
-                disabled={!selectedCount}
-                onClick={() => setBatchDialog('move')}
-              >
-                <FolderInput size={13} />移动到文件夹…
-              </button>
-              <button
-                type="button"
-                className="nf-batch-btn is-danger"
-                disabled={!selectedCount}
-                onClick={() => run(handleBatchDeleteWorks)}
-              >
-                <Trash2 size={13} />批量删除
-              </button>
-            </>
-          )}
-          <span className="nf-batch-sep" aria-hidden="true" />
-          <button type="button" className="nf-batch-btn is-exit" onClick={exitSelectMode}>
-            退出
-          </button>
-        </div>
-      )}
-
-      {inspectState && (
-        <CorpusInspectDialog
-          q={inspectState.q}
-          refs={inspectState.refs}
-          allTags={allCorpusTags}
-          onOpenWork={onPreviewWork || onOpenWork}
-          onClose={() => setInspectState(null)}
-        />
-      )}
-
-      {createDialog && (
-        <CorpusCreateDialog
-          initialMediaType={createDialog.mediaType}
-          allTags={allCorpusTags}
-          onClose={() => setCreateDialog(null)}
-        />
-      )}
-
-      {seriesDialog && !isCorpus && (
-        <SeriesAssignDialog
-          initialSeries={seriesDialog.initialSeries}
-          allWorks={works}
-          existingSeriesNames={existingSeriesNames}
-          onClose={() => setSeriesDialog(null)}
-          onSaved={savedName => {
-            if (savedName) scrollToSeriesSection(savedName)
-          }}
-        />
-      )}
-
-      {batchDialog === 'tag' && isCorpus && (
-        <BatchTagDialog
-          selectedItems={selectedCorpusItems}
-          allTags={allCorpusTags}
-          onClose={() => setBatchDialog(null)}
-          onConfirm={handleBatchTagConfirm}
-        />
-      )}
-
-      {batchDialog === 'move' && !isCorpus && (
-        <BatchMoveDialog
-          selectedWorks={selectedWorks}
-          folderOptions={moveFolderOptions}
-          onClose={() => setBatchDialog(null)}
-          onConfirm={handleBatchMoveConfirm}
-        />
-      )}
     </div>
   )
 }
