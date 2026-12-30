@@ -13,7 +13,9 @@ import {
   FileText,
   Globe,
   Heart,
+  LayoutGrid,
   Link2,
+  List,
   MessageSquare,
   PanelLeft,
   Pencil,
@@ -29,6 +31,7 @@ import { dialog, toast } from '../ui.js'
 import { AnimatedColumn } from '../motion.js'
 import { buildLocalPreviewUrl } from '../ArtifactPane.jsx'
 import { SecondarySidebarShell } from './SecondarySidebarShell.tsx'
+import { MasonryWall } from './MasonryWall.tsx'
 import { Toggle } from '../SettingsExtensions.jsx'
 import { PUBLISH_PLATFORMS } from '../extensions/PublishPluginPanel.jsx'
 import { useWorkbenchSelector } from '../workbench/store.js'
@@ -365,13 +368,23 @@ function AccountAvatar({
   )
 }
 
-function PostCoverThumb({ url, title, onBroken }: { url?: string; title: string; onBroken?: () => void }) {
+function PostCoverThumb({
+  url,
+  title,
+  variant = 'card',
+  onBroken,
+}: {
+  url?: string
+  title: string
+  variant?: 'card' | 'row'
+  onBroken?: () => void
+}) {
   const [failed, setFailed] = useState(false)
   const normUrl = normalizeHttpImgUrl(url)
   useEffect(() => { setFailed(false) }, [normUrl])
   if (!normUrl || failed) return null
   return (
-    <div className="nf-data-post-cover">
+    <div className={variant === 'row' ? 'nf-data-post-row-thumb' : 'nf-data-post-cover'}>
       <img
         src={normUrl}
         alt={title}
@@ -467,6 +480,7 @@ export function DataWorkspaceView({
   const [loadingAccountPosts, setLoadingAccountPosts] = useState(false)
   const [workspaceTab, setWorkspaceTab] = useState<'posts' | 'bindings'>('posts')
   const [overviewStreamTab, setOverviewStreamTab] = useState<'posts' | 'bindings'>('posts')
+  const [postsViewMode, setPostsViewMode] = useState<'list' | 'masonry'>('list')
 
   // Filters
   const [postQuery, setPostQuery] = useState('')
@@ -1055,10 +1069,49 @@ export function DataWorkspaceView({
 
   // ── Shared Sub-Renderers ──────────────────────────────────────────────────
 
+  const renderPostsViewToggle = () => (
+    <div className="nf-data-view-seg" role="group" aria-label="内容陈列墙视图模式">
+      <button
+        type="button"
+        className={'nf-data-view-btn ' + (postsViewMode === 'list' ? 'is-active' : '')}
+        aria-pressed={postsViewMode === 'list'}
+        title="紧凑列表视图"
+        onClick={() => setPostsViewMode('list')}
+      >
+        <List size={13} />
+        <span>紧凑列表</span>
+      </button>
+      <button
+        type="button"
+        className={'nf-data-view-btn ' + (postsViewMode === 'masonry' ? 'is-active' : '')}
+        aria-pressed={postsViewMode === 'masonry'}
+        title="瀑布流视图"
+        onClick={() => setPostsViewMode('masonry')}
+      >
+        <LayoutGrid size={13} />
+        <span>瀑布流</span>
+      </button>
+    </div>
+  )
+
   const renderPostsWall = (postsList: ChannelPostRow[], showAccountBadge: boolean) => {
     if (selectedAccount && loadingAccountPosts && postsList.length === 0) {
+      if (postsViewMode === 'list') {
+        return (
+          <div className="nf-data-posts-list">
+            {[0, 1, 2, 3].map(i => (
+              <div key={i} className="nf-data-post-row is-skeleton">
+                <div className="nf-data-post-row-main">
+                  <div className="nf-data-skel-line is-w60" />
+                  <div className="nf-data-skel-line is-w40" />
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      }
       return (
-        <div className="nf-data-posts-grid">
+        <MasonryWall className="nf-data-posts-masonry" gap={14} minColWidth={280}>
           {[0, 1, 2].map(i => (
             <div key={i} className="nf-data-post-card is-skeleton">
               <div className="nf-data-skel-line is-w60" />
@@ -1066,7 +1119,7 @@ export function DataWorkspaceView({
               <div className="nf-data-skel-line is-w40" />
             </div>
           ))}
-        </div>
+        </MasonryWall>
       )
     }
 
@@ -1094,19 +1147,112 @@ export function DataWorkspaceView({
       )
     }
 
+    if (postsViewMode === 'list') {
+      return (
+        <div className="nf-data-posts-list">
+          {postsList.map(post => {
+            const dateText = fmtPostDate(post)
+            const hasMetrics = post.views > 0 || post.likes > 0 || post.comments > 0
+            const acctAvatar = post.accountAvatarUrl || selectedAccount?.avatarUrl || ''
+            const hasCover = isValidPostCover(post.coverUrl, acctAvatar)
+            const hasLink = isSafeHttpUrl(post.url)
+
+            return (
+              <article key={post.id} className={'nf-data-post-row' + (hasCover ? ' has-thumb' : '')}>
+                {hasCover && <PostCoverThumb url={post.coverUrl} title={post.title} variant="row" />}
+
+                <div className="nf-data-post-row-main">
+                  {hasLink ? (
+                    <a
+                      className="nf-data-post-row-title"
+                      href={post.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={post.title}
+                    >
+                      <span className="nf-data-post-row-title-text">{post.title}</span>
+                      <ArrowUpRight size={13} className="nf-data-post-row-ext" aria-hidden="true" />
+                    </a>
+                  ) : (
+                    <div className="nf-data-post-row-title" title={post.title}>
+                      <span className="nf-data-post-row-title-text">{post.title}</span>
+                    </div>
+                  )}
+
+                  {(showAccountBadge || dateText) && (
+                    <div className="nf-data-post-row-meta">
+                      {showAccountBadge && (
+                        <span
+                          className="nf-data-plat-tag"
+                          style={{
+                            background: `color-mix(in srgb, ${post.color} 13%, transparent)`,
+                            color: post.color,
+                          }}
+                        >
+                          {post.platformShort}
+                          {post.accountName ? ` · ${post.accountName}` : ''}
+                        </span>
+                      )}
+                      {dateText && <span className="nf-data-post-date">{dateText}</span>}
+                    </div>
+                  )}
+                </div>
+
+                {(hasMetrics || post.matchedWorkId) && (
+                  <div className="nf-data-post-row-right">
+                    {hasMetrics && (
+                      <div className="nf-data-post-row-metrics">
+                        {post.views > 0 && (
+                          <span title="阅读 / 播放"><Eye size={12} />{fmtCompact(post.views)}</span>
+                        )}
+                        {post.likes > 0 && (
+                          <span title="点赞"><Heart size={12} />{fmtCompact(post.likes)}</span>
+                        )}
+                        {post.comments > 0 && (
+                          <span title="评论"><MessageSquare size={12} />{fmtCompact(post.comments)}</span>
+                        )}
+                      </div>
+                    )}
+
+                    {post.matchedWorkId && (
+                      <button
+                        type="button"
+                        className="nf-data-matched-badge"
+                        title="打开关联的本地作品原稿"
+                        onClick={() =>
+                          handleOpenMatchedWork(
+                            post.matchedWorkId,
+                            post.matchedSpaceId,
+                            post.matchedWorkTitle || post.title,
+                          )
+                        }
+                      >
+                        <Link2 size={12} />
+                        <span>查看本地原稿</span>
+                        <ArrowUpRight size={11.5} />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </article>
+            )
+          })}
+        </div>
+      )
+    }
+
     return (
-      <div className="nf-data-posts-grid">
+      <MasonryWall className="nf-data-posts-masonry" gap={14} minColWidth={280}>
         {postsList.map(post => {
           const dateText = fmtPostDate(post)
           const hasMetrics = post.views > 0 || post.likes > 0 || post.comments > 0
           const acctAvatar = post.accountAvatarUrl || selectedAccount?.avatarUrl || ''
           const hasCover = isValidPostCover(post.coverUrl, acctAvatar)
           const hasLink = isSafeHttpUrl(post.url)
-          const showFooter = Boolean(post.matchedWorkId || hasLink)
 
           return (
             <article key={post.id} className={'nf-data-post-card' + (hasCover ? '' : ' is-text-only')}>
-              {hasCover && <PostCoverThumb url={post.coverUrl} title={post.title} />}
+              {hasCover && <PostCoverThumb url={post.coverUrl} title={post.title} variant="card" />}
 
               <div className="nf-data-post-body">
                 {(showAccountBadge || dateText) && (
@@ -1136,7 +1282,7 @@ export function DataWorkspaceView({
                     title={post.title}
                   >
                     <span>{post.title}</span>
-                    <ExternalLink size={12} className="nf-data-post-ext-ico" />
+                    <ArrowUpRight size={13} className="nf-data-post-ext-ico" aria-hidden="true" />
                   </a>
                 ) : (
                   <div className="nf-data-post-title" title={post.title}>
@@ -1151,56 +1297,42 @@ export function DataWorkspaceView({
                 {hasMetrics && (
                   <div className="nf-data-post-metrics">
                     {post.views > 0 && (
-                      <span><Eye size={11.5} />{fmtCompact(post.views)}</span>
+                      <span title="阅读 / 播放"><Eye size={11.5} />{fmtCompact(post.views)}</span>
                     )}
                     {post.likes > 0 && (
-                      <span><Heart size={11.5} />{fmtCompact(post.likes)}</span>
+                      <span title="点赞"><Heart size={11.5} />{fmtCompact(post.likes)}</span>
                     )}
                     {post.comments > 0 && (
-                      <span><MessageSquare size={11.5} />{fmtCompact(post.comments)}</span>
+                      <span title="评论"><MessageSquare size={11.5} />{fmtCompact(post.comments)}</span>
                     )}
                   </div>
                 )}
 
-                {showFooter && (
+                {post.matchedWorkId && (
                   <div className="nf-data-post-foot">
-                    {post.matchedWorkId && (
-                      <button
-                        type="button"
-                        className="nf-data-matched-badge"
-                        title="打开关联的本地作品原稿"
-                        onClick={() =>
-                          handleOpenMatchedWork(
-                            post.matchedWorkId,
-                            post.matchedSpaceId,
-                            post.matchedWorkTitle || post.title,
-                          )
-                        }
-                      >
-                        <Link2 size={12} />
-                        <span>查看本地原稿</span>
-                        <ArrowUpRight size={11.5} />
-                      </button>
-                    )}
-
-                    {hasLink && (
-                      <a
-                        className="nf-data-post-open"
-                        href={post.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        <span>原文</span>
-                        <ArrowUpRight size={11.5} />
-                      </a>
-                    )}
+                    <button
+                      type="button"
+                      className="nf-data-matched-badge"
+                      title="打开关联的本地作品原稿"
+                      onClick={() =>
+                        handleOpenMatchedWork(
+                          post.matchedWorkId,
+                          post.matchedSpaceId,
+                          post.matchedWorkTitle || post.title,
+                        )
+                      }
+                    >
+                      <Link2 size={12} />
+                      <span>查看本地原稿</span>
+                      <ArrowUpRight size={11.5} />
+                    </button>
                   </div>
                 )}
               </div>
             </article>
           )
         })}
-      </div>
+      </MasonryWall>
     )
   }
 
@@ -1514,7 +1646,7 @@ export function DataWorkspaceView({
               /* ═══════════════ VIEW A: 全网总盘 ═══════════════ */
               <>
                 <header className="nf-data-header">
-                  <div className="nf-data-title-group">
+                  <div className="nf-data-header-top">
                     <div className="nf-data-title-row">
                       {!sidebarOpen && onToggleSidebar && (
                         <button
@@ -1544,44 +1676,44 @@ export function DataWorkspaceView({
                         </button>
                       </div>
                     </div>
-                    <p className="nf-data-sub">
-                      多平台矩阵资产、零风控首屏线上作品沉淀与作品分发账本（外挂独立 SQLite，零侵入本地文稿）
-                    </p>
+
+                    <div className="nf-data-head-actions">
+                      <button
+                        type="button"
+                        className="nf-data-sched-pill"
+                        title="配置 AI 每日定时自动搜集"
+                        onClick={openScheduleModal}
+                      >
+                        <span className={'nf-data-sched-dot ' + (schedule.enabled ? 'is-on' : '')} />
+                        <span>
+                          {schedule.enabled ? `每日 ${schedule.dailyTime} 自动搜集` : '自动搜集已暂停'}
+                        </span>
+                        <span className="nf-data-sched-meta">({fmtRelativeTime(schedule.lastRunAt)})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="nf-data-btn"
+                        disabled={syncing || loading}
+                        onClick={() => handleRunSync()}
+                      >
+                        <RefreshCw size={14} className={syncing ? 'nf-data-spin' : ''} />
+                        <span>{syncing ? '安全同步中…' : '立即搜集'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="nf-data-btn is-primary"
+                        onClick={openAddModal}
+                      >
+                        <Plus size={14} />
+                        <span>添加渠道账号</span>
+                      </button>
+                    </div>
                   </div>
-
-                  <div className="nf-data-head-actions">
-                    <button
-                      type="button"
-                      className="nf-data-sched-pill"
-                      title="配置 AI 每日定时自动搜集"
-                      onClick={openScheduleModal}
-                    >
-                      <span className={'nf-data-sched-dot ' + (schedule.enabled ? 'is-on' : '')} />
-                      <span>
-                        {schedule.enabled ? `每日 ${schedule.dailyTime} 自动搜集` : '自动搜集已暂停'}
-                      </span>
-                      <span className="nf-data-sched-meta">({fmtRelativeTime(schedule.lastRunAt)})</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="nf-data-btn"
-                      disabled={syncing || loading}
-                      onClick={() => handleRunSync()}
-                    >
-                      <RefreshCw size={14} className={syncing ? 'nf-data-spin' : ''} />
-                      <span>{syncing ? '安全同步中…' : '立即搜集'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="nf-data-btn is-primary"
-                      onClick={openAddModal}
-                    >
-                      <Plus size={14} />
-                      <span>添加渠道账号</span>
-                    </button>
-                  </div>
+                  <p className="nf-data-sub">
+                    多平台矩阵资产、零风控首屏线上作品沉淀与作品分发账本（外挂独立 SQLite，零侵入本地文稿）
+                  </p>
                 </header>
 
                 {/* 4 Cross-Platform Summary Cards (Crisp minimal typography, zero corner icons) */}
@@ -1848,6 +1980,7 @@ export function DataWorkspaceView({
 
                     {overviewStreamTab === 'posts' && (
                       <div className="nf-data-filter-right">
+                        {renderPostsViewToggle()}
                         <select
                           className="nf-data-select"
                           aria-label="按平台筛选线上作品"
@@ -2071,6 +2204,7 @@ export function DataWorkspaceView({
 
                     {workspaceTab === 'posts' && (
                       <div className="nf-data-filter-right">
+                        {renderPostsViewToggle()}
                         <label className="nf-data-search">
                           <Search size={13} />
                           <input

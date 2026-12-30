@@ -2,7 +2,6 @@ import {Context} from 'cordis'
 import {existsSync} from 'node:fs'
 import {fail} from '../core/errors.ts'
 import {KeyedMutex, now, truncate} from '../core/util.ts'
-import type {CorpusStore} from '../domain/corpus.ts'
 import type {Llm} from '../agent/llm.ts'
 import {
   cacheAvatarLocally,
@@ -1184,42 +1183,6 @@ export const channelsAnalyticsPlugin = {
       notifyMediaChanged('posts.saveBatch', {accountId, count: enriched.length})
       return {ok: true, count: enriched.length, posts: enriched}
     }, '批量保存首屏发现的线上公开作品到本地永久表（按 account_id + url 幂等去重）')
-
-    m('media.posts.importToCorpus', async p => {
-      const postId = String(p?.postId || p?.id || '').trim()
-      if (!postId) fail('E_INVALID', '缺少线上作品 postId')
-      const post = ledger.getChannelPost(postId)
-      if (!post) fail('E_NOT_FOUND', `找不到线上作品：${postId}`)
-
-      const corpusSvc = ctx.get('corpus' as any, true) as CorpusStore | undefined
-      if (!corpusSvc?.add) fail('E_UNAVAILABLE', '原料库服务当前不可用')
-
-      const acct = ledger.getAccount(post!.accountId)
-      const plat = resolvePlatformMeta(post!.platformId || acct?.platformId || '')
-      const sourceLabel = acct?.displayName ? `${plat.short} · ${acct.displayName}` : plat.name
-      const textBody = post!.excerpt
-        ? `${post!.title}\n\n${post!.excerpt}`
-        : post!.title
-      const metricNotes: string[] = []
-      if (post!.views > 0) metricNotes.push(`阅读/播放 ${post!.views}`)
-      if (post!.likes > 0) metricNotes.push(`点赞 ${post!.likes}`)
-      if (post!.comments > 0) metricNotes.push(`评论 ${post!.comments}`)
-      const note = [
-        post!.publishedLabel ? `发布时间：${post!.publishedLabel}` : '',
-        metricNotes.length ? metricNotes.join(' · ') : '',
-      ].filter(Boolean).join(' ｜ ')
-
-      const item = await corpusSvc!.add({
-        text: textBody,
-        note,
-        source: sourceLabel,
-        sourceType: 'web',
-        originUrl: post!.url,
-        originTitle: post!.title,
-        tags: [plat.short].filter(Boolean),
-      })
-      return {ok: true, item, created: item.created, duplicate: item.duplicate}
-    }, '将线上作品陈列墙中的单篇作品一键收入原料库')
 
     m('media.binding.listForWork', async p => {
       if (!p?.workId) fail('E_INVALID', '缺少作品 workId')
