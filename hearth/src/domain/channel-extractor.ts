@@ -19,7 +19,16 @@ export interface SnapshotLinkCandidate {
   href: string
   nearbyText: string
   imgUrl?: string
+  groupKey?: string
+  groupSize?: number
 }
+
+export const VISUAL_PLATFORMS = new Set([
+  'douyin',
+  'xiaohongshu',
+  'bilibili_article',
+  'youtube',
+])
 
 export interface SnapshotImageCandidate {
   url: string
@@ -402,10 +411,10 @@ export function cleanCreatorDisplayName(
 }
 
 const LEADING_ENGAGEMENT_RE =
-  /^([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿|万|w|W|k|K|m|M)?)\+?\s+(.+)$/
+  /^(?:([♡♥❤👍▷▶·•])\s*)?([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿|万|w|W|k|K|m|M)?)\+?\s+(.+)$/
 
 const LEADING_ENGAGEMENT_GLUED_UNIT_RE =
-  /^([0-9][0-9,]*(?:\.[0-9]+)?(?:亿|万|w|W|k|K))\+?([\u4e00-\u9fffA-Za-z「《【“‘].+)$/
+  /^(?:([♡♥❤👍▷▶·•])\s*)?([0-9][0-9,]*(?:\.[0-9]+)?(?:亿|万|w|W|k|K))\+?([\u4e00-\u9fffA-Za-z「《【“‘].+)$/
 
 const CJK_MEASURE_PREFIX_RE =
   /^(?:年|月|日|天|周|小时|分钟|秒|个|条|篇|种|步|招|点|项|件|款|套|本|部|首|支|元|块|万|亿|字|人|名|位|次|倍|期|集|章|节|课|话|题|问|强|大|%|％|#|号|版|代|岁|斤|米|公里|粉丝|粉|播放|阅读|赞)/
@@ -417,64 +426,69 @@ const EN_MEASURE_PREFIX_RE =
  * Deterministic post-hygiene pass: if a card/anchor title starts with a glued engagement count
  * followed by the real title (e.g. `"2990 表达能力 99% 跟表达频次相关..."`, `"5782 定量思维：..."`,
  * `"1.4万 建立个人知识体系..."`), strip the leading count out of `title` and assign it to `likes`
- * when `likes` is 0. Preserves real titles starting with years (`2025 ...`), chapter numbers (`01 ...`),
- * or numbered lists (`10 个...`).
+ * (or `views` when preceded by a play icon `▷`/`▶`) when unset. Preserves real titles starting with
+ * years (`2025 ...`), chapter numbers (`01 ...`), or numbered lists (`10 个...`).
  */
 export function stripLeadingEngagementFromTitle(
   rawTitle: string,
   currentLikes = 0,
-): {title: string, likes: number} {
+  currentViews = 0,
+): {title: string, likes: number, views: number} {
   const cleanTitle = String(rawTitle || '').replace(/\s+/g, ' ').trim()
   const safeLikes = Number.isFinite(currentLikes) && currentLikes > 0 ? Math.round(currentLikes) : 0
-  if (!cleanTitle) return {title: '', likes: safeLikes}
+  const safeViews = Number.isFinite(currentViews) && currentViews > 0 ? Math.round(currentViews) : 0
+  if (!cleanTitle) return {title: '', likes: safeLikes, views: safeViews}
 
   const m = cleanTitle.match(LEADING_ENGAGEMENT_RE) || cleanTitle.match(LEADING_ENGAGEMENT_GLUED_UNIT_RE)
-  if (!m) return {title: cleanTitle, likes: safeLikes}
+  if (!m) return {title: cleanTitle, likes: safeLikes, views: safeViews}
 
-  const token = m[1].trim()
-  const rest = m[2].trim()
+  const icon = (m[1] || '').trim()
+  const token = m[2].trim()
+  const rest = m[3].trim()
   if (rest.length < 4 || isPseudoPostTitle(rest)) {
-    return {title: cleanTitle, likes: safeLikes}
+    return {title: cleanTitle, likes: safeLikes, views: safeViews}
   }
 
   // Leading-zero numbering like "01 序言" is an episode/chapter index, never an engagement count
   if (/^0\d/.test(token)) {
-    return {title: cleanTitle, likes: safeLikes}
+    return {title: cleanTitle, likes: safeLikes, views: safeViews}
   }
 
   const hasUnit = /(?:亿|万|w|k|m)$/i.test(token)
   const hasComma = token.includes(',')
   const parsed = parseMetricNumber(token)
   if (parsed === null || parsed <= 0) {
-    return {title: cleanTitle, likes: safeLikes}
+    return {title: cleanTitle, likes: safeLikes, views: safeViews}
   }
 
   // Guard against real numbered list / quantifier titles like "10 个方法", "100 天计划", "10万 字长文"
   if (CJK_MEASURE_PREFIX_RE.test(rest) || EN_MEASURE_PREFIX_RE.test(rest)) {
-    return {title: cleanTitle, likes: safeLikes}
+    return {title: cleanTitle, likes: safeLikes, views: safeViews}
   }
 
   if (!hasUnit && !hasComma) {
     // Guard against bare years like "2024 年度总结" / "2025 AI 趋势"
     if (parsed >= 1990 && parsed <= 2035) {
-      return {title: cleanTitle, likes: safeLikes}
+      return {title: cleanTitle, likes: safeLikes, views: safeViews}
     }
     // Very small bare integers (< 10) without a unit are usually list/part prefixes
     if (parsed < 10) {
-      return {title: cleanTitle, likes: safeLikes}
+      return {title: cleanTitle, likes: safeLikes, views: safeViews}
     }
   }
 
+  const isPlayMetric = icon === '▷' || icon === '▶'
   return {
     title: rest,
-    likes: safeLikes > 0 ? safeLikes : parsed,
+    likes: !isPlayMetric ? (safeLikes > 0 ? safeLikes : parsed) : safeLikes,
+    views: isPlayMetric ? (safeViews > 0 ? safeViews : parsed) : safeViews,
   }
 }
 
 /**
  * Post-extraction hygiene filter for preview posts:
  * - Normalizes URLs and cover URLs (`//...` -> `https://...`)
- * - Strips glued leading engagement counts from titles (populating `likes` when 0)
+ * - Strips glued leading engagement counts from titles (populating `likes`/`views` when 0)
  * - Rejects pseudo-titles (durations, bare publish dates, nav buttons)
  * - Strips author avatar URLs out of `coverUrl` so text-only posts stay clean (`coverUrl: ""`)
  */
@@ -491,7 +505,8 @@ export function sanitizeExtractedPosts(
     if (!item || typeof item !== 'object') continue
     const initialTitle = String((item as any).title || '').replace(/\s+/g, ' ').trim()
     const initialLikes = parseMetricNumber((item as any).likes) ?? 0
-    const stripped = stripLeadingEngagementFromTitle(initialTitle, initialLikes)
+    const initialViews = parseMetricNumber((item as any).views) ?? 0
+    const stripped = stripLeadingEngagementFromTitle(initialTitle, initialLikes, initialViews)
     const rawTitle = stripped.title
     if (isPseudoPostTitle(rawTitle)) continue
 
@@ -515,7 +530,7 @@ export function sanitizeExtractedPosts(
       coverUrl: coverUrl.slice(0, 2000),
       publishedAt,
       publishedLabel: String((item as any).publishedLabel || (item as any).published_label || '').trim().slice(0, 64),
-      views: parseMetricNumber((item as any).views) ?? 0,
+      views: stripped.views,
       likes: stripped.likes,
       comments: parseMetricNumber((item as any).comments) ?? 0,
       saves: parseMetricNumber((item as any).saves) ?? 0,
@@ -632,10 +647,10 @@ function extractMetricsFromText(bodyText: string): {
 
 // Generic recommendation / related-feed section markers (ZERO platform CSS selectors!)
 export const RECOMMENDATION_SECTION_MARKER_RE =
-  /^(?:猜你喜欢|相关推荐|热门推荐|为你推荐|推荐视频|大家都在搜|你可能喜欢|Recommended(?:\s+for\s+you)?|More\s+videos)\s*[:：>›»·]*$/i
+  /^(?:猜你喜欢|相关推荐|热门推荐|为你推荐|推荐视频|大家都在搜|你可能喜欢|热搜|Recommended(?:\s+for\s+you)?|More\s+videos)\s*[:：>›»·]*$/i
 
 const RECOMMENDATION_SECTION_INLINE_RE =
-  /(?:猜你喜欢|相关推荐|热门推荐|为你推荐|推荐视频|大家都在搜|你可能喜欢|Recommended|More\s+videos)/i
+  /(?:猜你喜欢|相关推荐|热门推荐|为你推荐|推荐视频|大家都在搜|你可能喜欢|热搜|Recommended|More\s+videos)/i
 
 /**
  * Truncate generic HTML at the earliest recommendation/related-feed section heading
@@ -650,7 +665,7 @@ export function truncateHtmlAtRecommendationSection(bodyHtml: string): string {
     RECOMMENDATION_SECTION_INLINE_RE.test(stripTagsToText(block)) ? ' ' : block,
   )
 
-  // 2) Record <header> / <nav> / <a> byte ranges so top search bars ("大家都在搜") and post links don't cut off main content
+  // 2) Record <header> / <nav> / <a> byte ranges so top search bars ("大家都在搜"/"热搜") and post links don't cut off main content
   const ignoredRanges: Array<[number, number]> = []
   const chromeRe = /<(header|nav|a)\b[^>]*>[\s\S]*?<\/\1>/gi
   let cm: RegExpExecArray | null
@@ -661,7 +676,7 @@ export function truncateHtmlAtRecommendationSection(bodyHtml: string): string {
 
   // 3) Stop at the first generic recommendation section heading/label in document flow
   const headingRe =
-    /<(h[1-6]|div|span|p|strong|b|dt|li)\b[^>]*>(?:\s|<\/?(?:span|i|em|b|strong|small)\b[^>]*>)*((?:猜你喜欢|相关推荐|热门推荐|为你推荐|推荐视频|大家都在搜|你可能喜欢|Recommended(?:\s+for\s+you)?|More\s+videos)\s*[:：>›»·]*)(?:\s|<\/?(?:span|i|em|b|strong|small)\b[^>]*>)*<\/\1>/gi
+    /<(h[1-6]|div|span|p|strong|b|dt|li)\b[^>]*>(?:\s|<\/?(?:span|i|em|b|strong|small)\b[^>]*>)*((?:猜你喜欢|相关推荐|热门推荐|为你推荐|推荐视频|大家都在搜|你可能喜欢|热搜|Recommended(?:\s+for\s+you)?|More\s+videos)\s*[:：>›»·]*)(?:\s|<\/?(?:span|i|em|b|strong|small)\b[^>]*>)*<\/\1>/gi
   let hm: RegExpExecArray | null
   while ((hm = headingRe.exec(cleaned)) !== null) {
     if (isInIgnoredChrome(hm.index)) continue
@@ -670,6 +685,16 @@ export function truncateHtmlAtRecommendationSection(bodyHtml: string): string {
   }
 
   return cleaned
+}
+
+/**
+ * Strip generic page chrome (`<header>`, `<nav>`, `<aside>`, `<footer>`, `<dialog>`)
+ * before scanning anchor links in HTML fallback so nav/search/sidebar/footer links never pollute posts.
+ */
+function stripChromeContainersForLinkScan(bodyHtml: string): string {
+  if (!bodyHtml) return ''
+  return bodyHtml
+    .replace(/<(header|nav|aside|footer|dialog)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
 }
 
 function truncateTextAtRecommendationSection(visibleText: string): string {
@@ -690,6 +715,185 @@ function truncateTextAtRecommendationSection(visibleText: string): string {
 // Generic post URL pattern matching (includes Douyin /video/\d+ and /note/\d+, Bilibili, Zhihu, XHS, WeChat, X, Weibo, Jike, YouTube)
 export const GENERIC_POST_HREF_PATTERN =
   /(?:\/video\/\d+|\/note\/\d+|\/video\/BV[\w]+|\/read\/cv\d+|\/opus\/\d+|\/p\/\d+|\/question\/\d+\/answer\/\d+|\/zvideo\/\d+|\/explore\/[0-9a-zA-Z]+|\/discovery\/item\/[0-9a-zA-Z]+|\/status\/\d+|\/originalPost\/[\w-]+|\/watch\?v=[\w-]+|\/shorts\/[\w-]+|\/detail\/\d+|\/ttarticle\/|mp\.weixin\.qq\.com\/s)/i
+
+/**
+ * Canonical URL pattern key for HTML-fallback clustering (ZERO platform CSS class hardcoding).
+ * Groups same-family creator content URLs together (e.g. Douyin `/video/` & `/note/` -> `douyin.com/post`).
+ */
+function extractPostUrlPatternKey(rawHref: string): string {
+  try {
+    const u = new URL(rawHref)
+    const host = u.hostname.toLowerCase().replace(/^www\./, '')
+    const path = u.pathname.toLowerCase()
+    if (/\/(?:video|note)\/\d+/i.test(path)) return `${host}/post`
+    if (/\/(?:explore|discovery\/item)\/[0-9a-z]+/i.test(path)) return `${host}/post`
+    if (/\/(?:watch|shorts)/i.test(path) || u.searchParams.has('v')) return `${host}/post`
+    if (/\/video\/bv[\w]+/i.test(path)) return `${host}/video`
+    const firstSeg = path.split('/').filter(Boolean)[0] || 'root'
+    return `${host}/${firstSeg}`
+  } catch {
+    return 'unknown'
+  }
+}
+
+export interface DominantGroupFilterResult {
+  filteredLinks: SnapshotLinkCandidate[]
+  dominantGroupKey: string | null
+  dominantTotalCount: number
+  dominantCoverCount: number
+  excludedCount: number
+}
+
+/**
+ * Generic Dominant Repeating Sibling Group clustering algorithm (ZERO platform CSS hardcoding):
+ * - Clusters post-like links by their repeating DOM parent container (`dom-group-*`) when captured
+ *   in browser DOM, or by `URL pattern + real cover presence` (`html-group:*`) in HTML fallback.
+ * - Scores qualifying repeating groups (`>= 3` items) by combining item count and real non-avatar
+ *   cover consistency.
+ * - For visual platforms (`douyin`, `xiaohongshu`, `bilibili_article`, `youtube`), when the
+ *   dominant repeating group has `>= 3` cover-bearing cards, STRICTLY excludes stray coverless
+ *   links (and non-dominant feed links) from outside that group!
+ */
+export function selectDominantRepeatingGroupLinks(
+  links: SnapshotLinkCandidate[],
+  platformId: string,
+  accountAvatarUrl = '',
+): DominantGroupFilterResult {
+  if (!Array.isArray(links) || links.length === 0) {
+    return {
+      filteredLinks: [],
+      dominantGroupKey: null,
+      dominantTotalCount: 0,
+      dominantCoverCount: 0,
+      excludedCount: 0,
+    }
+  }
+
+  const hasRealCover = (link: SnapshotLinkCandidate): boolean =>
+    Boolean(link.imgUrl && !isLikelyAvatarUrl(link.imgUrl, accountAvatarUrl))
+
+  const postLinks = links.filter(l => GENERIC_POST_HREF_PATTERN.test(l.href))
+  const hasDomGroups = postLinks.some(l => Boolean(l.groupKey && l.groupKey.startsWith('dom-group-')))
+
+  const resolvedGroupKey = (link: SnapshotLinkCandidate): string | null => {
+    if (!GENERIC_POST_HREF_PATTERN.test(link.href)) return null
+    if (link.groupKey) return link.groupKey
+    // When browser DOM grouping ran, links without groupKey are genuinely outside any repeating container
+    if (hasDomGroups) return null
+    // HTML / synthetic fallback: cluster by URL pattern + real non-avatar cover presence
+    const pat = extractPostUrlPatternKey(link.href)
+    return `html-group:${pat}:${hasRealCover(link) ? 'cover' : 'nocover'}`
+  }
+
+  const groups = new Map<string, SnapshotLinkCandidate[]>()
+  for (const link of postLinks) {
+    const gk = resolvedGroupKey(link)
+    if (!gk) continue
+    const list = groups.get(gk)
+    if (list) list.push(link)
+    else groups.set(gk, [link])
+  }
+
+  let bestKey: string | null = null
+  let bestScore = -1
+  let bestTotal = 0
+  let bestCover = 0
+
+  for (const [gk, items] of groups.entries()) {
+    if (items.length < 3) continue
+    const totalCount = items.length
+    const coverCount = items.filter(hasRealCover).length
+    const coverRatio = totalCount > 0 ? coverCount / totalCount : 0
+    const validTitleCount = items.filter(l => Boolean(recoverTitleFromLinkCandidate(l))).length
+    const score = totalCount * 10 + coverCount * 25 + coverRatio * 40 + validTitleCount * 5
+    if (score > bestScore) {
+      bestScore = score
+      bestKey = gk
+      bestTotal = totalCount
+      bestCover = coverCount
+    }
+  }
+
+  const isVisualPlatform = VISUAL_PLATFORMS.has(platformId)
+
+  // Strict exclusion on visual platforms when dominant repeating group has >= 3 cover-bearing cards
+  if (isVisualPlatform && bestKey && bestCover >= 3) {
+    const filtered: SnapshotLinkCandidate[] = []
+    let excludedCount = 0
+    for (const link of links) {
+      if (!GENERIC_POST_HREF_PATTERN.test(link.href)) {
+        filtered.push(link)
+        continue
+      }
+      const gk = resolvedGroupKey(link)
+      if (gk === bestKey) {
+        filtered.push(link)
+      } else {
+        excludedCount++
+      }
+    }
+    return {
+      filteredLinks: filtered,
+      dominantGroupKey: bestKey,
+      dominantTotalCount: bestTotal,
+      dominantCoverCount: bestCover,
+      excludedCount,
+    }
+  }
+
+  // Even when a visual platform had no DOM container with >= 3 items (e.g. mixed wrappers),
+  // if >= 3 post links carry real covers, fall back to cover-presence clustering to drop stray coverless links
+  if (isVisualPlatform && hasDomGroups) {
+    const coverPostLinks = postLinks.filter(hasRealCover)
+    if (coverPostLinks.length >= 3) {
+      const filtered: SnapshotLinkCandidate[] = []
+      let excludedCount = 0
+      for (const link of links) {
+        if (!GENERIC_POST_HREF_PATTERN.test(link.href)) {
+          filtered.push(link)
+          continue
+        }
+        if (hasRealCover(link)) {
+          filtered.push(link)
+        } else {
+          excludedCount++
+        }
+      }
+      return {
+        filteredLinks: filtered,
+        dominantGroupKey: bestKey || 'visual-cover-fallback',
+        dominantTotalCount: coverPostLinks.length,
+        dominantCoverCount: coverPostLinks.length,
+        excludedCount,
+      }
+    }
+  }
+
+  // For non-visual platforms, prioritize dominant repeating group items first without dropping text posts
+  if (bestKey) {
+    const inGroup: SnapshotLinkCandidate[] = []
+    const others: SnapshotLinkCandidate[] = []
+    for (const link of links) {
+      if (resolvedGroupKey(link) === bestKey) inGroup.push(link)
+      else others.push(link)
+    }
+    return {
+      filteredLinks: [...inGroup, ...others],
+      dominantGroupKey: bestKey,
+      dominantTotalCount: bestTotal,
+      dominantCoverCount: bestCover,
+      excludedCount: 0,
+    }
+  }
+
+  return {
+    filteredLinks: links,
+    dominantGroupKey: null,
+    dominantTotalCount: 0,
+    dominantCoverCount: 0,
+    excludedCount: 0,
+  }
+}
 
 function recoverTitleFromLinkCandidate(link: SnapshotLinkCandidate): string {
   const direct = String(link.text || '').replace(/\s+/g, ' ').trim()
@@ -883,7 +1087,11 @@ try {
       }
 
       // Generic recommendation/related-feed section cutoff (ZERO platform CSS selectors!)
-      const recMarkerRe = /^(?:猜你喜欢|相关推荐|热门推荐|为你推荐|推荐视频|大家都在搜|你可能喜欢|Recommended(?:\\s+for\\s+you)?|More\\s+videos)\\s*[:：>›»·]*$/i;
+      const recMarkerRe = /^(?:猜你喜欢|相关推荐|热门推荐|为你推荐|推荐视频|大家都在搜|你可能喜欢|热搜|Recommended(?:\\s+for\\s+you)?|More\\s+videos)\\s*[:：>›»·]*$/i;
+      const postHrefRe = /(?:\\/video\\/\\d+|\\/note\\/\\d+|\\/video\\/BV[\\w]+|\\/read\\/cv\\d+|\\/opus\\/\\d+|\\/p\\/\\d+|\\/question\\/\\d+\\/answer\\/\\d+|\\/zvideo\\/\\d+|\\/explore\\/[0-9a-zA-Z]+|\\/discovery\\/item\\/[0-9a-zA-Z]+|\\/status\\/\\d+|\\/originalPost\\/[\\w-]+|\\/watch\\?v=[\\w-]+|\\/shorts\\/[\\w-]+|\\/detail\\/\\d+|\\/ttarticle\\/|mp\\.weixin\\.qq\\.com\\/s)/i;
+      const avatarUrlRe = /(?:avatar|\\/face\\/|head_img|round_head_img|noface|user_avatar|user-avatar|profile_images|v2-[a-z0-9]+_(?:xl|xs|is)\\.)/i;
+      const chromeSelector = "header,nav,aside,footer,dialog,[role='banner'],[role='navigation'],[role='complementary'],[role='contentinfo'],[role='listbox'],[role='menu'],[role='combobox'],[role='search'],[role='dialog'],[aria-autocomplete],[aria-haspopup='listbox']";
+
       const excludedAsides = [];
       let recCutoffEl = null;
       const sectionNodes = Array.from(document.querySelectorAll("h1,h2,h3,h4,h5,h6,section,aside,div,span,p,strong,b")).slice(0, 1200);
@@ -916,53 +1124,181 @@ try {
         return kept.join("\\n").trim().slice(0, 12000);
       })();
 
-      // Generic anchor link collection (ZERO platform CSS selectors!)
+      // Helpers for generic Dominant Repeating Sibling Group DOM clustering (ZERO platform CSS classes!)
+      const isVisibleEl = (el) => {
+        if (!el || el.nodeType !== 1) return false;
+        try {
+          const cs = window.getComputedStyle(el);
+          if (!cs || cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") return false;
+        } catch {}
+        return true;
+      };
+
+      const countDistinctPostHrefs = (container) => {
+        const set = new Set();
+        if (!container) return set;
+        if (container.tagName === "A") {
+          const h = normUrl(container.getAttribute("href") || "");
+          if (h && postHrefRe.test(h)) set.add(h);
+        }
+        const subLinks = container.querySelectorAll ? container.querySelectorAll("a[href]") : [];
+        for (let i = 0; i < subLinks.length; i++) {
+          const h = normUrl(subLinks[i].getAttribute("href") || "");
+          if (h && postHrefRe.test(h)) {
+            set.add(h);
+            if (set.size >= 4) break;
+          }
+        }
+        return set;
+      };
+
+      const extractCardCoverUrl = (container) => {
+        if (!container || !container.querySelectorAll) return "";
+        let bestUrl = "";
+        let bestArea = -1;
+        const imgs = container.querySelectorAll("img");
+        for (let i = 0; i < imgs.length && i < 8; i++) {
+          const img = imgs[i];
+          const src = normUrl(img.currentSrc || img.getAttribute("src") || img.getAttribute("data-src") || img.getAttribute("data-original") || "");
+          if (!src || avatarUrlRe.test(src)) continue;
+          const r = img.getBoundingClientRect();
+          const w = r.width || img.naturalWidth || 0;
+          const h = r.height || img.naturalHeight || 0;
+          if (w > 0 && h > 0 && (w < 70 || h < 45)) continue;
+          const area = w * h;
+          if (area > bestArea) {
+            bestArea = area;
+            bestUrl = src;
+          }
+        }
+        if (bestUrl) return bestUrl;
+        // Fallback: background-image cover on non-tiny descendant elements
+        const styled = container.querySelectorAll("[style*='background']");
+        for (let i = 0; i < styled.length && i < 6; i++) {
+          const el = styled[i];
+          const bg = String(el.style?.backgroundImage || "");
+          const m = bg.match(/url\\(["']?([^"')]+)["']?\\)/i);
+          if (!m || !m[1]) continue;
+          const src = normUrl(m[1]);
+          if (!src || avatarUrlRe.test(src)) continue;
+          const r = el.getBoundingClientRect();
+          if ((r.width === 0 && r.height === 0) || (r.width >= 70 && r.height >= 45)) {
+            return src;
+          }
+        }
+        return "";
+      };
+
+      const parentGroupIds = new Map();
+      let nextGroupSeq = 1;
+
+      const findRepeatingItemContext = (a) => {
+        let cur = a;
+        for (let depth = 0; depth <= 4 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
+          if (cur.tagName === "MAIN" || cur.tagName === "BODY" || cur.tagName === "HTML") break;
+          if (depth > 0 && countDistinctPostHrefs(cur).size >= 3) break;
+          const parent = cur.parentElement;
+          if (!parent || parent === document.body || parent === document.documentElement) break;
+          const siblings = Array.from(parent.children);
+          if (siblings.length >= 3) {
+            let matchingSibs = 0;
+            const distinctHrefs = new Set();
+            for (let i = 0; i < siblings.length && i < 120; i++) {
+              const sib = siblings[i];
+              if (sib.tagName !== cur.tagName) continue;
+              if (!isVisibleEl(sib)) continue;
+              const sh = countDistinctPostHrefs(sib);
+              if (sh.size >= 1 && sh.size <= 2) {
+                matchingSibs++;
+                sh.forEach(h => distinctHrefs.add(h));
+              }
+            }
+            if (matchingSibs >= 3 && distinctHrefs.size >= 3) {
+              let gid = parentGroupIds.get(parent);
+              if (!gid) {
+                gid = "dom-group-" + nextGroupSeq++;
+                parentGroupIds.set(parent, gid);
+              }
+              return { groupKey: gid, groupSize: distinctHrefs.size, itemEl: cur };
+            }
+          }
+          cur = parent;
+        }
+        return { groupKey: "", groupSize: 0, itemEl: null };
+      };
+
+      // Generic anchor link collection with Dominant Repeating Sibling Group tagging (ZERO platform CSS selectors!)
       const links = [];
-      const seenHref = new Set();
-      const anchors = Array.from(document.querySelectorAll("a[href]")).slice(0, 350);
+      const linkByHref = new Map();
+      const anchors = Array.from(document.querySelectorAll("a[href]")).slice(0, 420);
       for (const a of anchors) {
         if (links.length >= 120) break;
+        if (a.closest(chromeSelector)) continue;
+        const formAncestor = a.closest("form");
+        if (formAncestor && formAncestor.querySelector("input")) continue;
+        if (!isVisibleEl(a)) continue;
+        const aRect = a.getBoundingClientRect();
+        if (aRect.width === 0 && aRect.height === 0) continue;
         if (excludedAsides.some(as => as.contains(a))) continue;
         if (recCutoffEl && (recCutoffEl.contains(a) || (recCutoffEl.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)) {
           break;
         }
         const absHref = normUrl(a.getAttribute("href") || "");
-        if (!absHref || seenHref.has(absHref)) continue;
+        if (!absHref) continue;
+        const isPostLink = postHrefRe.test(absHref);
         const text = String(a.getAttribute("title") || a.innerText || a.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 200);
 
-        // Find smallest meaningful generic ancestor container for nearbyText & cover image context
+        const groupCtx = isPostLink ? findRepeatingItemContext(a) : { groupKey: "", groupSize: 0, itemEl: null };
+
+        // Extract nearbyText & cover image scoped strictly within the item card wrapper (never bleeding across sibling cards)
         let nearbyText = "";
         let imgUrl = "";
-        let cur = a;
-        for (let depth = 0; depth < 5 && cur && cur !== document.body; depth++) {
-          const txt = String(cur.innerText || "").replace(/[ \\t]+/g, " ").replace(/\\n{2,}/g, "\\n").trim();
-          if (txt.length >= 12 && txt.length <= 420) {
-            nearbyText = txt;
-          }
-          if (!imgUrl) {
-            const img = cur.querySelector("img");
-            if (img) {
-              const r = img.getBoundingClientRect();
-              const w = r.width || img.naturalWidth || 0;
-              const h = r.height || img.naturalHeight || 0;
-              // Prefer non-tiny images
-              if ((w === 0 && h === 0) || (w >= 80 && h >= 45)) {
-                imgUrl = normUrl(img.currentSrc || img.getAttribute("src") || img.getAttribute("data-src") || img.getAttribute("data-original") || "");
+        if (groupCtx.itemEl) {
+          nearbyText = String(groupCtx.itemEl.innerText || "").replace(/[ \\t]+/g, " ").replace(/\\n{2,}/g, "\\n").trim();
+          imgUrl = extractCardCoverUrl(groupCtx.itemEl);
+        }
+        if (!nearbyText || !imgUrl) {
+          let cur = a;
+          for (let depth = 0; depth < 5 && cur && cur !== document.body; depth++) {
+            if (depth > 0 && countDistinctPostHrefs(cur).size >= 3) break;
+            if (!nearbyText) {
+              const txt = String(cur.innerText || "").replace(/[ \\t]+/g, " ").replace(/\\n{2,}/g, "\\n").trim();
+              if (txt.length >= 12 && txt.length <= 420) {
+                nearbyText = txt;
               }
             }
+            if (!imgUrl) {
+              imgUrl = extractCardCoverUrl(cur);
+            }
+            if (nearbyText.length >= 25 && imgUrl) break;
+            cur = cur.parentElement;
           }
-          if (nearbyText.length >= 25 && imgUrl) break;
-          cur = cur.parentElement;
         }
 
-        if (!text && !nearbyText) continue;
-        seenHref.add(absHref);
-        links.push({
+        if (!text && !nearbyText && !imgUrl) continue;
+
+        const existing = linkByHref.get(absHref);
+        if (existing) {
+          // Merge sibling anchors pointing to the same post (e.g. cover <a> + title <a>)
+          if ((!existing.text || existing.text.length < 4) && text.length >= 4) existing.text = text;
+          if (nearbyText.length > existing.nearbyText.length) existing.nearbyText = nearbyText.slice(0, 360);
+          if (!existing.imgUrl && imgUrl) existing.imgUrl = imgUrl.slice(0, 1000);
+          if (!existing.groupKey && groupCtx.groupKey) {
+            existing.groupKey = groupCtx.groupKey;
+            existing.groupSize = groupCtx.groupSize;
+          }
+          continue;
+        }
+
+        const entry = {
           text,
           href: absHref.slice(0, 1000),
           nearbyText: nearbyText.slice(0, 360),
           ...(imgUrl ? { imgUrl: imgUrl.slice(0, 1000) } : {}),
-        });
+          ...(groupCtx.groupKey ? { groupKey: groupCtx.groupKey, groupSize: groupCtx.groupSize } : {}),
+        };
+        linkByHref.set(absHref, entry);
+        links.push(entry);
       }
 
       // Generic dimensioned image candidates (ALWAYS normalized to https://)
@@ -1174,30 +1510,31 @@ async function fetchGenericHtmlSnapshot(route: ExtractChannelRoute): Promise<Pag
       }
     }
 
-    // Generic <a href="..."> link candidates (body-only, recommendation-section truncated, safe HTML boundaries so sibling links & <meta> tags never bleed into nearbyText)
+    // Generic <a href="..."> link candidates (body-only, recommendation-section truncated, chrome stripped for links, safe HTML boundaries)
     const rawBodyHtml = html
       .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, ' ')
       .replace(/<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
     const bodyHtml = truncateHtmlAtRecommendationSection(rawBodyHtml)
+    const mainLinksHtml = stripChromeContainersForLinkScan(bodyHtml)
     const cleanVisibleText = truncateTextAtRecommendationSection(
       stripTagsToText(bodyHtml) || visibleText,
     ).slice(0, 12000)
     const links: SnapshotLinkCandidate[] = []
-    const seenHref = new Set<string>()
+    const linkByHref = new Map<string, SnapshotLinkCandidate>()
     const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
     let aMatch: RegExpExecArray | null
     let scannedLinks = 0
-    while ((aMatch = anchorRe.exec(bodyHtml)) !== null && links.length < 120 && scannedLinks < 1000) {
+    while ((aMatch = anchorRe.exec(mainLinksHtml)) !== null && links.length < 120 && scannedLinks < 1000) {
       scannedLinks++
       const absHref = normalizeImageUrl(decodeHtmlEntities(aMatch[1] || ''), finalUrl)
-      if (!absHref || seenHref.has(absHref)) continue
+      if (!absHref) continue
       const text = stripTagsToText(aMatch[2] || '').slice(0, 200)
-      const beforeRaw = bodyHtml.slice(Math.max(0, aMatch.index - 180), aMatch.index)
+      const beforeRaw = mainLinksHtml.slice(Math.max(0, aMatch.index - 180), aMatch.index)
         .replace(/^[^<>]*>/, '')
         .replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, '\n')
         .replace(/^[\s\S]*?<\/a>/i, '\n')
         .replace(/<a\b[^>]*>[\s\S]*$/i, '\n')
-      const afterRaw = bodyHtml.slice(aMatch.index + aMatch[0].length, Math.min(bodyHtml.length, aMatch.index + aMatch[0].length + 220))
+      const afterRaw = mainLinksHtml.slice(aMatch.index + aMatch[0].length, Math.min(mainLinksHtml.length, aMatch.index + aMatch[0].length + 220))
         .replace(/<[^<>]*$/, '')
         .replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, '\n')
         .replace(/^[\s\S]*?<\/a>/i, '\n')
@@ -1211,16 +1548,45 @@ async function fetchGenericHtmlSnapshot(route: ExtractChannelRoute): Promise<Pag
         .filter(Boolean)
         .join('\n')
         .slice(0, 320)
-      const innerImg = aMatch[2]?.match(/<img[^>]+(?:src|data-src)=["']([^"']+)["']/i)?.[1]
-      const imgUrl = innerImg ? normalizeImageUrl(decodeHtmlEntities(innerImg), finalUrl) : ''
-      if (!text && !nearbyText) continue
-      seenHref.add(absHref)
-      links.push({
+      const innerImg = aMatch[2]?.match(/<img[^>]+(?:src|data-src|data-original)=["']([^"']+)["']/i)?.[1]
+      const nearbyImg = !innerImg
+        ? (`${beforeRaw} ${afterRaw}`.match(/<img[^>]+(?:src|data-src|data-original)=["']([^"']+)["']/i)?.[1] || '')
+        : ''
+      let imgUrl = normalizeImageUrl(decodeHtmlEntities(innerImg || nearbyImg || ''), finalUrl)
+      if (imgUrl && AVATAR_URL_PATTERN.test(imgUrl)) imgUrl = ''
+      if (!text && !nearbyText && !imgUrl) continue
+
+      const existing = linkByHref.get(absHref)
+      if (existing) {
+        if ((!existing.text || existing.text.length < 4) && text.length >= 4) existing.text = text
+        if (nearbyText.length > existing.nearbyText.length) existing.nearbyText = nearbyText
+        if (!existing.imgUrl && imgUrl) existing.imgUrl = imgUrl.slice(0, 1000)
+        continue
+      }
+
+      const entry: SnapshotLinkCandidate = {
         text,
         href: absHref.slice(0, 1000),
         nearbyText,
         ...(imgUrl ? {imgUrl: imgUrl.slice(0, 1000)} : {}),
-      })
+      }
+      linkByHref.set(absHref, entry)
+      links.push(entry)
+    }
+
+    // HTML-fallback clustering: group post-like links by canonical URL pattern + real cover presence
+    const htmlGroupCounts = new Map<string, number>()
+    for (const l of links) {
+      if (!GENERIC_POST_HREF_PATTERN.test(l.href)) continue
+      const hasCover = Boolean(l.imgUrl && !isLikelyAvatarUrl(l.imgUrl))
+      const gk = `html-group:${extractPostUrlPatternKey(l.href)}:${hasCover ? 'cover' : 'nocover'}`
+      l.groupKey = gk
+      htmlGroupCounts.set(gk, (htmlGroupCounts.get(gk) || 0) + 1)
+    }
+    for (const l of links) {
+      if (l.groupKey) {
+        l.groupSize = htmlGroupCounts.get(l.groupKey) || 1
+      }
     }
 
     // Generic <img> candidates (normalized to https://)
@@ -1309,9 +1675,10 @@ function selectTopLinksForLlm(links: SnapshotLinkCandidate[], maxCount = 42): Sn
   const scored = links.map((l, idx) => {
     let score = 0
     if (GENERIC_POST_HREF_PATTERN.test(l.href)) score += 100
+    if (l.groupKey && (l.groupSize || 0) >= 3) score += 35
     if (l.text && !isPseudoPostTitle(l.text) && l.text.length >= 6) score += 20
     if (l.nearbyText && l.nearbyText.length >= 20) score += 10
-    if (l.imgUrl) score += 5
+    if (l.imgUrl) score += 15
     return {l, score, idx}
   })
   scored.sort((a, b) => (b.score - a.score) || (a.idx - b.idx))
@@ -1529,7 +1896,8 @@ function extractDeterministicFromSnapshot(
       })
     }
   } else if (!route.isArticleUrl && rawPosts.length === 0) {
-    for (const link of snapshot.links) {
+    const grouped = selectDominantRepeatingGroupLinks(snapshot.links, route.platformId, avatarUrl)
+    for (const link of grouped.filteredLinks) {
       if (rawPosts.length >= 20) break
       if (!GENERIC_POST_HREF_PATTERN.test(link.href)) continue
       const title = recoverTitleFromLinkCandidate(link)
@@ -1656,26 +2024,39 @@ export async function extractChannelFromUrl(opts: ExtractChannelOptions): Promis
     }
   }
 
+  // Step 1.5: Apply Dominant Repeating Sibling Group filtering on profile pages
+  // before BOTH deterministic extraction and LLM semantic extraction so stray
+  // coverless search suggestions / non-dominant feed links never leak in.
+  const baseUrl = snapshot.url || route.normalizedUrl
+  const preliminaryAvatar = !route.isArticleUrl
+    ? pickAvatarFromCandidates(snapshot.imageCandidates, snapshot.meta.ogImage, baseUrl)
+    : ''
+  const scopedSnapshot: PageSnapshot = !route.isArticleUrl
+    ? {
+        ...snapshot,
+        links: selectDominantRepeatingGroupLinks(snapshot.links, route.platformId, preliminaryAvatar).filteredLinks,
+      }
+    : snapshot
+
   // Step 2: Deterministic baseline from generic snapshot
-  const fallback = extractDeterministicFromSnapshot(route, snapshot)
+  const fallback = extractDeterministicFromSnapshot(route, scopedSnapshot)
 
   // Step 3: AI-First Structured JSON Extraction whenever LLM is configured & online
   let aiData: LlmExtractedPayload | null = null
   if (!isOfflineMode) {
-    aiData = await runAiSemanticExtraction(ctx, route, snapshot)
+    aiData = await runAiSemanticExtraction(ctx, route, scopedSnapshot)
   }
 
   // Step 4: Merge (AI-First takes precedence when valid) + Post-Extraction Hygiene Guard
-  const baseUrl = snapshot.url || route.normalizedUrl
   const mergedAvatarUrl = normalizeImageUrl(aiData?.avatarUrl || fallback.avatarUrl || '', baseUrl)
 
   const aiCleanName = aiData?.displayName
     ? cleanCreatorDisplayName(aiData.displayName, route.platformId, {
-        ogTitle: route.isArticleUrl ? '' : snapshot.meta.ogTitle,
-        title: route.isArticleUrl ? '' : snapshot.title,
-        ogDescription: snapshot.meta.ogDescription,
-        description: snapshot.meta.description,
-        visibleText: snapshot.visibleText,
+        ogTitle: route.isArticleUrl ? '' : scopedSnapshot.meta.ogTitle,
+        title: route.isArticleUrl ? '' : scopedSnapshot.title,
+        ogDescription: scopedSnapshot.meta.ogDescription,
+        description: scopedSnapshot.meta.description,
+        visibleText: scopedSnapshot.visibleText,
       })
     : ''
   const displayName = aiCleanName || fallback.displayName
@@ -1693,7 +2074,16 @@ export async function extractChannelFromUrl(opts: ExtractChannelOptions): Promis
   const rawMergedPosts = (aiData?.previewPosts && aiData.previewPosts.length > 0)
     ? aiData.previewPosts
     : fallback.previewPosts
-  const previewPosts = sanitizeExtractedPosts(rawMergedPosts, baseUrl, mergedAvatarUrl)
+  let previewPosts = sanitizeExtractedPosts(rawMergedPosts, baseUrl, mergedAvatarUrl)
+
+  // Final visual-platform coherence guard: if a visual profile already has >= 3 cover-bearing
+  // posts, strictly drop any coverless stray post that may have slipped in from visibleText.
+  if (!route.isArticleUrl && VISUAL_PLATFORMS.has(route.platformId)) {
+    const coverBearing = previewPosts.filter(p => Boolean(p.coverUrl))
+    if (coverBearing.length >= 3) {
+      previewPosts = coverBearing
+    }
+  }
 
   return {
     ok: true,

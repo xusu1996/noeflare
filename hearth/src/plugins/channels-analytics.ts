@@ -965,7 +965,7 @@ export const channelsAnalyticsPlugin = {
               }
             }
 
-            // Upsert first-screen visible posts into permanent local `channel_posts` table + purge stale pseudo/avatar rows
+            // Upsert first-screen visible posts into permanent local `channel_posts` table + auto-clean dirty/stray rows
             if (discoveredPosts.length > 0) {
               const matchedInputs: UpsertChannelPostInput[] = discoveredPosts.map(p => {
                 const hit = localWorkIndex.matchPost({url: p.url, title: p.title})
@@ -981,7 +981,7 @@ export const channelsAnalyticsPlugin = {
               })
               postsSynced += upserted.length
             } else {
-              ledger.cleanStaleChannelPosts(acct.id, nextAvatarUrl)
+              ledger.cleanDirtyChannelPosts(acct.id, nextAvatarUrl)
             }
 
             const existingPostCount = ledger.countPostsByAccount()[acct.id] || 0

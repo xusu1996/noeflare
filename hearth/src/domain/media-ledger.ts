@@ -192,6 +192,39 @@ export const DEFAULT_COLLECTION_SCHEDULE: CollectionSchedule = {
 const SCHEMA_VERSION = 1
 const VALID_LOGIN_STATUS = new Set<AccountLoginStatus>(['ready', 'expired', 'unknown'])
 const VALID_BINDING_STATUS = new Set<WorkBindingStatus>(['planned', 'draft_filled', 'published', 'archived'])
+const VISUAL_PRUNE_PLATFORMS = new Set(['douyin', 'xiaohongshu', 'youtube'])
+
+const LEDGER_LEADING_ENGAGEMENT_RE =
+  /^(?:([♡♥❤👍▷▶·•])\s*)?([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿|万|w|W|k|K|m|M)?)\+?\s+(.+)$/
+
+const LEDGER_LEADING_ENGAGEMENT_GLUED_UNIT_RE =
+  /^(?:([♡♥❤👍▷▶·•])\s*)?([0-9][0-9,]*(?:\.[0-9]+)?(?:亿|万|w|W|k|K))\+?([\u4e00-\u9fffA-Za-z「《【“‘].+)$/
+
+const LEDGER_CJK_MEASURE_PREFIX_RE =
+  /^(?:年|月|日|天|周|小时|分钟|秒|个|条|篇|种|步|招|点|项|件|款|套|本|部|首|支|元|块|万|亿|字|人|名|位|次|倍|期|集|章|节|课|话|题|问|强|大|%|％|#|号|版|代|岁|斤|米|公里|粉丝|粉|播放|阅读|赞)/
+
+const LEDGER_EN_MEASURE_PREFIX_RE =
+  /^(?:min|mins|hr|hrs|hours?|days?|weeks?|months?|years?|ways?|tips?|things?|steps?|reasons?|tools?|books?)\b/i
+
+function parseLedgerMetricToken(raw: string): number | null {
+  const s = String(raw || '').trim().replace(/,/g, '')
+  if (!s) return null
+  const m = s.match(/^([0-9]+(?:\.[0-9]+)?)\s*(亿|万|w|W|k|K|m|M)?\+?$/i)
+  if (!m) return null
+  const num = Number(m[1])
+  if (!Number.isFinite(num) || num < 0) return null
+  const unit = (m[2] || '').toLowerCase()
+  const mult = unit === '亿'
+    ? 100_000_000
+    : unit === '万' || unit === 'w'
+      ? 10_000
+      : unit === 'm'
+        ? 1_000_000
+        : unit === 'k'
+          ? 1_000
+          : 1
+  return Math.round(num * mult)
+}
 
 export function toLocalDateKey(ms: number = now()): string {
   const d = new Date(ms)
@@ -375,6 +408,10 @@ export class MediaLedger extends Service {
     }
 
     this.dbConn = db
+    // Idempotent historical dirty-row self-cleaning on DB open (safe, never throws)
+    try {
+      this.cleanDirtyChannelPosts()
+    } catch {}
     return db
   }
 
@@ -941,6 +978,8 @@ export class MediaLedger extends Service {
     if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(t)) return true
     if (/^(?:发布|编辑|更新|发表|转载|创建)于\s*\d{4}/.test(t)) return true
     if (/^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/.test(t)) return true
+    if (/^\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2})?$/.test(t)) return true
+    if (/^(?:刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)前|昨天|前天)(?:\s+\d{1,2}:\d{2})?$/.test(t)) return true
     return false
   }
 
@@ -952,7 +991,11 @@ export class MediaLedger extends Service {
       try {
         const cu = new URL(c)
         const au = new URL(accountAvatarUrl.trim())
-        if (cu.hostname === au.hostname && cu.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '') === au.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '')) {
+        if (
+          cu.hostname.toLowerCase() === au.hostname.toLowerCase() &&
+          cu.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '').replace(/\/+$/, '') ===
+            au.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '').replace(/\/+$/, '')
+        ) {
           return true
         }
       } catch {}
@@ -960,34 +1003,199 @@ export class MediaLedger extends Service {
     return /(?:avatar|\/face\/|head_img|round_head_img|noface|user_avatar|user-avatar|profile_images|v2-[a-z0-9]+_(?:xl|xs|is)\.)/i.test(c)
   }
 
+  private static splitLeadingEngagement(
+    rawTitle: string,
+    currentLikes = 0,
+    currentViews = 0,
+  ): {title: string, likes: number, views: number, changed: boolean} {
+    const cleanTitle = String(rawTitle || '').replace(/\s+/g, ' ').trim()
+    const safeLikes = clampNonNegInt(currentLikes, 0)
+    const safeViews = clampNonNegInt(currentViews, 0)
+    if (!cleanTitle) return {title: '', likes: safeLikes, views: safeViews, changed: false}
+
+    const m =
+      cleanTitle.match(LEDGER_LEADING_ENGAGEMENT_RE) ||
+      cleanTitle.match(LEDGER_LEADING_ENGAGEMENT_GLUED_UNIT_RE)
+    if (!m) return {title: cleanTitle, likes: safeLikes, views: safeViews, changed: false}
+
+    const icon = (m[1] || '').trim()
+    const token = m[2].trim()
+    const rest = m[3].trim()
+    if (rest.length < 4 || MediaLedger.isStalePseudoTitle(rest)) {
+      return {title: cleanTitle, likes: safeLikes, views: safeViews, changed: false}
+    }
+    if (/^0\d/.test(token)) {
+      return {title: cleanTitle, likes: safeLikes, views: safeViews, changed: false}
+    }
+
+    const hasUnit = /(?:亿|万|w|k|m)$/i.test(token)
+    const hasComma = token.includes(',')
+    const parsed = parseLedgerMetricToken(token)
+    if (parsed === null || parsed <= 0) {
+      return {title: cleanTitle, likes: safeLikes, views: safeViews, changed: false}
+    }
+    if (LEDGER_CJK_MEASURE_PREFIX_RE.test(rest) || LEDGER_EN_MEASURE_PREFIX_RE.test(rest)) {
+      return {title: cleanTitle, likes: safeLikes, views: safeViews, changed: false}
+    }
+    if (!hasUnit && !hasComma) {
+      if (parsed >= 1990 && parsed <= 2035) {
+        return {title: cleanTitle, likes: safeLikes, views: safeViews, changed: false}
+      }
+      if (parsed < 10) {
+        return {title: cleanTitle, likes: safeLikes, views: safeViews, changed: false}
+      }
+    }
+
+    const isPlayMetric = icon === '▷' || icon === '▶'
+    return {
+      title: rest.slice(0, 300),
+      likes: !isPlayMetric ? (safeLikes > 0 ? safeLikes : parsed) : safeLikes,
+      views: isPlayMetric ? (safeViews > 0 ? safeViews : parsed) : safeViews,
+      changed: rest !== cleanTitle,
+    }
+  }
+
   /**
-   * Purge stale pseudo-title rows (e.g. video durations `03:56`, bare dates `发布于2024-...`)
-   * and clear bad avatar-as-cover URLs for an account.
+   * Idempotent historical dirty-row self-cleaning helper (invoked cleanly on DB init & sync):
+   * 1. Deletes unmatched rows (`matched_work_id = ''`) whose title is a pure duration (`03:56`) or pure date (`发布于2024-12-12 11:12`).
+   * 2. Clears `cover_url` where it equals the account's `avatar_url` or matches avatar URL patterns.
+   * 3. Splits leading glued engagement counts (`"2305 卖不出东西..."` -> `title: "卖不出东西..."`, `likes: 2305`;
+   *    `"1.4万 建立个人知识体系..."` -> `title: "建立个人知识体系..."`, `likes: 14000`).
+   * 4. For visual platforms (`douyin`, `xiaohongshu`, `youtube`), when an account already has >= 3 cover-bearing
+   *    posts, prunes stale unmatched coverless stray recommendation rows (`cover_url = '' AND matched_work_id = ''`).
+   */
+  cleanDirtyChannelPosts(
+    accountId?: string,
+    accountAvatarUrl?: string,
+  ): {removed: number, clearedCovers: number, splitTitles: number, prunedCoverless: number} {
+    const db = this.db()
+    const cleanAcctId = accountId ? String(accountId).trim() : ''
+
+    const acctRows = cleanAcctId
+      ? (db.prepare('SELECT id, platform_id, avatar_url FROM channel_accounts WHERE id = ?').all(cleanAcctId) as Array<{
+          id: string
+          platform_id: string
+          avatar_url: string
+        }>)
+      : (db.prepare('SELECT id, platform_id, avatar_url FROM channel_accounts').all() as Array<{
+          id: string
+          platform_id: string
+          avatar_url: string
+        }>)
+
+    const acctMeta = new Map<string, {platformId: string, avatarUrl: string}>()
+    for (const a of acctRows) {
+      acctMeta.set(String(a.id), {
+        platformId: String(a.platform_id || ''),
+        avatarUrl: String(a.avatar_url || ''),
+      })
+    }
+    if (cleanAcctId && accountAvatarUrl !== undefined) {
+      const existing = acctMeta.get(cleanAcctId)
+      acctMeta.set(cleanAcctId, {
+        platformId: existing?.platformId || '',
+        avatarUrl: String(accountAvatarUrl || existing?.avatarUrl || ''),
+      })
+    }
+
+    const rows = cleanAcctId
+      ? (db
+          .prepare('SELECT id, account_id, platform_id, title, cover_url, likes, views, matched_work_id FROM channel_posts WHERE account_id = ?')
+          .all(cleanAcctId) as Array<{
+          id: string
+          account_id: string
+          platform_id: string
+          title: string
+          cover_url: string
+          likes: number
+          views: number
+          matched_work_id: string
+        }>)
+      : (db
+          .prepare('SELECT id, account_id, platform_id, title, cover_url, likes, views, matched_work_id FROM channel_posts')
+          .all() as Array<{
+          id: string
+          account_id: string
+          platform_id: string
+          title: string
+          cover_url: string
+          likes: number
+          views: number
+          matched_work_id: string
+        }>)
+
+    let removed = 0
+    let clearedCovers = 0
+    let splitTitles = 0
+    let prunedCoverless = 0
+
+    const delStmt = db.prepare('DELETE FROM channel_posts WHERE id = ?')
+    const clearCoverStmt = db.prepare("UPDATE channel_posts SET cover_url = '' WHERE id = ?")
+    const updateSplitStmt = db.prepare('UPDATE channel_posts SET title = ?, likes = ?, views = ? WHERE id = ?')
+
+    const visualCoverCounts = new Map<string, number>()
+
+    for (const row of rows) {
+      const acctId = String(row.account_id || '')
+      const meta = acctMeta.get(acctId)
+      const platId = String(row.platform_id || meta?.platformId || '')
+      const acctAvatar = meta?.avatarUrl || ''
+      const matchedWorkId = String(row.matched_work_id || '').trim()
+
+      // 1) Delete unmatched pure duration / pure date pseudo-title rows
+      if (!matchedWorkId && MediaLedger.isStalePseudoTitle(row.title)) {
+        delStmt.run(row.id)
+        removed++
+        continue
+      }
+
+      // 2) Clear avatar-as-cover URLs
+      let effectiveCover = String(row.cover_url || '').trim()
+      if (effectiveCover && MediaLedger.isStaleAvatarCover(effectiveCover, acctAvatar)) {
+        clearCoverStmt.run(row.id)
+        effectiveCover = ''
+        clearedCovers++
+      }
+
+      // 3) Split leading glued engagement counts out of titles
+      const split = MediaLedger.splitLeadingEngagement(
+        row.title,
+        clampNonNegInt(row.likes, 0),
+        clampNonNegInt(row.views, 0),
+      )
+      if (split.changed && split.title) {
+        updateSplitStmt.run(split.title, split.likes, split.views, row.id)
+        splitTitles++
+      }
+
+      // Track surviving cover-bearing posts per visual-platform account
+      if (VISUAL_PRUNE_PLATFORMS.has(platId) && effectiveCover) {
+        visualCoverCounts.set(acctId, (visualCoverCounts.get(acctId) || 0) + 1)
+      }
+    }
+
+    // 4) Prune stale unmatched coverless stray recommendation rows on visual platforms with >= 3 cover-bearing posts
+    const pruneStmt = db.prepare(
+      "DELETE FROM channel_posts WHERE account_id = ? AND (cover_url IS NULL OR cover_url = '') AND (matched_work_id IS NULL OR matched_work_id = '')",
+    )
+    for (const [acctId, coverCount] of visualCoverCounts.entries()) {
+      if (coverCount >= 3) {
+        const res = pruneStmt.run(acctId)
+        prunedCoverless += Number(res.changes || 0)
+      }
+    }
+
+    return {removed, clearedCovers, splitTitles, prunedCoverless}
+  }
+
+  /**
+   * Backward-compatible alias for `cleanDirtyChannelPosts(accountId, accountAvatarUrl)`.
    */
   cleanStaleChannelPosts(accountId: string, accountAvatarUrl = ''): {removed: number, clearedCovers: number} {
     const cleanAcctId = String(accountId || '').trim()
     if (!cleanAcctId) return {removed: 0, clearedCovers: 0}
-    const db = this.db()
-    const acctAvatar = accountAvatarUrl || this.getAccount(cleanAcctId)?.avatarUrl || ''
-    const rows = db
-      .prepare('SELECT id, title, cover_url FROM channel_posts WHERE account_id = ?')
-      .all(cleanAcctId) as Array<{id: string, title: string, cover_url: string}>
-
-    let removed = 0
-    let clearedCovers = 0
-    const delStmt = db.prepare('DELETE FROM channel_posts WHERE id = ?')
-    const clearCoverStmt = db.prepare("UPDATE channel_posts SET cover_url = '' WHERE id = ?")
-
-    for (const row of rows) {
-      if (MediaLedger.isStalePseudoTitle(row.title)) {
-        delStmt.run(row.id)
-        removed++
-      } else if (row.cover_url && MediaLedger.isStaleAvatarCover(row.cover_url, acctAvatar)) {
-        clearCoverStmt.run(row.id)
-        clearedCovers++
-      }
-    }
-    return {removed, clearedCovers}
+    const res = this.cleanDirtyChannelPosts(cleanAcctId, accountAvatarUrl)
+    return {removed: res.removed + res.prunedCoverless, clearedCovers: res.clearedCovers}
   }
 
   upsertChannelPosts(
@@ -1004,7 +1212,7 @@ export class MediaLedger extends Service {
 
     const acctAvatar = opts.accountAvatarUrl ?? this.getAccount(cleanAcctId)?.avatarUrl ?? ''
     if (opts.cleanStale !== false) {
-      this.cleanStaleChannelPosts(cleanAcctId, acctAvatar)
+      this.cleanDirtyChannelPosts(cleanAcctId, acctAvatar)
     }
 
     const db = this.db()
@@ -1035,10 +1243,16 @@ export class MediaLedger extends Service {
 
     const seenUrls = new Set<string>()
     const saved: ChannelPost[] = []
+    let freshCoverCount = 0
 
     for (const raw of posts.slice(0, 100)) {
       const url = String(raw?.url || '').trim().slice(0, 2000)
-      const title = String(raw?.title || '').trim().slice(0, 300)
+      const split = MediaLedger.splitLeadingEngagement(
+        String(raw?.title || '').trim(),
+        clampNonNegInt(raw?.likes, 0),
+        clampNonNegInt(raw?.views, 0),
+      )
+      const title = split.title.slice(0, 300)
       if (!url || !title || MediaLedger.isStalePseudoTitle(title)) continue
       if (seenUrls.has(url)) continue
       seenUrls.add(url)
@@ -1050,10 +1264,11 @@ export class MediaLedger extends Service {
       if (coverUrl && MediaLedger.isStaleAvatarCover(coverUrl, acctAvatar)) {
         coverUrl = ''
       }
+      if (coverUrl) freshCoverCount++
       const publishedAt = clampNonNegInt(raw?.publishedAt ?? raw?.published_at, 0)
       const publishedLabel = String(raw?.publishedLabel ?? raw?.published_label ?? '').trim().slice(0, 64)
-      const views = clampNonNegInt(raw?.views, 0)
-      const likes = clampNonNegInt(raw?.likes, 0)
+      const views = split.views
+      const likes = split.likes
       const comments = clampNonNegInt(raw?.comments, 0)
       const saves = clampNonNegInt(raw?.saves, 0)
       const matchedWorkId = String(raw?.matchedWorkId ?? raw?.matched_work_id ?? '').trim().slice(0, 128)
@@ -1081,6 +1296,21 @@ export class MediaLedger extends Service {
       )
       const row = selectByAcctUrl.get(cleanAcctId, url) as any
       if (row) saved.push(this.toChannelPost(row))
+    }
+
+    // When a fresh sync returns >= 3 clean cover-bearing posts for a visual account,
+    // prune stale unmatched coverless rows so stray recommendations never stick in SQLite.
+    if (freshCoverCount >= 3) {
+      if (VISUAL_PRUNE_PLATFORMS.has(cleanPlatId)) {
+        db.prepare(
+          "DELETE FROM channel_posts WHERE account_id = ? AND (cover_url IS NULL OR cover_url = '') AND (matched_work_id IS NULL OR matched_work_id = '')",
+        ).run(cleanAcctId)
+        return saved.filter(p => Boolean(p.coverUrl) || Boolean(p.matchedWorkId))
+      } else if (cleanPlatId === 'bilibili_article') {
+        db.prepare(
+          "DELETE FROM channel_posts WHERE account_id = ? AND last_synced_at < ? AND (cover_url IS NULL OR cover_url = '') AND (matched_work_id IS NULL OR matched_work_id = '')",
+        ).run(cleanAcctId, ts)
+      }
     }
 
     return saved
