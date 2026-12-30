@@ -55,10 +55,29 @@ export function CommandPalette({ open, onClose, onExecute }) {
       out.push(item)
     }
 
+    const DEPRECATED_IDS = new Set([
+      'mode.works',
+      'corpus.search',
+      'cite-check',
+      'editor-cite-check',
+      'nav:works',
+      'nav:corpus',
+      'drawer:corpus',
+    ])
+
     for (const c of getCommands()) {
+      if (DEPRECATED_IDS.has(c.id)) continue
       push({ id: c.id, group: '插件命令', label: c.label, shortcut: c.shortcut ? fmtShortcut(c.shortcut) : '', pluginId: c.pluginId, onRun: c.onRun })
     }
+    push({
+      id: 'nav:memory',
+      group: '导航',
+      label: '前往「记忆流」',
+      shortcut: '',
+      mode: 'memory',
+    })
     for (const nav of getNavItems()) {
+      if (nav.id === 'works' || nav.id === 'corpus' || nav.mode === 'works' || nav.mode === 'corpus') continue
       push({
         id: `nav:${nav.id}`,
         group: '导航',
@@ -77,6 +96,7 @@ export function CommandPalette({ open, onClose, onExecute }) {
       })
     }
     for (const dr of getCanvasDrawers()) {
+      if (dr.id === 'corpus') continue
       push({
         id: `drawer:${dr.id}`,
         group: '右侧抽屉',
