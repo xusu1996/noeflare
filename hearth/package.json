@@ -1,6 +1,6 @@
 {
   "name": "@noeflare/hearth",
-  "version": "0.6.019",
+  "version": "0.6.020",
   "description": "Hearth (炉心): the agent kernel of NoefLare, built on Cordis. Hosts Noe, the writing agent.",
   "private": true,
   "type": "module",
