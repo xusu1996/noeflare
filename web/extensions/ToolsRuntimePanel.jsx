@@ -1,11 +1,10 @@
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import {
-  BarChart3, Cpu, FileText, Globe, Library, Search, ShieldCheck, StickyNote, Terminal
+  BarChart3, FileText, Globe, Library, Search, ShieldCheck, StickyNote, Terminal
 } from 'lucide-react'
 import { desk as d } from '../services/desk.js'
 import { noe } from '../hearth.js'
 import { toast } from '../ui.js'
-import { SegmentedControl } from '../Primitives.jsx'
 import { Toggle } from '../SettingsExtensions.jsx'
 import { shortModelLabel } from '../ChatWidgets.jsx'
 import {
@@ -54,7 +53,6 @@ export function ToolsRuntimePanel({ query = '' }) {
   const providers = Array.isArray(store.providers) ? store.providers : []
 
   const [policy, setPolicy] = useState(settings.policy || 'draft')
-  const [workMode, setWorkMode] = useState(settings.workMode || 'subagent')
   const [maxConcurrent, setMaxConcurrent] = useState(Number(settings.maxConcurrentLlm) || 6)
   const [routes, setRoutes] = useState(() => settings.subagentRoutes || {})
   const [perms, setPerms] = useState(() => ({
@@ -77,11 +75,10 @@ export function ToolsRuntimePanel({ query = '' }) {
 
   useEffect(() => {
     setPolicy(settings.policy || 'draft')
-    setWorkMode(settings.workMode || 'subagent')
     setMaxConcurrent(Number(settings.maxConcurrentLlm) || 6)
     setRoutes(settings.subagentRoutes || {})
     if (settings.permissions) setPerms(p => ({ ...p, ...settings.permissions }))
-  }, [settings.policy, settings.workMode, settings.maxConcurrentLlm, JSON.stringify(settings.subagentRoutes || {}), JSON.stringify(settings.permissions || {})])
+  }, [settings.policy, settings.maxConcurrentLlm, JSON.stringify(settings.subagentRoutes || {}), JSON.stringify(settings.permissions || {})])
 
   const modelGroups = useMemo(() => {
     const disabledSet = new Set(Array.isArray(settings.disabledProviders) ? settings.disabledProviders : [])
@@ -179,22 +176,6 @@ export function ToolsRuntimePanel({ query = '' }) {
         </div>
 
         <div className="nf-list-card">
-          <div className="nf-list-row">
-            <div className="nf-list-left">
-              <span className="nf-list-ico"><Cpu size={16} /></span>
-              <div className="nf-list-body">
-                <span className="nf-list-title">默认协作模式</span>
-                <span className="nf-list-desc">开启后允许主伙伴自动下派调研、引文核查等子任务</span>
-              </div>
-            </div>
-            <SegmentedControl
-              ariaLabel="默认协作模式"
-              value={workMode === 'chat' ? 'chat' : 'subagent'}
-              onChange={v => { setWorkMode(v); patchKernel({ workMode: v }, '已更新协作模式') }}
-              options={[['subagent', '允许子智能体'], ['chat', '仅纯单聊']]}
-            />
-          </div>
-
           <div className="nf-list-row is-compact">
             <div className="nf-list-left">
               <div className="nf-list-body">

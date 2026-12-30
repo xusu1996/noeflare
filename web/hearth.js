@@ -1231,7 +1231,7 @@ export const noe = {
   idea: null,
   get activeArticleId() { return getActiveWorkId() },
   set activeArticleId(v) { setActiveWorkId(v) },
-  settings: { speakingRate: 240, provider: 'magpie', policy: 'draft', workMode: 'subagent', autoCompactTokens: 0, disabledSkills: [], includeSharedSkills: false, workspaces: [] },
+  settings: { speakingRate: 240, provider: 'magpie', policy: 'draft', autoCompactTokens: 0, disabledSkills: [], includeSharedSkills: false, workspaces: [] },
   get work() { return d.current?.hlink || null },
   get linked() { return !!(noe.connected && d.current?.hlink) },
   start, reconnect, request, call, on, refresh, refreshSessions, refreshPartners, refreshAutomations, newPartnerTopic,
