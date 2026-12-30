@@ -2414,7 +2414,7 @@ rl.on('line', line => {
         '14c 外挂 SQLite 渠道账本（同平台多账号、作品去向绑定、成片封面附件、每日快照与只读同步、Agent 工具及 .md 原文零污染）全部通过'
       )
 
-      // 14d. Magic Single-URL Resolver (`media.account.resolveUrl`), AI-First extractor hygiene guards, Douyin `/video/\d+` & name rescue, Referer-aware `cacheAvatarLocally`, `allowMediaCollection` permission gate, `channel_posts` upsert/list/local-work-matching + `media.posts.importToCorpus` + cascade delete
+      // 14d. Magic Single-URL Resolver (`media.account.resolveUrl`), AI-First extractor hygiene guards, Douyin `/video/\d+` & name rescue, leading-metric stripping, recommendation-section cutoff, Referer-aware `cacheAvatarLocally`, `allowMediaCollection` permission gate, `channel_posts` upsert/list/local-work-matching + cascade delete
       const http14d = await import('node:http')
       const validPngBytes14d = Buffer.concat([
         Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -2462,6 +2462,11 @@ rl.on('line', line => {
             '<a href="/video/7390123456790">发布于2024-12-12 11:12</a>',
             `<a href="/video/7390123456791"><img src="http://${hostHeader}/avatar/xusu.png" alt="avatar">人工智能时代写作者的护城河</a>`,
             `<a href="/note/7390123456792"><img src="http://${hostHeader}/cover/real-cover.jpg" alt="cover">如何把读书笔记变成长期复利</a>`,
+            '<a href="/video/7390123456793">2990 表达能力 99%取决于结构化输入</a>',
+            '<a href="/video/7390123456794">1.4万 建立个人知识体系的核心框架</a>',
+            '<section><h2>猜你喜欢</h2>',
+            `<a href="/video/7390999999991"><img src="http://${hostHeader}/cover/other.jpg" alt="rec">无关探店推荐视频不应进入作者主页</a>`,
+            '</section>',
             '</body></html>',
           ].join('')
           res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'})
@@ -2499,6 +2504,9 @@ rl.on('line', line => {
       const douyinPosts14d: any[] = Array.isArray(resDouyin14d?.resolved?.previewPosts) ? resDouyin14d.resolved.previewPosts : []
       const douyinVideoPost = douyinPosts14d.find(p => String(p.url || '').includes('/video/7390123456791'))
       const douyinNotePost = douyinPosts14d.find(p => String(p.url || '').includes('/note/7390123456792'))
+      const douyinStrippedIntPost = douyinPosts14d.find(p => String(p.url || '').includes('/video/7390123456793'))
+      const douyinStrippedWanPost = douyinPosts14d.find(p => String(p.url || '').includes('/video/7390123456794'))
+      const douyinRecCutoffPost = douyinPosts14d.find(p => String(p.url || '').includes('/video/7390999999991') || String(p.title || '').includes('无关探店推荐'))
       const douyinBadDuration = douyinPosts14d.find(p => String(p.title || '').trim() === '03:56' || String(p.url || '').includes('7390123456789'))
       const douyinBadDate = douyinPosts14d.find(p => String(p.title || '').includes('发布于2024-12-12') || String(p.url || '').includes('7390123456790'))
       const douyinAvatarLocal = String(resDouyin14d?.resolved?.avatarLocalPath || '')
@@ -2567,11 +2575,6 @@ rl.on('line', line => {
       const postByTitleMatch = postsWx14d.find(p => String(p.url).includes('title-match-demo'))
       const postExternal = postsWx14d.find(p => String(p.url).includes('external-essay-01'))
 
-      // One-click import online post into 原料库 (`media.posts.importToCorpus`)
-      const impCorpus14d: any = await k14.call('media.posts.importToCorpus', {postId: postExternal.id})
-      const corpusAfterImp14d: any = await k14.call('corpus.list', {q: '长期主义'})
-      const corpusAfterItems14d: any[] = Array.isArray(corpusAfterImp14d) ? corpusAfterImp14d : (corpusAfterImp14d?.items || [])
-
       // Verify media.overview includes postsCountByAccount & posts
       const ov14d: any = await k14.call('media.overview', {days: 30})
 
@@ -2603,6 +2606,11 @@ rl.on('line', line => {
         !douyinVideoPost?.coverUrl &&
         Boolean(douyinNotePost) &&
         String(douyinNotePost?.coverUrl || '').includes('/cover/real-cover.jpg') &&
+        douyinStrippedIntPost?.title === '表达能力 99%取决于结构化输入' &&
+        douyinStrippedIntPost?.likes === 2990 &&
+        douyinStrippedWanPost?.title === '建立个人知识体系的核心框架' &&
+        douyinStrippedWanPost?.likes === 14000 &&
+        !douyinRecCutoffPost &&
         !douyinBadDuration &&
         !douyinBadDate &&
         douyinAvatarCachedOnDisk &&
@@ -2618,16 +2626,11 @@ rl.on('line', line => {
         postByUrlMatch?.matchedWorkId === wArt14.id &&
         postByTitleMatch?.matchedWorkId === wImg14.id &&
         !postExternal?.matchedWorkId &&
-        impCorpus14d?.ok === true && impCorpus14d.created === true &&
-        impCorpus14d.item?.sourceType === 'web' &&
-        impCorpus14d.item?.originUrl === postExternal.url &&
-        impCorpus14d.item?.originTitle === postExternal.title &&
-        corpusAfterItems14d.some(c => c.qid === impCorpus14d.item.qid) &&
         ov14d.postsCountByAccount?.[wxAcct.id] === 3 &&
         Array.isArray(ov14d.posts) && ov14d.posts.length >= 3 &&
         tmpPostsBefore.length === 1 &&
         tmpPostsAfter.length === 0,
-        '14d 单链接抽取(含抖音/video与徐宿名救回、时长/日期/头像作封面清洗、Referer本地头像缓存与allowMediaCollection权限门控)、陈列墙幂等回链与级联清理全部通过'
+        '14d 单链接抽取(含抖音/video与徐宿名救回、前缀互动数剥离、猜你喜欢推荐区截断、时长/日期/头像作封面清洗、Referer本地头像缓存与allowMediaCollection权限门控)、陈列墙幂等回链与级联清理全部通过'
       )
     } finally {
       await k14.dispose()

@@ -316,6 +316,25 @@ function isValidPostCover(coverUrl?: string, accountAvatarUrl?: string): boolean
   return true
 }
 
+function isDarkBrandColor(hex?: string): boolean {
+  const m = String(hex || '').trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)
+  if (!m) return false
+  const h = m[1].length === 3 ? m[1].split('').map(c => c + c).join('') : m[1]
+  const r = parseInt(h.slice(0, 2), 16)
+  const g = parseInt(h.slice(2, 4), 16)
+  const b = parseInt(h.slice(4, 6), 16)
+  return (0.299 * r + 0.587 * g + 0.114 * b) < 72
+}
+
+function platToneProps(color?: string, extraClass = '') {
+  const c = color || '#8a6a4a'
+  const darkBrand = isDarkBrandColor(c)
+  return {
+    className: `${extraClass}${darkBrand ? ' is-dark-brand' : ''}`.trim(),
+    style: { '--plat-color-light': c } as React.CSSProperties,
+  }
+}
+
 function AccountAvatar({
   avatarLocalPath,
   avatarUrl,
@@ -346,13 +365,11 @@ function AccountAvatar({
   const activeSrc = srcIdx < candidates.length ? candidates[srcIdx] : ''
   const isRemote = activeSrc.startsWith('http://') || activeSrc.startsWith('https://')
 
+  const tone = platToneProps(color, `nf-data-plat-avatar is-${size}`)
   return (
     <span
-      className={`nf-data-plat-avatar is-${size}`}
-      style={{
-        background: `color-mix(in srgb, ${color || '#8a6a4a'} 14%, transparent)`,
-        color: color || 'var(--ink)',
-      }}
+      className={tone.className}
+      style={tone.style}
     >
       {activeSrc ? (
         <img
@@ -431,20 +448,20 @@ function AccountSparkline({
     .map((c, idx) => `${idx === 0 ? 'M' : 'L'}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
     .join(' ')
   const last = coords[coords.length - 1]
-  const strokeColor = color || 'var(--point)'
+  const tone = platToneProps(color || 'var(--point)', 'nf-data-spark-svg')
 
   return (
-    <svg className="nf-data-spark-svg" viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+    <svg className={tone.className} style={tone.style} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
       <path
         d={pathD}
         fill="none"
-        stroke={strokeColor}
+        stroke="var(--plat-color, var(--point))"
         strokeWidth="1.8"
         strokeLinecap="round"
         strokeLinejoin="round"
         opacity="0.86"
       />
-      {last && <circle cx={last.x} cy={last.y} r="2.6" fill={strokeColor} />}
+      {last && <circle cx={last.x} cy={last.y} r="2.6" fill="var(--plat-color, var(--point))" />}
     </svg>
   )
 }
@@ -1182,13 +1199,7 @@ export function DataWorkspaceView({
                   {(showAccountBadge || dateText) && (
                     <div className="nf-data-post-row-meta">
                       {showAccountBadge && (
-                        <span
-                          className="nf-data-plat-tag"
-                          style={{
-                            background: `color-mix(in srgb, ${post.color} 13%, transparent)`,
-                            color: post.color,
-                          }}
-                        >
+                        <span {...platToneProps(post.color, 'nf-data-plat-tag')}>
                           {post.platformShort}
                           {post.accountName ? ` · ${post.accountName}` : ''}
                         </span>
@@ -1258,13 +1269,7 @@ export function DataWorkspaceView({
                 {(showAccountBadge || dateText) && (
                   <div className="nf-data-post-meta-top">
                     {showAccountBadge && (
-                      <span
-                        className="nf-data-plat-tag"
-                        style={{
-                          background: `color-mix(in srgb, ${post.color} 13%, transparent)`,
-                          color: post.color,
-                        }}
-                      >
+                      <span {...platToneProps(post.color, 'nf-data-plat-tag')}>
                         {post.platformShort}
                         {post.accountName ? ` · ${post.accountName}` : ''}
                       </span>
@@ -1442,13 +1447,7 @@ export function DataWorkspaceView({
                   {!selectedAccount && (
                     <td>
                       <div className="nf-data-chan-cell">
-                        <span
-                          className="nf-data-plat-tag"
-                          style={{
-                            background: `color-mix(in srgb, ${b.color} 13%, transparent)`,
-                            color: b.color,
-                          }}
-                        >
+                        <span {...platToneProps(b.color, 'nf-data-plat-tag')}>
                           {b.platformShort}
                         </span>
                         <span className="nf-data-chan-acct">
@@ -1793,14 +1792,7 @@ export function DataWorkspaceView({
                     <div className="nf-data-empty-card">
                       <div className="nf-data-empty-dots">
                         {PUBLISH_PLATFORMS.map(p => (
-                          <span
-                            key={p.id}
-                            className="nf-data-empty-chip"
-                            style={{
-                              background: `color-mix(in srgb, ${p.color} 13%, transparent)`,
-                              color: p.color,
-                            }}
-                          >
+                          <span key={p.id} {...platToneProps(p.color, 'nf-data-empty-chip')}>
                             {p.short}
                           </span>
                         ))}
@@ -1849,13 +1841,7 @@ export function DataWorkspaceView({
                                 <div className="nf-data-acct-names">
                                   <div className="nf-data-acct-name-line">
                                     <span className="nf-data-acct-name">{acct.displayName}</span>
-                                    <span
-                                      className="nf-data-plat-tag"
-                                      style={{
-                                        background: `color-mix(in srgb, ${acct.color} 12%, transparent)`,
-                                        color: acct.color,
-                                      }}
-                                    >
+                                    <span {...platToneProps(acct.color, 'nf-data-plat-tag')}>
                                       {acct.platformShort}
                                     </span>
                                   </div>
@@ -2036,13 +2022,7 @@ export function DataWorkspaceView({
                       <div className="nf-data-hero-ident">
                         <div className="nf-data-hero-title-row">
                           <h1 className="nf-data-hero-name">{selectedAccount.displayName}</h1>
-                          <span
-                            className="nf-data-plat-tag"
-                            style={{
-                              background: `color-mix(in srgb, ${selectedAccount.color} 14%, transparent)`,
-                              color: selectedAccount.color,
-                            }}
-                          >
+                          <span {...platToneProps(selectedAccount.color, 'nf-data-plat-tag')}>
                             {selectedAccount.platformName}
                           </span>
                           <span className={`nf-data-login-pill is-${selectedAccount.loginStatus || 'unknown'}`}>
@@ -2351,13 +2331,7 @@ export function DataWorkspaceView({
                               </button>
                             </>
                           )}
-                          <span
-                            className="nf-data-plat-tag"
-                            style={{
-                              background: `color-mix(in srgb, ${resolvedDraft.color} 14%, transparent)`,
-                              color: resolvedDraft.color,
-                            }}
-                          >
+                          <span {...platToneProps(resolvedDraft.color, 'nf-data-plat-tag')}>
                             {resolvedDraft.platformShort}
                           </span>
                         </div>
@@ -2456,7 +2430,7 @@ export function DataWorkspaceView({
                         className={'nf-data-plat-opt ' + (acctForm.platformId === p.id ? 'is-picked' : '')}
                         onClick={() => setAcctForm(f => ({ ...f, platformId: p.id }))}
                       >
-                        <span className="nf-data-plat-dot" style={{ background: p.color }} />
+                        <span {...platToneProps(p.color, 'nf-data-plat-dot')} />
                         <span>{p.short}</span>
                       </button>
                     ))}

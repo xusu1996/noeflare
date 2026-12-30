@@ -2133,3 +2133,27 @@ a.nf-data-post-title:hover .nf-data-post-ext-ico {
   background: var(--bg-subtle, var(--surface-recessed));
   border-color: var(--line);
 }
+
+/* Platform brand tint tokens (keep dark-brand platforms like Douyin/X legible in night mode) */
+.nf-data-plat-avatar,
+.nf-data-plat-tag,
+.nf-data-empty-chip,
+.nf-data-plat-dot,
+.nf-data-spark-svg {
+  --plat-color: var(--plat-color-light, #8a6a4a);
+}
+
+.nf-data-plat-avatar,
+.nf-data-plat-tag,
+.nf-data-empty-chip {
+  color: var(--plat-color, var(--ink));
+  background: color-mix(in srgb, var(--plat-color, #8a6a4a) 13%, transparent);
+}
+
+.nf-data-plat-dot {
+  background: var(--plat-color, var(--ink));
+}
+
+[data-theme="night"] .is-dark-brand {
+  --plat-color: #dfdcd3;
+}
