@@ -19,6 +19,7 @@ import {
   MessageSquare,
   PanelLeft,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   Search,
@@ -246,6 +247,27 @@ const METHOD_LABELS: Record<string, string> = {
   heuristic: '链接智能推断',
 }
 
+const VISUAL_FIRST_PLATFORMS = new Set(['douyin', 'xiaohongshu', 'bilibili_article', 'youtube'])
+const PORTRAIT_COVER_PLATFORMS = new Set(['douyin', 'xiaohongshu'])
+const LANDSCAPE_COVER_PLATFORMS = new Set(['bilibili_article', 'youtube', 'wechat_mp'])
+
+function getCoverAspectKind(platformId?: string): 'portrait' | 'landscape' {
+  if (platformId && PORTRAIT_COVER_PLATFORMS.has(platformId)) return 'portrait'
+  if (platformId && LANDSCAPE_COVER_PLATFORMS.has(platformId)) return 'landscape'
+  return 'landscape'
+}
+
+function getDefaultPostsViewMode(platformId?: string): 'list' | 'masonry' {
+  return platformId && VISUAL_FIRST_PLATFORMS.has(platformId) ? 'masonry' : 'list'
+}
+
+function getPrimaryPostStat(post: ChannelPostRow): { kind: 'views' | 'likes' | 'comments'; value: number } | null {
+  if (post.views > 0) return { kind: 'views', value: post.views }
+  if (post.likes > 0) return { kind: 'likes', value: post.likes }
+  if (post.comments > 0) return { kind: 'comments', value: post.comments }
+  return null
+}
+
 function fmtCompact(n: number): string {
   const num = Number(n) || 0
   if (Math.abs(num) >= 100_000_000) return `${(num / 100_000_000).toFixed(2).replace(/\.?0+$/, '')}亿`
@@ -389,29 +411,84 @@ function PostCoverThumb({
   url,
   title,
   variant = 'card',
+  aspectKind,
+  stat,
+  placeholderFallback = false,
+  platformShort,
   onBroken,
 }: {
   url?: string
   title: string
-  variant?: 'card' | 'row'
+  variant?: 'card' | 'row' | 'grid'
+  aspectKind?: 'portrait' | 'landscape'
+  stat?: { kind: 'views' | 'likes' | 'comments'; value: number } | null
+  placeholderFallback?: boolean
+  platformShort?: string
   onBroken?: () => void
 }) {
   const [failed, setFailed] = useState(false)
   const normUrl = normalizeHttpImgUrl(url)
   useEffect(() => { setFailed(false) }, [normUrl])
-  if (!normUrl || failed) return null
+
+  const hasValidImg = Boolean(normUrl && !failed)
+  if (!hasValidImg && !placeholderFallback) return null
+
+  const statPill = stat ? (
+    <span
+      className="nf-data-cover-stat-pill"
+      title={stat.kind === 'views' ? '播放 / 阅读' : stat.kind === 'likes' ? '点赞' : '评论'}
+    >
+      {stat.kind === 'views' ? (
+        <Play size={10} className="nf-data-cover-stat-ico" aria-hidden="true" />
+      ) : stat.kind === 'likes' ? (
+        <Heart size={10} className="nf-data-cover-stat-ico" aria-hidden="true" />
+      ) : (
+        <MessageSquare size={10} className="nf-data-cover-stat-ico" aria-hidden="true" />
+      )}
+      <span>{fmtCompact(stat.value)}</span>
+    </span>
+  ) : null
+
+  if (variant === 'row') {
+    if (!hasValidImg) return null
+    return (
+      <div className="nf-data-post-row-thumb">
+        <img
+          src={normUrl}
+          alt={title}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => {
+            setFailed(true)
+            onBroken?.()
+          }}
+        />
+      </div>
+    )
+  }
+
+  const aspectCls = aspectKind === 'portrait' ? ' is-portrait' : aspectKind === 'landscape' ? ' is-landscape' : ''
+  const baseCls = variant === 'grid' ? 'nf-data-cover-media' : 'nf-data-post-cover'
+
   return (
-    <div className={variant === 'row' ? 'nf-data-post-row-thumb' : 'nf-data-post-cover'}>
-      <img
-        src={normUrl}
-        alt={title}
-        loading="lazy"
-        referrerPolicy="no-referrer"
-        onError={() => {
-          setFailed(true)
-          onBroken?.()
-        }}
-      />
+    <div className={`${baseCls}${aspectCls}${hasValidImg ? '' : ' is-fallback'}`}>
+      {hasValidImg ? (
+        <img
+          src={normUrl}
+          alt={title}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => {
+            setFailed(true)
+            onBroken?.()
+          }}
+        />
+      ) : (
+        <div className="nf-data-cover-placeholder" aria-hidden="true">
+          <span>{(platformShort || title || '作').slice(0, 2)}</span>
+        </div>
+      )}
+      {statPill}
     </div>
   )
 }
@@ -497,7 +574,7 @@ export function DataWorkspaceView({
   const [loadingAccountPosts, setLoadingAccountPosts] = useState(false)
   const [workspaceTab, setWorkspaceTab] = useState<'posts' | 'bindings'>('posts')
   const [overviewStreamTab, setOverviewStreamTab] = useState<'posts' | 'bindings'>('posts')
-  const [postsViewMode, setPostsViewMode] = useState<'list' | 'masonry'>('list')
+  const [viewModeByScope, setViewModeByScope] = useState<Record<string, 'list' | 'masonry'>>({})
 
   // Filters
   const [postQuery, setPostQuery] = useState('')
@@ -1028,6 +1105,19 @@ export function DataWorkspaceView({
     [overview.accounts, selectedAccountId],
   )
 
+  const viewScopeKey = selectedAccount ? selectedAccount.id : '__overview__'
+  const defaultPostsViewMode = getDefaultPostsViewMode(selectedAccount?.platformId)
+  const postsViewMode = viewModeByScope[viewScopeKey] ?? defaultPostsViewMode
+  const setPostsViewMode = useCallback(
+    (nextMode: 'list' | 'masonry') => {
+      setViewModeByScope(prev => ({ ...prev, [viewScopeKey]: nextMode }))
+    },
+    [viewScopeKey],
+  )
+  const isVisualAccountGrid = Boolean(
+    selectedAccount && VISUAL_FIRST_PLATFORMS.has(selectedAccount.platformId),
+  )
+
   const filteredSidebarAccounts = useMemo(() => {
     const q = sideQuery.trim().toLowerCase()
     if (!q) return overview.accounts
@@ -1102,11 +1192,11 @@ export function DataWorkspaceView({
         type="button"
         className={'nf-data-view-btn ' + (postsViewMode === 'masonry' ? 'is-active' : '')}
         aria-pressed={postsViewMode === 'masonry'}
-        title="瀑布流视图"
+        title="封面墙视图"
         onClick={() => setPostsViewMode('masonry')}
       >
         <LayoutGrid size={13} />
-        <span>瀑布流</span>
+        <span>封面墙</span>
       </button>
     </div>
   )
@@ -1127,9 +1217,25 @@ export function DataWorkspaceView({
           </div>
         )
       }
+      if (isVisualAccountGrid) {
+        const skelAspect = getCoverAspectKind(selectedAccount.platformId)
+        return (
+          <div className="nf-data-cover-grid">
+            {[0, 1, 2, 3, 4, 5].map(i => (
+              <div key={i} className="nf-data-cover-card is-skeleton">
+                <div className={`nf-data-cover-media is-${skelAspect} nf-data-skel-cover`} />
+                <div className="nf-data-cover-card-body">
+                  <div className="nf-data-skel-line is-w90" />
+                  <div className="nf-data-skel-line is-w60" />
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      }
       return (
-        <MasonryWall className="nf-data-posts-masonry" gap={14} minColWidth={280}>
-          {[0, 1, 2].map(i => (
+        <MasonryWall className="nf-data-posts-masonry" gap={12} minColWidth={220}>
+          {[0, 1, 2, 3].map(i => (
             <div key={i} className="nf-data-post-card is-skeleton">
               <div className="nf-data-skel-line is-w60" />
               <div className="nf-data-skel-line is-w90" />
@@ -1239,7 +1345,7 @@ export function DataWorkspaceView({
                         }
                       >
                         <Link2 size={12} />
-                        <span>查看本地原稿</span>
+                        <span>本地原稿</span>
                         <ArrowUpRight size={11.5} />
                       </button>
                     )}
@@ -1252,18 +1358,103 @@ export function DataWorkspaceView({
       )
     }
 
+    // High-Density Uniform Visual Cover Grid (5–6 crisp cards/row for douyin, xiaohongshu, bilibili_article, youtube)
+    if (isVisualAccountGrid && selectedAccount) {
+      const gridAspect = getCoverAspectKind(selectedAccount.platformId)
+      return (
+        <div className="nf-data-cover-grid">
+          {postsList.map(post => {
+            const acctAvatar = post.accountAvatarUrl || selectedAccount.avatarUrl || ''
+            const hasCover = isValidPostCover(post.coverUrl, acctAvatar)
+            const hasLink = isSafeHttpUrl(post.url)
+            const primaryStat = getPrimaryPostStat(post)
+
+            const cardBody = (
+              <>
+                <PostCoverThumb
+                  url={hasCover ? post.coverUrl : ''}
+                  title={post.title}
+                  variant="grid"
+                  aspectKind={gridAspect}
+                  stat={primaryStat}
+                  placeholderFallback
+                  platformShort={post.platformShort || selectedAccount.platformShort}
+                />
+                <div className="nf-data-cover-card-body">
+                  <div className="nf-data-cover-title" title={post.title}>
+                    {post.title}
+                  </div>
+                </div>
+              </>
+            )
+
+            return (
+              <article key={post.id} className="nf-data-cover-card">
+                {hasLink ? (
+                  <a
+                    className="nf-data-cover-card-link"
+                    href={post.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={post.title}
+                  >
+                    {cardBody}
+                  </a>
+                ) : (
+                  <div className="nf-data-cover-card-link" title={post.title}>
+                    {cardBody}
+                  </div>
+                )}
+
+                {post.matchedWorkId && (
+                  <div className="nf-data-cover-card-foot">
+                    <button
+                      type="button"
+                      className="nf-data-cover-matched-pill"
+                      title="打开关联的本地作品原稿"
+                      onClick={() =>
+                        handleOpenMatchedWork(
+                          post.matchedWorkId,
+                          post.matchedSpaceId,
+                          post.matchedWorkTitle || post.title,
+                        )
+                      }
+                    >
+                      <Link2 size={11} />
+                      <span>本地原稿</span>
+                    </button>
+                  </div>
+                )}
+              </article>
+            )
+          })}
+        </div>
+      )
+    }
+
+    // Mixed-platform 全网总盘 or text-only accounts in 封面墙 mode: refined multi-column MasonryWall
     return (
-      <MasonryWall className="nf-data-posts-masonry" gap={14} minColWidth={280}>
+      <MasonryWall className="nf-data-posts-masonry" gap={12} minColWidth={220}>
         {postsList.map(post => {
           const dateText = fmtPostDate(post)
           const hasMetrics = post.views > 0 || post.likes > 0 || post.comments > 0
           const acctAvatar = post.accountAvatarUrl || selectedAccount?.avatarUrl || ''
           const hasCover = isValidPostCover(post.coverUrl, acctAvatar)
           const hasLink = isSafeHttpUrl(post.url)
+          const aspectKind = getCoverAspectKind(post.platformId)
+          const primaryStat = hasCover ? getPrimaryPostStat(post) : null
 
-          return (
-            <article key={post.id} className={'nf-data-post-card' + (hasCover ? '' : ' is-text-only')}>
-              {hasCover && <PostCoverThumb url={post.coverUrl} title={post.title} variant="card" />}
+          const cardInner = (
+            <>
+              {hasCover && (
+                <PostCoverThumb
+                  url={post.coverUrl}
+                  title={post.title}
+                  variant="card"
+                  aspectKind={aspectKind}
+                  stat={primaryStat}
+                />
+              )}
 
               <div className="nf-data-post-body">
                 {(showAccountBadge || dateText) && (
@@ -1278,28 +1469,15 @@ export function DataWorkspaceView({
                   </div>
                 )}
 
-                {hasLink ? (
-                  <a
-                    className="nf-data-post-title"
-                    href={post.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title={post.title}
-                  >
-                    <span>{post.title}</span>
-                    <ArrowUpRight size={13} className="nf-data-post-ext-ico" aria-hidden="true" />
-                  </a>
-                ) : (
-                  <div className="nf-data-post-title" title={post.title}>
-                    <span>{post.title}</span>
-                  </div>
-                )}
+                <div className="nf-data-post-title" title={post.title}>
+                  <span>{post.title}</span>
+                </div>
 
-                {post.excerpt && (
+                {!hasCover && post.excerpt && (
                   <p className="nf-data-post-excerpt">{post.excerpt}</p>
                 )}
 
-                {hasMetrics && (
+                {!hasCover && hasMetrics && (
                   <div className="nf-data-post-metrics">
                     {post.views > 0 && (
                       <span title="阅读 / 播放"><Eye size={11.5} />{fmtCompact(post.views)}</span>
@@ -1312,28 +1490,47 @@ export function DataWorkspaceView({
                     )}
                   </div>
                 )}
-
-                {post.matchedWorkId && (
-                  <div className="nf-data-post-foot">
-                    <button
-                      type="button"
-                      className="nf-data-matched-badge"
-                      title="打开关联的本地作品原稿"
-                      onClick={() =>
-                        handleOpenMatchedWork(
-                          post.matchedWorkId,
-                          post.matchedSpaceId,
-                          post.matchedWorkTitle || post.title,
-                        )
-                      }
-                    >
-                      <Link2 size={12} />
-                      <span>查看本地原稿</span>
-                      <ArrowUpRight size={11.5} />
-                    </button>
-                  </div>
-                )}
               </div>
+            </>
+          )
+
+          return (
+            <article key={post.id} className={'nf-data-post-card' + (hasCover ? '' : ' is-text-only')}>
+              {hasLink ? (
+                <a
+                  className="nf-data-post-card-link"
+                  href={post.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={post.title}
+                >
+                  {cardInner}
+                </a>
+              ) : (
+                <div className="nf-data-post-card-link" title={post.title}>
+                  {cardInner}
+                </div>
+              )}
+
+              {post.matchedWorkId && (
+                <div className="nf-data-post-foot">
+                  <button
+                    type="button"
+                    className="nf-data-cover-matched-pill"
+                    title="打开关联的本地作品原稿"
+                    onClick={() =>
+                      handleOpenMatchedWork(
+                        post.matchedWorkId,
+                        post.matchedSpaceId,
+                        post.matchedWorkTitle || post.title,
+                      )
+                    }
+                  >
+                    <Link2 size={11} />
+                    <span>本地原稿</span>
+                  </button>
+                </div>
+              )}
             </article>
           )
         })}

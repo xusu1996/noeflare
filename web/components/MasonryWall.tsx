@@ -2,10 +2,12 @@ import React from 'react'
 
 export interface MasonryWallProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'children'> {
   className?: string
-  /** Spacing between columns and stacked cards (number in px or CSS length). Defaults to 14px. */
+  /** Spacing between columns and stacked cards (number in px or CSS length). Defaults to 12px. */
   gap?: number | string
-  /** Minimum column width before collapsing column count (number in px or CSS length). Defaults to 280px. */
+  /** Minimum column width before collapsing column count (number in px or CSS length). Defaults to 220px. */
   minColWidth?: number | string
+  /** Optional upper bound on column count; omit to auto-fit columns by minColWidth. */
+  maxCols?: number
   children?: React.ReactNode
 }
 
@@ -16,14 +18,14 @@ function toCssLength(val?: number | string): string | undefined {
 
 /**
  * Reusable business-agnostic CSS multi-column masonry layout container.
- * Uses `@container` responsive `column-count` + `column-width` + `break-inside: avoid`
- * on children so mixed-height cards (16:9, 9:16, text-only) pack cleanly with zero
- * vertical row-stretching holes.
+ * Uses responsive `column-width` + `break-inside: avoid` on children so mixed-height cards
+ * (3:4 portrait, 16:10 landscape, text-only) pack cleanly with zero vertical row-stretching holes.
  */
 export function MasonryWall({
   className,
   gap,
   minColWidth,
+  maxCols,
   style,
   children,
   ...rest
@@ -35,6 +37,7 @@ export function MasonryWall({
     ...style,
     ...(gapVal ? ({ '--masonry-gap': gapVal } as React.CSSProperties) : {}),
     ...(minColVal ? ({ '--masonry-min-col': minColVal } as React.CSSProperties) : {}),
+    ...(maxCols && maxCols > 0 ? ({ '--masonry-max-cols': String(maxCols) } as React.CSSProperties) : {}),
   }
 
   return (
