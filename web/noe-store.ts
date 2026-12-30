@@ -33,7 +33,27 @@ export interface ProviderEntry {
   [key: string]: any
 }
 
-export type WorkMode = 'chat' | 'subagent' | 'swarm'
+export interface PartnerTaskItem {
+  taskId: string
+  runId: string
+  sessionId: string
+  spaceId: string
+  partnerId: string
+  partnerName: string
+  partnerAvatar: string
+  engineId: string
+  workspacePath: string
+  title: string
+  instruction: string
+  status: 'running' | 'done' | 'error' | 'cancelled'
+  summary: string
+  report?: string
+  error?: string
+  startedAt: number
+  updatedAt: number
+  parentSpaceId?: string
+  parentSessionId?: string
+}
 
 export interface SwarmTaskItem {
   subagentId: string
@@ -61,7 +81,6 @@ export interface SwarmFeedEntry {
 
 export interface SwarmSessionState {
   goal: string
-  workMode: WorkMode
   runId: string
   status: 'idle' | 'running' | 'done' | 'error'
   startedAt: number
@@ -75,7 +94,6 @@ export interface NoeSettings {
   model?: string
   reasoningEffort?: string
   policy?: string
-  workMode?: WorkMode
   speakingRate?: number
   stepDisplay?: string
   stepCollapse?: string
@@ -128,7 +146,6 @@ export interface NoeDraft {
   provider: string
   model: string
   reasoningEffort: string
-  workMode?: WorkMode | ''
   pending?: boolean
 }
 
@@ -183,6 +200,7 @@ export interface NoeStoreState {
   activeProfile: ModelProfile | null
   pending: any[]
   proposals: Map<string, any>
+  partnerTasks: Map<string, PartnerTaskItem>
   recent: any
 }
 
@@ -202,6 +220,7 @@ export const store: NoeStoreState = {
   activeProfile: null,
   pending: [],
   proposals: new Map<string, any>(),
+  partnerTasks: new Map<string, PartnerTaskItem>(),
   recent: null,
 }
 
@@ -230,7 +249,6 @@ export const newDraft = (): NoeDraft => ({
   provider: '',
   model: '',
   reasoningEffort: '',
-  workMode: '',
 })
 
 export function purgeWorkSessions(spaceId: string, workId: string): void {
@@ -445,16 +463,126 @@ export async function load(r: NoeRecord | null): Promise<void> {
   }
 }
 
-function normalizeWorkMode(raw: unknown): WorkMode {
-  if (raw === 'chat' || raw === 'subagent' || raw === 'swarm') return raw
-  return 'subagent'
+function normalizeTaskStatus(raw: unknown): PartnerTaskItem['status'] {
+  if (raw === 'running' || raw === 'done' || raw === 'error' || raw === 'cancelled') return raw
+  return 'running'
+}
+
+function upsertPartnerTask(raw: any): PartnerTaskItem | null {
+  if (!raw || typeof raw !== 'object') return null
+  const taskId = String(raw.taskId || raw.taskSessionId || raw.sessionId || raw.id || '').trim()
+  if (!taskId) return null
+  const prev = store.partnerTasks.get(taskId)
+  const partnerId = String(raw.partnerId || prev?.partnerId || '').trim()
+  const matchedPartner = partnerId
+    ? (Array.isArray(noe.partners) ? noe.partners : []).find((p: any) => p?.id === partnerId)
+    : null
+  const now = Date.now()
+  const status = raw.status !== undefined
+    ? normalizeTaskStatus(raw.status)
+    : (raw.ok === false ? 'error' : (prev?.status || 'running'))
+  const item: PartnerTaskItem = {
+    taskId,
+    runId: String(raw.runId ?? prev?.runId ?? ''),
+    sessionId: String(raw.sessionId || raw.taskSessionId || prev?.sessionId || taskId),
+    spaceId: String(raw.spaceId || raw.taskSpaceId || prev?.spaceId || (partnerId ? `partner:${partnerId}` : '')),
+    partnerId,
+    partnerName: String(raw.partnerName || prev?.partnerName || matchedPartner?.name || partnerId || '专职伙伴'),
+    partnerAvatar: String(raw.partnerAvatar || prev?.partnerAvatar || matchedPartner?.avatar || 'core'),
+    engineId: String(raw.engineId || prev?.engineId || matchedPartner?.engineId || 'hearth-native'),
+    workspacePath: String(raw.workspacePath ?? prev?.workspacePath ?? matchedPartner?.defaultWorkspace ?? ''),
+    title: String(raw.title || prev?.title || '后台派单任务'),
+    instruction: String(raw.instruction ?? prev?.instruction ?? ''),
+    status,
+    summary: String(raw.summary ?? prev?.summary ?? ''),
+    ...(raw.report !== undefined ? { report: String(raw.report || '') } : (prev?.report !== undefined ? { report: prev.report } : {})),
+    ...(raw.error !== undefined ? { error: String(raw.error || '') } : (prev?.error !== undefined ? { error: prev.error } : {})),
+    startedAt: Number(raw.startedAt || prev?.startedAt || now),
+    updatedAt: Number(raw.updatedAt || raw.ts || now),
+    ...(raw.parentSpaceId || prev?.parentSpaceId ? { parentSpaceId: String(raw.parentSpaceId || prev?.parentSpaceId) } : {}),
+    ...(raw.parentSessionId || prev?.parentSessionId ? { parentSessionId: String(raw.parentSessionId || prev?.parentSessionId) } : {}),
+  }
+  store.partnerTasks.set(taskId, item)
+  return item
+}
+
+export function getPartnerTasks(): PartnerTaskItem[] {
+  return [...store.partnerTasks.values()].sort((a, b) => {
+    const aRun = a.status === 'running' ? 1 : 0
+    const bRun = b.status === 'running' ? 1 : 0
+    if (aRun !== bRun) return bRun - aRun
+    return (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0)
+  })
+}
+
+export function getRunningPartnerTasksCount(): number {
+  let count = 0
+  for (const t of store.partnerTasks.values()) {
+    if (t.status === 'running') count++
+  }
+  return count
+}
+
+export async function syncPartnerTasks(): Promise<PartnerTaskItem[]> {
+  const res = await rpc('partner.taskList', { limit: 40 })
+  const rows: any[] = Array.isArray(res)
+    ? res
+    : (Array.isArray(res?.tasks) ? res.tasks : (Array.isArray(res?.items) ? res.items : []))
+  for (const row of rows) {
+    upsertPartnerTask(row)
+  }
+  update()
+  return getPartnerTasks()
+}
+
+export async function cancelPartnerTask(taskId: string): Promise<any> {
+  const cleanId = String(taskId || '').trim()
+  if (!cleanId) return null
+  const res = await rpc('partner.taskCancel', { taskSessionId: cleanId })
+  if (res?.task) {
+    upsertPartnerTask(res.task)
+  } else {
+    const prev = store.partnerTasks.get(cleanId)
+    if (prev) {
+      store.partnerTasks.set(cleanId, {
+        ...prev,
+        status: 'cancelled',
+        summary: prev.summary || '已手动停止',
+        updatedAt: Date.now(),
+      })
+    }
+  }
+  update()
+  return res
+}
+
+export async function tellPartnerTask(taskId: string, instruction: string): Promise<any> {
+  const cleanId = String(taskId || '').trim()
+  const cleanInstruction = String(instruction || '').trim()
+  if (!cleanId || !cleanInstruction) return null
+  const res = await rpc('partner.taskTell', { taskSessionId: cleanId, instruction: cleanInstruction })
+  if (res?.task) {
+    upsertPartnerTask(res.task)
+  } else {
+    const prev = store.partnerTasks.get(cleanId)
+    if (prev) {
+      store.partnerTasks.set(cleanId, {
+        ...prev,
+        status: 'running',
+        instruction: cleanInstruction,
+        summary: `已追话：${cleanInstruction.slice(0, 80)}`,
+        updatedAt: Date.now(),
+      })
+    }
+  }
+  update()
+  return res
 }
 
 function cleanUserGoalText(raw: string): string {
   return String(raw || '')
     .split('\n\n以下是作者在右侧内置浏览器中打开的网页原文')[0]
     .split('\n\n以下是作者附带的语料')[0]
-    .replace(/^\/swarm\s+/i, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 96)
@@ -565,7 +693,6 @@ function hydrateSwarmFromEvents(r: NoeRecord): void {
   }
   r.swarmState = {
     goal: goalForSwarm || r.summary?.title || '多工位协同任务',
-    workMode: tasks.length >= 2 ? 'swarm' : 'subagent',
     runId: r.swarmState?.runId || '',
     status: tasks.some(t => t.status === 'error') && tasks.every(t => t.status !== 'done') ? 'error' : 'done',
     startedAt: firstTs || Date.now(),
@@ -884,10 +1011,6 @@ export async function send(g: NoeGroup, r: NoeRecord | null): Promise<void> {
     }
     if (String(targetActiveWorkId || '').startsWith('local:')) targetActiveWorkId = null
 
-    const effectiveWorkMode: WorkMode = /^\/swarm(?:\s|$)/i.test(message)
-      ? 'swarm'
-      : normalizeWorkMode(input.workMode || store.settings.workMode || noe.settings?.workMode || 'subagent')
-
     const payload: Record<string, any> = {
       spaceId: g.spaceId,
       sessionId: r.id,
@@ -899,24 +1022,6 @@ export async function send(g: NoeGroup, r: NoeRecord | null): Promise<void> {
       route,
       reasoningEffort: input.reasoningEffort || store.settings.reasoningEffort || 'medium',
       policy: store.settings.policy || 'draft',
-      workMode: effectiveWorkMode,
-    }
-
-    if (effectiveWorkMode === 'swarm') {
-      const now = Date.now()
-      r.swarmState = {
-        goal: cleanUserGoalText(message) || r.summary?.title || '蜂巢并行协同',
-        workMode: 'swarm',
-        runId: '',
-        status: 'running',
-        startedAt: now,
-        updatedAt: now,
-        tasks: [],
-        feed: [],
-      }
-      if (isPartner) {
-        signal('swarm-dock-auto-open', { spaceId: g.spaceId, sessionId: r.id, reason: 'workMode' })
-      }
     }
 
     if (input.selection) {
@@ -1072,33 +1177,6 @@ function runEvent(kind: string, ev: any): void {
     r.activity = '正在思考…'
     r.todo = []
     if (!r.runStartedAt) r.runStartedAt = ev.ts || Date.now()
-    const startedMode = ev.workMode ? normalizeWorkMode(ev.workMode) : null
-    if (startedMode === 'swarm') {
-      const now = ev.ts || Date.now()
-      const existing = r.swarmState
-      const reuseExisting = !!(
-        existing &&
-        (existing.runId === ev.runId || (!existing.runId && existing.status === 'running'))
-      )
-      const lastUserEv = [...(r.events || [])].reverse().find((e: any) => e?.type === 'user' && e.text)
-      const nextGoal = (reuseExisting && existing?.goal)
-        || cleanUserGoalText(r.pendingText || lastUserEv?.text || '')
-        || r.summary?.title
-        || '蜂巢并行协同'
-      r.swarmState = {
-        goal: nextGoal,
-        workMode: 'swarm',
-        runId: ev.runId || '',
-        status: 'running',
-        startedAt: (reuseExisting && existing?.startedAt) ? existing.startedAt : now,
-        updatedAt: now,
-        tasks: reuseExisting && existing ? existing.tasks : [],
-        feed: reuseExisting && existing ? existing.feed : [],
-      }
-      if (String(ev.spaceId || '').startsWith('partner:')) {
-        signal('swarm-dock-auto-open', { spaceId: ev.spaceId, sessionId: ev.sessionId, reason: 'started' })
-      }
-    }
     load(r).then(() => {
       r.pendingText = ''
       update()
@@ -1126,6 +1204,21 @@ function runEvent(kind: string, ev: any): void {
       ev.result?.openedInEditor !== false
     ) {
       r.autoOpenedWorkIds = new Set([...(r.autoOpenedWorkIds || []), createdWorkId])
+    }
+    if (
+      ev.status === 'done' &&
+      (ev.name === 'partner.dispatch' || ev.name === 'partner_dispatch') &&
+      Array.isArray(ev.result?.results)
+    ) {
+      for (const handle of ev.result.results) {
+        if (handle && (handle.taskId || handle.sessionId)) {
+          upsertPartnerTask({
+            ...handle,
+            parentSpaceId: ev.spaceId,
+            parentSessionId: ev.sessionId,
+          })
+        }
+      }
     }
     if (ev.status !== 'started') {
       r.text = ''
@@ -1225,16 +1318,12 @@ function runEvent(kind: string, ev: any): void {
       })
     }
 
-    const modeFromEv: WorkMode = ev.workMode
-      ? normalizeWorkMode(ev.workMode)
-      : (baseTasks.length >= 2 ? 'swarm' : ((sameRun && prevSwarm?.workMode) ? prevSwarm.workMode : 'subagent'))
     const anyRunning = baseTasks.some(t => t.status === 'running')
     const lastUserEv = [...(r.events || [])].reverse().find((e: any) => e?.type === 'user' && e.text)
     const fallbackGoal = cleanUserGoalText(r.pendingText || lastUserEv?.text || '') || r.summary?.title || '多工位协同任务'
 
     r.swarmState = {
       goal: (sameRun && prevSwarm?.goal) ? prevSwarm.goal : fallbackGoal,
-      workMode: modeFromEv,
       runId: ev.runId || (sameRun ? prevSwarm?.runId : '') || '',
       status: anyRunning ? 'running' : (baseTasks.every(t => t.status === 'error') ? 'error' : 'done'),
       startedAt: (sameRun && prevSwarm?.startedAt) ? prevSwarm.startedAt : Number(ev.startedAt || now),
@@ -1243,7 +1332,7 @@ function runEvent(kind: string, ev: any): void {
       feed: baseFeed.slice(-120),
     }
 
-    if (String(ev.spaceId || '').startsWith('partner:') && (modeFromEv === 'swarm' || baseTasks.length >= 2)) {
+    if (String(ev.spaceId || '').startsWith('partner:') && baseTasks.length >= 2) {
       signal('swarm-dock-auto-open', { spaceId: ev.spaceId, sessionId: ev.sessionId, reason: 'subagents' })
     }
   } else if (kind === 'todo') {
@@ -1283,6 +1372,7 @@ export async function recover(): Promise<void> {
     const match = activeRuns.find(a => a.sessionId === r.id && a.spaceId === r.g.spaceId)
     if (match && r.finished !== match.runId) r.runId = match.runId
   }
+  syncPartnerTasks().catch(() => {})
   update()
 }
 
@@ -1296,6 +1386,61 @@ export function connect(): () => void {
     for (const k of ['started', 'reasoning', 'delta', 'message', 'tool', 'subagent', 'todo', 'finished']) {
       sub('run/' + k, ev => runEvent(k, ev))
     }
+    sub('partner/task-updated', (task: any) => {
+      if (upsertPartnerTask(task)) update()
+    })
+    sub('session/event', (ev: any) => {
+      if (ev?.type !== 'task.receipt') return
+      const taskObj = ev.task && typeof ev.task === 'object' ? ev.task : null
+      if (taskObj) upsertPartnerTask(taskObj)
+      const targetSpaceId = String(ev.spaceId || taskObj?.parentSpaceId || '').trim()
+      const targetSessionId = String(ev.sessionId || taskObj?.parentSessionId || '').trim()
+      if (!targetSpaceId || !targetSessionId) {
+        if (taskObj) update()
+        return
+      }
+      const rec = records.get(sid(targetSpaceId, targetSessionId))
+      if (!rec || !rec.loadedOnce) {
+        if (taskObj) update()
+        return
+      }
+      const taskId = String(ev.taskId || taskObj?.taskId || ev.taskSessionId || taskObj?.sessionId || '').trim()
+      const runId = String(ev.runId || taskObj?.runId || '').trim()
+      const status = String(ev.status || taskObj?.status || 'done')
+      const receiptEv: Record<string, any> = {
+        type: 'task.receipt',
+        seq: ev.seq,
+        ts: Number(ev.ts || taskObj?.updatedAt || Date.now()),
+        taskId,
+        runId,
+        taskSessionId: String(ev.taskSessionId || taskObj?.sessionId || taskId),
+        taskSpaceId: String(ev.taskSpaceId || taskObj?.spaceId || ''),
+        partnerId: String(ev.partnerId || taskObj?.partnerId || ''),
+        partnerName: String(ev.partnerName || taskObj?.partnerName || ''),
+        partnerAvatar: String(ev.partnerAvatar || taskObj?.partnerAvatar || ''),
+        engineId: String(ev.engineId || taskObj?.engineId || 'hearth-native'),
+        title: String(ev.title || taskObj?.title || '后台派单任务'),
+        status,
+        summary: String(ev.summary || taskObj?.summary || taskObj?.error || ''),
+      }
+      const curEvents = Array.isArray(rec.events) ? rec.events : []
+      const dupIdx = curEvents.findIndex((existing: any) => {
+        if (existing?.type !== 'task.receipt') return false
+        if (receiptEv.seq && existing.seq && existing.seq === receiptEv.seq) return true
+        const existingTaskId = String(existing.taskId || existing.taskSessionId || '')
+        if (!taskId || existingTaskId !== taskId) return false
+        if (runId && existing.runId && existing.runId !== runId) return false
+        return String(existing.status || '') === status
+      })
+      if (dupIdx >= 0) {
+        const nextEvents = [...curEvents]
+        nextEvents[dupIdx] = { ...curEvents[dupIdx], ...receiptEv }
+        rec.events = nextEvents
+      } else {
+        rec.events = [...curEvents, receiptEv]
+      }
+      update()
+    })
     sub('automation/ran', ev => {
       if (ev?.name) {
         signal('nf-automation-ran', ev)
@@ -1333,6 +1478,7 @@ export function connect(): () => void {
       dropped()
       recover().catch(report)
       settings().catch(report)
+      syncPartnerTasks().catch(() => {})
     })
     const onSettings = () => settings().catch(report)
     const onPartnersSynced = (e: any) => {
@@ -1340,8 +1486,9 @@ export function connect(): () => void {
     }
     window.addEventListener('noe-settings', onSettings)
     window.addEventListener('partners-synced', onPartnersSynced)
-    // Proactively pre-warm currently known partners immediately on connect
+    // Proactively pre-warm currently known partners and sync partner tasks immediately on connect
     prewarmPartnerSessions().catch(() => {})
+    syncPartnerTasks().catch(() => {})
     activeDisconnect = () => {
       offs.forEach(fn => fn?.())
       window.removeEventListener('noe-settings', onSettings)

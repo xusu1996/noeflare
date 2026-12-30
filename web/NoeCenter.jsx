@@ -3,7 +3,7 @@ import * as Popover from '@radix-ui/react-popover'
 import {
   Plus, GitFork, ArrowUp, X, Square,
   ArrowDown, Quote, RotateCcw, Paperclip,
-  PanelLeft, PanelRight, Globe, Network, MessageSquare, Cpu, ChevronDown, FolderOpen, FileText, Search, Check
+  PanelLeft, PanelRight, Globe, Network, MessageSquare, Cpu, ChevronDown, FolderOpen, FolderInput, FileText, Search, Check, ExternalLink
 } from 'lucide-react'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
@@ -30,6 +30,190 @@ const ENGINE_SHORT_NAMES = {
   codex: 'Codex',
   antigravity: 'Antigravity',
   'deepseek-harness': 'DeepSeek Harness',
+}
+
+function isPartnerDispatchTool(name) {
+  const n = String(name || '').replace(/_/g, '.').toLowerCase()
+  return n === 'partner.dispatch'
+}
+
+function extractDispatchHandles(steps) {
+  const out = []
+  const seen = new Set()
+  for (const st of (steps || [])) {
+    if (!st || st.type !== 'tool' || !isPartnerDispatchTool(st.name)) continue
+    const results = st.result?.results
+    if (!Array.isArray(results)) continue
+    for (let i = 0; i < results.length; i++) {
+      const item = results[i]
+      if (!item || typeof item !== 'object') continue
+      const taskId = String(item.taskId || item.taskSessionId || item.sessionId || '').trim()
+      const dedupeKey = taskId || `${st.callId || st.seq || 'd'}-${item.partnerId || i}-${i}`
+      if (seen.has(dedupeKey)) continue
+      seen.add(dedupeKey)
+      out.push({
+        key: dedupeKey,
+        taskId,
+        partnerId: item.partnerId || '',
+        partnerName: item.partnerName || '',
+        partnerAvatar: item.partnerAvatar || '',
+        engineId: item.engineId || '',
+        title: item.title || '',
+        status: item.status || (item.ok === false ? 'error' : 'done'),
+        summary: item.summary || item.error || '',
+        error: item.error || '',
+        ok: item.ok,
+      })
+    }
+  }
+  return out
+}
+
+function buildCenterBlocks(events) {
+  if (!Array.isArray(events) || !events.length) return []
+  const out = []
+  let chunk = []
+  const flushChunk = () => {
+    if (!chunk.length) return
+    out.push(...groupTurnEvents(chunk))
+    chunk = []
+  }
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i]
+    if (ev?.type === 'task.receipt') {
+      flushChunk()
+      out.push({
+        kind: 'task_receipt',
+        key: `trc-${ev.seq || ev.taskId || ev.taskSessionId || i}-${i}`,
+        ev,
+      })
+      continue
+    }
+    chunk.push(ev)
+  }
+  flushChunk()
+  return out
+}
+
+function DispatchProgressCard({ item, onOpenSwarmPanel }) {
+  const taskId = String(item?.taskId || item?.taskSessionId || item?.sessionId || '').trim()
+  const live = taskId ? store.partnerTasks?.get(taskId) : null
+  const partnerId = live?.partnerId || item?.partnerId || ''
+  const matchedPartner = partnerId
+    ? (noe.partners || []).find(p => p.id === partnerId)
+    : null
+  const partnerName = live?.partnerName || item?.partnerName || matchedPartner?.name || partnerId || '专职伙伴'
+  const partnerAvatar = live?.partnerAvatar || item?.partnerAvatar || matchedPartner?.avatar || 'core'
+  const engineId = live?.engineId || item?.engineId || matchedPartner?.engineId || 'hearth-native'
+  const engineLabel = ENGINE_SHORT_NAMES[engineId] || engineId
+  const status = live?.status || item?.status || (item?.ok === false ? 'error' : 'done')
+  const title = live?.title || item?.title || '后台派单任务'
+  const summary = live?.error
+    || live?.summary
+    || item?.error
+    || item?.summary
+    || (status === 'running' ? '正在后台执行…' : status === 'cancelled' ? '已手动停止' : status === 'error' ? '执行遇到异常' : '已完成并回传')
+
+  const statusMeta = status === 'running'
+    ? { label: '运行中', color: '#15803d', dot: '#16a34a', border: 'color-mix(in srgb, #16a34a 32%, var(--line-soft))' }
+    : status === 'cancelled'
+      ? { label: '已停止', color: 'var(--muted)', dot: '#94a3b8', border: 'var(--line-soft)' }
+      : status === 'error'
+        ? { label: '异常', color: 'var(--point)', dot: 'var(--point)', border: 'var(--point-border)' }
+        : { label: '已完成', color: 'var(--ok-fg)', dot: '#16a34a', border: 'var(--line-soft)' }
+
+  return (
+    <div
+      className="nf-dispatch-mini-card"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 4,
+        padding: '8px 11px',
+        borderRadius: 10,
+        background: 'var(--panel)',
+        border: `1px solid ${statusMeta.border}`,
+        boxShadow: status === 'running' ? '0 2px 8px rgba(22, 163, 74, 0.06)' : 'none',
+        margin: '6px 0',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+        {status === 'running' ? (
+          <i className="nf-swarm-live-dot" aria-hidden="true" />
+        ) : (
+          <i
+            aria-hidden="true"
+            style={{
+              width: 7,
+              height: 7,
+              borderRadius: '50%',
+              background: statusMeta.dot,
+              flex: 'none',
+              display: 'inline-block',
+            }}
+          />
+        )}
+        <PartnerAvatar avatar={partnerAvatar} name={partnerName} size={16} interactive={false} />
+        <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink)', flex: 'none' }}>{partnerName}</span>
+        <span
+          style={{
+            fontSize: 10.5,
+            fontWeight: 500,
+            color: 'var(--muted)',
+            background: 'var(--pale)',
+            padding: '1px 6px',
+            borderRadius: 999,
+            lineHeight: 1.4,
+            flex: 'none',
+          }}
+        >
+          {engineLabel}
+        </span>
+        <span style={{ fontSize: 11, color: statusMeta.color, fontWeight: 500, flex: 'none' }}>
+          {statusMeta.label}
+        </span>
+        <button
+          type="button"
+          className="nf-btn-soft"
+          style={{
+            marginLeft: 'auto',
+            height: 22,
+            padding: '0 8px',
+            fontSize: 11,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            flex: 'none',
+          }}
+          onClick={() => onOpenSwarmPanel?.()}
+        >
+          <span>查看现场</span>
+          <ExternalLink size={10.5} />
+        </button>
+      </div>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          minWidth: 0,
+          fontSize: 12,
+          lineHeight: 1.4,
+          color: 'var(--muted)',
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+        }}
+        title={`${title} · ${summary}`}
+      >
+        <span style={{ color: 'var(--ink)', fontWeight: 500, flex: 'none', maxWidth: '42%', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {title}
+        </span>
+        <span style={{ opacity: 0.45, flex: 'none' }}>·</span>
+        <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{summary}</span>
+      </div>
+    </div>
+  )
 }
 
 /**
@@ -80,6 +264,51 @@ function WorkspacePicker({ sessionMeta, spaceId, sessionId, disabled }) {
         await noe.setSessionWorkspace(spaceId, sessionId, { workspaceMode: 'mounted', mountedPath: picked.path })
       }
       toast(`已添加并绑定工作区：${name}`)
+    })
+  }
+
+  const handleImportProject = () => {
+    setOpen(false)
+    run(async () => {
+      const picked = await d.call('hearthPick')
+      if (!picked?.path) return
+      const cleanPath = String(picked.path).replace(/[\\/]+$/, '')
+      const fallbackName = cleanPath.split(/[\\/]/).filter(Boolean).pop() || cleanPath
+      let projectName = picked.name || fallbackName
+      const detected = []
+      const scanEntries = entries => {
+        if (!Array.isArray(entries)) return
+        for (const ent of entries) {
+          const rawName = typeof ent === 'string' ? ent : (ent?.name || ent?.rel || ent?.path || '')
+          const topName = String(rawName).split(/[\\/]/).filter(Boolean)[0] || ''
+          if (!topName) continue
+          if (
+            (topName === '.git' || topName === 'AGENTS.md' || topName === 'CLAUDE.md' || topName === 'package.json') &&
+            !detected.includes(topName)
+          ) {
+            detected.push(topName)
+          }
+        }
+      }
+
+      const listed = await noe.request('fs.list', { path: cleanPath, depth: 1 }).catch(() => null)
+      if (listed) {
+        scanEntries(Array.isArray(listed) ? listed : (listed.entries || listed.files || listed.items))
+        if (typeof listed.projectName === 'string' && listed.projectName.trim()) {
+          projectName = listed.projectName.trim()
+        }
+      }
+
+      await noe.addWorkspace(cleanPath, projectName)
+      if (spaceId && sessionId) {
+        await noe.setSessionWorkspace(spaceId, sessionId, { workspaceMode: 'mounted', mountedPath: cleanPath })
+        if (!detected.length) {
+          const fallbackList = await noe.request('sandbox.listFiles', { spaceId, sessionId }).catch(() => null)
+          scanEntries(fallbackList?.files)
+        }
+      }
+      const featureText = detected.length ? `（已识别 ${detected.join(' / ')}）` : ''
+      toast(`已导入项目目录：${projectName}${featureText}`)
     })
   }
 
@@ -168,6 +397,10 @@ function WorkspacePicker({ sessionMeta, spaceId, sessionId, disabled }) {
           <button type="button" className="nf-ws-add" onClick={handleAddWorkspace}>
             <Plus size={13.5} />
             <span>添加工作区…</span>
+          </button>
+          <button type="button" className="nf-ws-add" onClick={handleImportProject}>
+            <FolderInput size={13.5} />
+            <span>导入已有项目目录…</span>
           </button>
         </Popover.Content>
       </Popover.Portal>
@@ -304,13 +537,13 @@ export function NoeCenter({
     noe.markOriginRead?.(spaceId, activeSessionId).catch(() => {})
   }, [connected, isActiveView, spaceId, activeSessionId, events.length])
   const swarmState = r?.swarmState || null
-  const hasSwarmActivity = !!(swarmState && (swarmState.tasks.length > 0 || swarmState.workMode === 'swarm'))
+  const hasSwarmActivity = !!(swarmState && swarmState.tasks.length > 0)
   const sessionMeta = cachedPartnerSessions.find(s => s.id === activeSessionId)
   const expectedTurns = (sessionMeta?.turns ?? (activeSessionId === partner.activeSessionId ? partner.turns : 0)) || 0
   // Only show loading skeleton when the session actually has saved turns waiting to read (never flash blank for 0-turn partners)
   const isSessionLoading = connected && !!activeSessionId && !r?.readError && !working && events.length === 0 && expectedTurns > 0 && !r?.loadedOnce
   const isCenteredHome = !working && !isSessionLoading && events.length === 0 && !r?.readError && !r?.pendingText
-  const groupedBlocks = useMemo(() => groupTurnEvents(events), [events])
+  const groupedBlocks = useMemo(() => buildCenterBlocks(events), [events])
   const turnAnchors = useMemo(() => {
     const out = []
     for (let i = 0; i < groupedBlocks.length; i++) {
@@ -611,14 +844,14 @@ export function NoeCenter({
         <button
           type="button"
           className={'nf-btn-soft nf-swarm-head-pill' + (swarmState?.status === 'running' ? ' is-running' : '')}
-          title="在右侧打开实时协同看板"
+          title="在右侧打开后台任务抽屉"
           onClick={openSwarmBoard}
         >
           {swarmState?.status === 'running'
             ? <i className="nf-swarm-live-dot" aria-hidden="true" />
             : <Network size={13} />
           }
-          <span>协同看板</span>
+          <span>后台任务</span>
           {swarmState?.tasks?.length > 0 && <em>{swarmState.tasks.length}</em>}
         </button>
       )}
@@ -650,7 +883,7 @@ export function NoeCenter({
         <button
           type="button"
           className={'nf-composer-swarm-bar' + (swarmState.status === 'running' ? ' is-running' : '')}
-          title="点击在右侧打开「时间线」查看任务树"
+          title="点击在右侧打开「后台任务」查看进度"
           onClick={openSwarmBoard}
         >
           <span className="nf-composer-swarm-title">{swarmState.goal || '多伙伴协同执行中'}</span>
@@ -893,8 +1126,18 @@ export function NoeCenter({
                           if (p?.sessionId === r.id && p.spaceId === r.g.spaceId) return <ProposalCard key={b.key} data={p} />
                           return <small key={b.key} className="noe-step">{b.ev.summary}</small>
                         }
+                        if (b.kind === 'task_receipt') {
+                          return (
+                            <DispatchProgressCard
+                              key={b.key}
+                              item={b.ev}
+                              onOpenSwarmPanel={openSwarmBoard}
+                            />
+                          )
+                        }
                         if (b.kind === 'trace') {
                           const traceDelivs = extractDeliverables(b.steps || []).filter(it => isStudioWorkCard(it))
+                          const dispatchHandles = extractDispatchHandles(b.steps || [])
                           const subSteps = (b.steps || []).filter(st => {
                             const n = String(st?.name || '').replace(/_/g, '.').toLowerCase()
                             return n === 'subagent.research' || n.startsWith('subagent.')
@@ -902,10 +1145,17 @@ export function NoeCenter({
                           return (
                             <React.Fragment key={b.key}>
                               <WorkTrace steps={b.steps} durationMs={b.durationMs} r={r} />
+                              {dispatchHandles.map(handle => (
+                                <DispatchProgressCard
+                                  key={`${b.key}-${handle.key}`}
+                                  item={handle}
+                                  onOpenSwarmPanel={openSwarmBoard}
+                                />
+                              ))}
                               {subSteps.length > 0 && (
                                 <button type="button" className="nf-swarm-inline-link" onClick={openSwarmBoard}>
                                   <Network size={13} />
-                                  <span>已调度 {subSteps.length} 个专职分身 · 打开协同看板</span>
+                                  <span>已调度 {subSteps.length} 个专职分身 · 查看后台任务</span>
                                 </button>
                               )}
                               {traceDelivs.length > 0 && (
@@ -914,7 +1164,21 @@ export function NoeCenter({
                             </React.Fragment>
                           )
                         }
-                        if (b.kind === 'answer') return <AnswerTurn key={b.key} r={r} e={b.ev} traceSteps={b.traceSteps} durationMs={b.durationMs} />
+                        if (b.kind === 'answer') {
+                          const dispatchHandles = extractDispatchHandles(b.traceSteps || [])
+                          return (
+                            <React.Fragment key={b.key}>
+                              <AnswerTurn r={r} e={b.ev} traceSteps={b.traceSteps} durationMs={b.durationMs} />
+                              {dispatchHandles.map(handle => (
+                                <DispatchProgressCard
+                                  key={`${b.key}-${handle.key}`}
+                                  item={handle}
+                                  onOpenSwarmPanel={openSwarmBoard}
+                                />
+                              ))}
+                            </React.Fragment>
+                          )
+                        }
                         if (b.kind === 'status') {
                           if (b.reason === 'cancelled') return <small key={b.key} className="noe-step">已停止</small>
                           return <small key={b.key} className="noe-step noe-problem">{b.reason === 'truncated' ? '输出达到单次长度上限（可能不完整）' : b.reason === 'limit' ? '已达到本轮步数上限' : '本轮未完成'}</small>
@@ -933,8 +1197,8 @@ export function NoeCenter({
                               <i className="nf-swarm-live-dot" aria-hidden="true" />
                               <span>
                                 {swarmState?.tasks?.length > 0
-                                  ? `协同运行中（${swarmState.tasks.filter(t => t.status === 'done').length}/${swarmState.tasks.length} 个子任务）· 打开协同看板`
-                                  : '蜂巢协同已启动 · 打开协同看板'}
+                                  ? `后台任务运行中（${swarmState.tasks.filter(t => t.status === 'done').length}/${swarmState.tasks.length} 个子任务）· 查看后台任务`
+                                  : '后台任务已启动 · 查看后台任务'}
                               </span>
                             </button>
                           )}
@@ -949,6 +1213,13 @@ export function NoeCenter({
                             turnFailed={!!r.failure}
                             r={r}
                           />
+                          {extractDispatchHandles(liveTraceSteps).map(handle => (
+                            <DispatchProgressCard
+                              key={`live-${handle.key}`}
+                              item={handle}
+                              onOpenSwarmPanel={openSwarmBoard}
+                            />
+                          ))}
                         </div>
                       )}
                     </>
