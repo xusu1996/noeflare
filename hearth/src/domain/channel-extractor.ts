@@ -170,15 +170,69 @@ export function normalizeImageUrl(raw: unknown, baseUrl?: string): string {
   }
 }
 
-function normalizeUrlComparisonKey(raw: string): string {
+const SITE_FAVICON_URL_RE = /(?:\/favicon(?:-[a-z0-9x]+)?(?:\.[a-z0-9]+)?$|\/favicon\.ico$|apple-touch-icon)/i
+
+/**
+ * Reject generic site icons (e.g. `//www.bilibili.com/favicon.ico`, `apple-touch-icon`)
+ * so they are never mistaken for a creator's avatar or post cover.
+ */
+export function isSiteFaviconUrl(raw: unknown): boolean {
+  const s = String(raw ?? '').trim()
+  if (!s) return false
+  const withProto = s.startsWith('//') ? `https:${s}` : s
+  let target = withProto
+  try {
+    target = new URL(withProto).pathname
+  } catch {
+    target = withProto.split(/[?#]/)[0]
+  }
+  return SITE_FAVICON_URL_RE.test(target)
+}
+
+function isAvifImageUrl(url: string, mimeType = ''): boolean {
+  return /image\/avif/i.test(mimeType) || /\.avif(?:[@?#]|$)/i.test(url)
+}
+
+/**
+ * Extract the first valid `http(s)://` URL from an HTML `srcset` attribute,
+ * prioritizing non-AVIF (jpg/webp/png) candidates before AVIF for compatibility.
+ */
+function pickFirstSrcsetUrl(rawSrcset: unknown, baseUrl?: string): string {
+  const s = String(rawSrcset ?? '').trim()
+  if (!s) return ''
+  const parts = s.split(/,(?:\s+|(?=(?:https?:)?\/\/))/)
+  let avifFallback = ''
+  for (const part of parts) {
+    const token = part.trim().split(/\s+/)[0]
+    if (!token) continue
+    const norm = normalizeImageUrl(token, baseUrl)
+    if (!norm) continue
+    if (!isAvifImageUrl(norm)) return norm
+    if (!avifFallback) avifFallback = norm
+  }
+  return avifFallback
+}
+
+export function normalizeUrlComparisonKey(raw: string): string {
   const normalized = normalizeImageUrl(raw)
   if (!normalized) return ''
   try {
     const u = new URL(normalized)
-    // Strip query string and Bilibili `@128w_128h...` resize suffixes for avatar equality comparison
+    // Extract registered root domain (last 2 labels, e.g. zhimg.com / hdslb.com / douyinpic.com)
+    // so cross-CDN shards (pica.zhimg.com vs picx.zhimg.com) compare equal.
     const host = u.hostname.toLowerCase()
-    const path = u.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '').replace(/\/+$/, '')
-    return `${host}${path}`.toLowerCase()
+    const parts = host.split('.').filter(Boolean)
+    const rootDomain = /^\d+\.\d+\.\d+\.\d+$/.test(host)
+      ? host
+      : (parts.length >= 2 ? parts.slice(-2).join('.') : host)
+    // Normalize path: strip trailing slash, `@...` resize suffix, image extension, and size suffix
+    const path = u.pathname
+      .replace(/\/+$/, '')
+      .replace(/@[0-9a-zA-Z_.-]+$/, '')
+      .replace(/\.(?:jpe?g|png|webp|gif|avif|bmp|heic|jfif)$/i, '')
+      .replace(/_(?:xl|l|m|s|xs|is|hd|r|b|qhd|720w|1080w)$/i, '')
+    if (!path) return ''
+    return `${rootDomain}${path}`.toLowerCase()
   } catch {
     return normalized.toLowerCase()
   }
@@ -288,8 +342,9 @@ export function isPseudoPostTitle(rawTitle: string): boolean {
   if (/^\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2})?$/.test(t)) return true
   // Relative timestamps
   if (/^(?:刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)前|昨天|前天)(?:\s+\d{1,2}:\d{2})?$/.test(t)) return true
-  // Pure numeric / metric counters
+  // Pure numeric / metric counters (including combined video-card stats + duration like "1.2万 18 03:56")
   if (/^[\d.,]+\s*(?:亿|万|w|k|m)?\+?\s*(?:播放|观看|阅读|赞|点赞|赞同|评论|收藏|转发|分享|次|条)?$/i.test(t)) return true
+  if (/^(?:(?:[▷▶♡♥❤👍]?\s*[\d.,]+\s*(?:亿|万|w|k|m)?\+?|\d{1,2}:\d{2}(?::\d{2})?)(?:\s+|$))+$/i.test(t)) return true
   // Profile summary stat bars (e.g. "粉丝 2.4万 · 获赞 18.6万 · 作品 56")
   if (/^(?:(?:粉丝|关注|获赞与收藏|获赞|赞藏|点赞|作品|笔记|投稿|文章|回答|播放|阅读|收藏|互动)[\s:：]*[\d.,]+\s*(?:亿|万|w|k|m)?\+?(?:\s*[·•|｜/、,，]\s*|$))+$/i.test(t)) return true
   // Generic nav buttons
@@ -304,11 +359,15 @@ const AVATAR_URL_PATTERN = /(?:avatar|\/face\/|head_img|round_head_img|noface|us
  */
 export function isLikelyAvatarUrl(url: string, accountAvatarUrl = ''): boolean {
   const norm = normalizeImageUrl(url)
-  if (!norm) return true
+  if (!norm || isSiteFaviconUrl(norm)) return true
   if (accountAvatarUrl) {
     const aNorm = normalizeImageUrl(accountAvatarUrl)
-    if (aNorm && (norm === aNorm || normalizeUrlComparisonKey(norm) === normalizeUrlComparisonKey(aNorm))) {
-      return true
+    if (aNorm && !isSiteFaviconUrl(aNorm)) {
+      const k1 = normalizeUrlComparisonKey(norm)
+      const k2 = normalizeUrlComparisonKey(aNorm)
+      if (norm === aNorm || (k1 && k2 && k1 === k2)) {
+        return true
+      }
     }
   }
   if (AVATAR_URL_PATTERN.test(norm)) return true
@@ -920,7 +979,25 @@ function recoverTitleFromLinkCandidate(link: SnapshotLinkCandidate): string {
   return ''
 }
 
-function extractPostMetricsFromNearby(nearbyText: string): {
+const VIDEO_DURATION_TOKEN_RE = /(?:^|[\s\n])(\d{1,2}:\d{2}(?::\d{2})?)(?=$|[\s\n])/
+const STANDALONE_COMPACT_NUM_RE = /^(?:[▷▶]\s*)?([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿|万|w|W|k|K|m|M)?)\+?$/i
+
+function parseBareViewToken(rawToken: string): number | null {
+  const m = String(rawToken || '').trim().match(STANDALONE_COMPACT_NUM_RE)
+  if (!m?.[1]) return null
+  const token = m[1].trim()
+  // Exclude zero-padded episode/chapter numbers like "01"
+  if (/^0\d+$/.test(token)) return null
+  const hasUnit = /(?:亿|万|w|k|m)$/i.test(token)
+  const hasComma = token.includes(',')
+  const val = parseMetricNumber(token)
+  if (val === null || val <= 0) return null
+  // Exclude bare years (e.g. 2024 / 2025)
+  if (!hasUnit && !hasComma && val >= 1990 && val <= 2035) return null
+  return val
+}
+
+export function extractPostMetricsFromNearby(nearbyText: string): {
   publishedLabel: string
   views: number
   likes: number
@@ -932,9 +1009,53 @@ function extractPostMetricsFromNearby(nearbyText: string): {
   const lMatch = text.match(new RegExp('(?:赞同|点赞|(?<!获)赞)\\s*' + numToken + '|' + numToken + '\\s*(?:赞|点赞|likes)', 'i'))
   const cMatch = text.match(new RegExp(numToken + '\\s*(?:评论|条评论|comments)', 'i'))
   const dateMatch = text.match(/(?:\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?|\d+\s*(?:分钟|小时|天|周|个月)前|昨天|前天)/)
+  let views = vMatch ? (parseMetricNumber(vMatch[1]) ?? 0) : 0
+
+  // Bare icon-prefixed view count recognition on video cards:
+  // When nearbyText contains a real video duration (e.g. 03:56 / 12:08, excluding date timestamps)
+  // and standalone/leading compact numbers nearby (e.g. "1.2万\n18\n03:56\n标题"), recognize primary count as views.
+  if (views === 0) {
+    const textWithoutDates = text
+      .replace(/\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?/g, ' ')
+      .replace(/\d{1,2}[-/.月]\d{1,2}日?\s+\d{1,2}:\d{2}(?::\d{2})?/g, ' ')
+    if (VIDEO_DURATION_TOKEN_RE.test(textWithoutDates)) {
+      const lines = textWithoutDates
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .filter(Boolean)
+      const durationLineIdx = lines.findIndex(l => VIDEO_DURATION_TOKEN_RE.test(l))
+      const beforeOrOnDuration: number[] = []
+      const afterDuration: number[] = []
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i]
+        if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(line)) continue
+        const bucket = (durationLineIdx < 0 || i <= durationLineIdx) ? beforeOrOnDuration : afterDuration
+        const standalone = parseBareViewToken(line)
+        if (standalone !== null) {
+          bucket.push(standalone)
+          continue
+        }
+        if (VIDEO_DURATION_TOKEN_RE.test(line)) {
+          const tokens = line.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ').trim().split(/\s+/)
+          for (const tok of tokens) {
+            const v = parseBareViewToken(tok)
+            if (v !== null) bucket.push(v)
+          }
+        }
+      }
+
+      if (beforeOrOnDuration.length > 0) {
+        views = beforeOrOnDuration[0]
+      } else if (afterDuration.length > 0) {
+        views = afterDuration[0]
+      }
+    }
+  }
+
   return {
     publishedLabel: dateMatch?.[0] || '',
-    views: vMatch ? (parseMetricNumber(vMatch[1]) ?? 0) : 0,
+    views,
     likes: lMatch ? (parseMetricNumber(lMatch[1] || lMatch[2]) ?? 0) : 0,
     comments: cMatch ? (parseMetricNumber(cMatch[1]) ?? 0) : 0,
   }
@@ -945,13 +1066,13 @@ function pickAvatarFromCandidates(
   ogImage: string,
   baseUrl: string,
 ): string {
-  // 1) Explicit avatar URL pattern near top
+  // 1) Explicit avatar URL pattern near top (strictly rejecting site favicons)
   const ranked = candidates
     .map(c => ({
       ...c,
       normUrl: normalizeImageUrl(c.url, baseUrl),
     }))
-    .filter(c => Boolean(c.normUrl))
+    .filter(c => Boolean(c.normUrl) && !isSiteFaviconUrl(c.normUrl))
 
   const explicitTop = ranked.find(c => c.nearTop && AVATAR_URL_PATTERN.test(c.normUrl))
   if (explicitTop) return explicitTop.normUrl
@@ -971,8 +1092,9 @@ function pickAvatarFromCandidates(
   const explicitAny = ranked.find(c => AVATAR_URL_PATTERN.test(c.normUrl))
   if (explicitAny) return explicitAny.normUrl
 
-  // 4) Fallback to og:image
-  return normalizeImageUrl(ogImage, baseUrl)
+  // 4) Fallback to og:image (rejecting site favicons like //www.bilibili.com/favicon.ico)
+  const normOg = normalizeImageUrl(ogImage, baseUrl)
+  return normOg && !isSiteFaviconUrl(normOg) ? normOg : ''
 }
 
 // ── Generic Read-Only Page Snapshotter (Path 1: ego-browser) ────────────────
@@ -1027,8 +1149,115 @@ try {
       await page.goto(targetUrl);
     }
     await page.waitForFunction(() => document.readyState === "interactive" || document.readyState === "complete", undefined, { timeout: 8000 }).catch(() => {});
-    // Brief read-only settle for SPA hydration (zero scrolling, zero clicking)
-    await new Promise(r => setTimeout(r, 1200));
+    // Adaptive read-only SPA readiness wait (zero scrolling, zero clicking):
+    // Wait 600ms initially, then poll every 250ms up to 3500ms, exiting early once >= 3 post links carry valid non-avatar covers.
+    const spaWaitStart = Date.now();
+    await new Promise(r => setTimeout(r, 600));
+    while (Date.now() - spaWaitStart < 3500) {
+      const ready = await page.evaluate(() => {
+        const href = String(location.href || "");
+        const postHrefRe = /(?:\\/video\\/\\d+|\\/note\\/\\d+|\\/video\\/BV[\\w]+|\\/read\\/cv\\d+|\\/opus\\/\\d+|\\/p\\/\\d+|\\/question\\/\\d+\\/answer\\/\\d+|\\/zvideo\\/\\d+|\\/explore\\/[0-9a-zA-Z]+|\\/discovery\\/item\\/[0-9a-zA-Z]+|\\/status\\/\\d+|\\/originalPost\\/[\\w-]+|\\/watch\\?v=[\\w-]+|\\/shorts\\/[\\w-]+|\\/detail\\/\\d+|\\/ttarticle\\/|mp\\.weixin\\.qq\\.com\\/s)/i;
+        const avatarUrlRe = /(?:avatar|\\/face\\/|head_img|round_head_img|noface|user_avatar|user-avatar|profile_images|v2-[a-z0-9]+_(?:xl|xs|is)\\.)/i;
+        const siteFaviconRe = /(?:\\/favicon(?:-[a-z0-9x]+)?(?:\\.[a-z0-9]+)?$|\\/favicon\\.ico$|apple-touch-icon)/i;
+        const chromeSel = "header,nav,aside,footer,dialog,[role='banner'],[role='navigation'],[role='complementary'],[role='contentinfo']";
+        const normUrl = (raw) => {
+          const s = String(raw || "").trim();
+          if (!s || /^data:/i.test(s) || /^blob:/i.test(s) || /^javascript:/i.test(s)) return "";
+          if (s.startsWith("//")) return "https:" + s;
+          try {
+            const u = new URL(s, href).toString();
+            return /^https?:\\/\\//i.test(u) ? u : "";
+          } catch { return ""; }
+        };
+        const isFavicon = (u) => {
+          try { return siteFaviconRe.test(new URL(u).pathname); } catch { return siteFaviconRe.test(String(u || "").split(/[?#]/)[0]); }
+        };
+        const isAvif = (u, t) => /image\\/avif/i.test(String(t || "")) || /\\.avif(?:[@?#]|$)/i.test(String(u || ""));
+        const pickFirstSrcsetUrl = (raw) => {
+          const s = String(raw || "").trim();
+          if (!s) return "";
+          const parts = s.split(/,(?:\\s+|(?=(?:https?:)?\\/\\/))/);
+          let avifFb = "";
+          for (const part of parts) {
+            const tok = part.trim().split(/\\s+/)[0];
+            if (!tok) continue;
+            const u = normUrl(tok);
+            if (!u) continue;
+            if (!isAvif(u)) return u;
+            if (!avifFb) avifFb = u;
+          }
+          return avifFb;
+        };
+        const resolveImgUrl = (img) => {
+          if (!img) return "";
+          const direct = [
+            normUrl(img.getAttribute("data-src")),
+            normUrl(img.getAttribute("data-original")),
+            normUrl(img.getAttribute("data-lazy-src")),
+            pickFirstSrcsetUrl(img.getAttribute("srcset") || img.getAttribute("data-srcset")),
+          ];
+          for (const u of direct) { if (u) return u; }
+          let picAvif = "";
+          if (img.parentElement && img.parentElement.tagName === "PICTURE") {
+            const sources = img.parentElement.querySelectorAll("source");
+            for (const srcEl of sources) {
+              const u = pickFirstSrcsetUrl(srcEl.getAttribute("srcset") || srcEl.getAttribute("data-srcset"));
+              if (!u) continue;
+              if (!isAvif(u, srcEl.getAttribute("type"))) return u;
+              if (!picAvif) picAvif = u;
+            }
+          }
+          const curSrc = normUrl(img.currentSrc);
+          if (curSrc && !isAvif(curSrc)) return curSrc;
+          const attrSrc = normUrl(img.getAttribute("src"));
+          if (attrSrc && !isAvif(attrSrc)) return attrSrc;
+          return picAvif || curSrc || attrSrc || "";
+        };
+        const hasValidCover = (el) => {
+          if (!el || !el.querySelectorAll) return false;
+          const imgs = el.querySelectorAll("img");
+          for (let i = 0; i < imgs.length && i < 6; i++) {
+            const u = resolveImgUrl(imgs[i]);
+            if (u && !avatarUrlRe.test(u) && !isFavicon(u)) return true;
+          }
+          const sources = el.querySelectorAll("picture source");
+          for (let i = 0; i < sources.length && i < 6; i++) {
+            const u = pickFirstSrcsetUrl(sources[i].getAttribute("srcset") || sources[i].getAttribute("data-srcset"));
+            if (u && !avatarUrlRe.test(u) && !isFavicon(u)) return true;
+          }
+          return false;
+        };
+        const readyHrefs = new Set();
+        const anchors = Array.from(document.querySelectorAll("a[href]")).slice(0, 260);
+        for (const a of anchors) {
+          if (a.closest(chromeSel)) continue;
+          const absHref = normUrl(a.getAttribute("href") || "");
+          if (!absHref || !postHrefRe.test(absHref) || readyHrefs.has(absHref)) continue;
+          let cur = a;
+          for (let d = 0; d < 4 && cur && cur !== document.body; d++) {
+            if (d > 0) {
+              const subSet = new Set();
+              for (const sa of cur.querySelectorAll("a[href]")) {
+                const sh = normUrl(sa.getAttribute("href") || "");
+                if (sh && postHrefRe.test(sh)) { subSet.add(sh); if (subSet.size >= 3) break; }
+              }
+              if (subSet.size >= 3) break;
+            }
+            if (hasValidCover(cur)) {
+              readyHrefs.add(absHref);
+              break;
+            }
+            cur = cur.parentElement;
+          }
+          if (readyHrefs.size >= 3) return true;
+        }
+        return false;
+      }).catch(() => false);
+      if (ready) break;
+      const remaining = 3500 - (Date.now() - spaWaitStart);
+      if (remaining <= 0) break;
+      await new Promise(r => setTimeout(r, Math.min(250, remaining)));
+    }
 
     const snap = await page.evaluate(() => {
       const href = String(location.href || "");
@@ -1050,6 +1279,56 @@ try {
         } catch {
           return "";
         }
+      };
+
+      const siteFaviconRe = /(?:\\/favicon(?:-[a-z0-9x]+)?(?:\\.[a-z0-9]+)?$|\\/favicon\\.ico$|apple-touch-icon)/i;
+      const isSiteFavicon = (u) => {
+        const n = normUrl(u);
+        if (!n) return false;
+        try { return siteFaviconRe.test(new URL(n).pathname); } catch { return siteFaviconRe.test(n.split(/[?#]/)[0]); }
+      };
+      const isAvifUrl = (u, mime) => /image\\/avif/i.test(String(mime || "")) || /\\.avif(?:[@?#]|$)/i.test(String(u || ""));
+      const pickFirstSrcsetUrl = (raw) => {
+        const s = String(raw || "").trim();
+        if (!s) return "";
+        const parts = s.split(/,(?:\\s+|(?=(?:https?:)?\\/\\/))/);
+        let avifFallback = "";
+        for (const part of parts) {
+          const tok = part.trim().split(/\\s+/)[0];
+          if (!tok) continue;
+          const u = normUrl(tok);
+          if (!u) continue;
+          if (!isAvifUrl(u)) return u;
+          if (!avifFallback) avifFallback = u;
+        }
+        return avifFallback;
+      };
+      const resolveImgUrl = (img) => {
+        if (!img) return "";
+        const candidates = [
+          normUrl(img.getAttribute("data-src")),
+          normUrl(img.getAttribute("data-original")),
+          normUrl(img.getAttribute("data-lazy-src")),
+          pickFirstSrcsetUrl(img.getAttribute("srcset") || img.getAttribute("data-srcset")),
+        ];
+        for (const u of candidates) {
+          if (u) return u;
+        }
+        let picAvif = "";
+        if (img.parentElement && img.parentElement.tagName === "PICTURE") {
+          const sources = img.parentElement.querySelectorAll("source");
+          for (const srcEl of sources) {
+            const u = pickFirstSrcsetUrl(srcEl.getAttribute("srcset") || srcEl.getAttribute("data-srcset"));
+            if (!u) continue;
+            if (!isAvifUrl(u, srcEl.getAttribute("type"))) return u;
+            if (!picAvif) picAvif = u;
+          }
+        }
+        const curSrc = normUrl(img.currentSrc);
+        if (curSrc && !isAvifUrl(curSrc)) return curSrc;
+        const attrSrc = normUrl(img.getAttribute("src"));
+        if (attrSrc && !isAvifUrl(attrSrc)) return attrSrc;
+        return picAvif || curSrc || attrSrc || "";
       };
 
       const metaVal = (attr, val) => {
@@ -1159,8 +1438,8 @@ try {
         const imgs = container.querySelectorAll("img");
         for (let i = 0; i < imgs.length && i < 8; i++) {
           const img = imgs[i];
-          const src = normUrl(img.currentSrc || img.getAttribute("src") || img.getAttribute("data-src") || img.getAttribute("data-original") || "");
-          if (!src || avatarUrlRe.test(src)) continue;
+          const src = resolveImgUrl(img);
+          if (!src || avatarUrlRe.test(src) || isSiteFavicon(src)) continue;
           const r = img.getBoundingClientRect();
           const w = r.width || img.naturalWidth || 0;
           const h = r.height || img.naturalHeight || 0;
@@ -1172,6 +1451,19 @@ try {
           }
         }
         if (bestUrl) return bestUrl;
+        // Fallback: <picture><source srcset> without a resolved <img>
+        const pictures = container.querySelectorAll("picture");
+        for (let i = 0; i < pictures.length && i < 4; i++) {
+          const pic = pictures[i];
+          let picAvif = "";
+          for (const srcEl of pic.querySelectorAll("source")) {
+            const u = pickFirstSrcsetUrl(srcEl.getAttribute("srcset") || srcEl.getAttribute("data-srcset"));
+            if (!u || avatarUrlRe.test(u) || isSiteFavicon(u)) continue;
+            if (!isAvifUrl(u, srcEl.getAttribute("type"))) return u;
+            if (!picAvif) picAvif = u;
+          }
+          if (picAvif) return picAvif;
+        }
         // Fallback: background-image cover on non-tiny descendant elements
         const styled = container.querySelectorAll("[style*='background']");
         for (let i = 0; i < styled.length && i < 6; i++) {
@@ -1180,7 +1472,7 @@ try {
           const m = bg.match(/url\\(["']?([^"')]+)["']?\\)/i);
           if (!m || !m[1]) continue;
           const src = normUrl(m[1]);
-          if (!src || avatarUrlRe.test(src)) continue;
+          if (!src || avatarUrlRe.test(src) || isSiteFavicon(src)) continue;
           const r = el.getBoundingClientRect();
           if ((r.width === 0 && r.height === 0) || (r.width >= 70 && r.height >= 45)) {
             return src;
@@ -1278,10 +1570,17 @@ try {
         if (!text && !nearbyText && !imgUrl) continue;
 
         const existing = linkByHref.get(absHref);
+        const isPureStatsText = (t) => !t || t.length < 4 || /^(?:(?:[▷▶♡♥❤👍]?\\s*[\\d.,]+\\s*(?:亿|万|w|k|m)?\\+?|\\d{1,2}:\\d{2}(?::\\d{2})?)(?:\\s+|$))+$/i.test(t);
         if (existing) {
           // Merge sibling anchors pointing to the same post (e.g. cover <a> + title <a>)
-          if ((!existing.text || existing.text.length < 4) && text.length >= 4) existing.text = text;
-          if (nearbyText.length > existing.nearbyText.length) existing.nearbyText = nearbyText.slice(0, 360);
+          if (isPureStatsText(existing.text) && !isPureStatsText(text)) existing.text = text;
+          if (nearbyText && !existing.nearbyText.includes(nearbyText)) {
+            if (nearbyText.includes(existing.nearbyText)) {
+              existing.nearbyText = nearbyText.slice(0, 360);
+            } else {
+              existing.nearbyText = (existing.nearbyText + "\\n" + nearbyText).trim().slice(0, 360);
+            }
+          }
           if (!existing.imgUrl && imgUrl) existing.imgUrl = imgUrl.slice(0, 1000);
           if (!existing.groupKey && groupCtx.groupKey) {
             existing.groupKey = groupCtx.groupKey;
@@ -1301,14 +1600,14 @@ try {
         links.push(entry);
       }
 
-      // Generic dimensioned image candidates (ALWAYS normalized to https://)
+      // Generic dimensioned image candidates (ALWAYS normalized to https://, resolving lazy attrs & <picture><source>)
       const imageCandidates = [];
       const seenImg = new Set();
       const imgs = Array.from(document.querySelectorAll("img")).slice(0, 180);
       for (const img of imgs) {
         if (imageCandidates.length >= 50) break;
-        const src = normUrl(img.currentSrc || img.getAttribute("src") || img.getAttribute("data-src") || img.getAttribute("data-original") || "");
-        if (!src || seenImg.has(src)) continue;
+        const src = resolveImgUrl(img);
+        if (!src || isSiteFavicon(src) || seenImg.has(src)) continue;
         const rect = img.getBoundingClientRect();
         const width = Math.round(rect.width || img.naturalWidth || 0);
         const height = Math.round(rect.height || img.naturalHeight || 0);
@@ -1397,6 +1696,77 @@ async function captureEgoPageSnapshot(
 }
 
 // ── Generic Read-Only Page Snapshotter (Path 2: Polite Fetch HTML Fallback) ─
+
+function extractHtmlAttr(attrs: string, attrName: string): string {
+  const esc = attrName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const m = attrs.match(new RegExp(`(?:^|\\s)${esc}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i'))
+  return m ? decodeHtmlEntities(m[1] ?? m[2] ?? '').trim() : ''
+}
+
+function resolveHtmlPictureSources(pictureInnerHtml: string, baseUrl: string): {nonAvif: string, avif: string} {
+  let nonAvif = ''
+  let avif = ''
+  const sourceRe = /<source\b([^>]*)>/gi
+  let sm: RegExpExecArray | null
+  while ((sm = sourceRe.exec(pictureInnerHtml)) !== null) {
+    const sAttrs = sm[1] || ''
+    const sType = extractHtmlAttr(sAttrs, 'type')
+    const sSrcset = extractHtmlAttr(sAttrs, 'srcset') || extractHtmlAttr(sAttrs, 'data-srcset')
+    const u = pickFirstSrcsetUrl(sSrcset, baseUrl)
+    if (!u) continue
+    if (!isAvifImageUrl(u, sType)) {
+      if (!nonAvif) nonAvif = u
+    } else if (!avif) {
+      avif = u
+    }
+  }
+  return {nonAvif, avif}
+}
+
+function resolveHtmlImgUrl(attrs: string, baseUrl: string, pictureInnerHtml = ''): string {
+  const directCandidates = [
+    normalizeImageUrl(extractHtmlAttr(attrs, 'data-src'), baseUrl),
+    normalizeImageUrl(extractHtmlAttr(attrs, 'data-original'), baseUrl),
+    normalizeImageUrl(extractHtmlAttr(attrs, 'data-lazy-src'), baseUrl),
+    pickFirstSrcsetUrl(extractHtmlAttr(attrs, 'srcset') || extractHtmlAttr(attrs, 'data-srcset'), baseUrl),
+  ]
+  for (const u of directCandidates) {
+    if (u) return u
+  }
+  const pic = pictureInnerHtml ? resolveHtmlPictureSources(pictureInnerHtml, baseUrl) : {nonAvif: '', avif: ''}
+  if (pic.nonAvif) return pic.nonAvif
+  const attrSrc = normalizeImageUrl(extractHtmlAttr(attrs, 'src'), baseUrl)
+  if (attrSrc && !isAvifImageUrl(attrSrc)) return attrSrc
+  return pic.avif || attrSrc || ''
+}
+
+function extractFirstImageFromHtmlFragment(
+  fragment: string,
+  baseUrl: string,
+  opts: {skipAvatar?: boolean} = {},
+): string {
+  if (!fragment) return ''
+  const mediaRe = /<picture\b[^>]*>([\s\S]*?)<\/picture>|<img\b([^>]*)>/gi
+  let m: RegExpExecArray | null
+  while ((m = mediaRe.exec(fragment)) !== null) {
+    let url = ''
+    if (m[1] !== undefined) {
+      const innerImgAttrs = m[1].match(/<img\b([^>]*)>/i)?.[1] || ''
+      if (innerImgAttrs) {
+        url = resolveHtmlImgUrl(innerImgAttrs, baseUrl, m[1])
+      } else {
+        const pic = resolveHtmlPictureSources(m[1], baseUrl)
+        url = pic.nonAvif || pic.avif
+      }
+    } else if (m[2] !== undefined) {
+      url = resolveHtmlImgUrl(m[2], baseUrl)
+    }
+    if (!url || isSiteFaviconUrl(url)) continue
+    if (opts.skipAvatar && AVATAR_URL_PATTERN.test(url)) continue
+    return url
+  }
+  return ''
+}
 
 async function fetchGenericHtmlSnapshot(route: ExtractChannelRoute): Promise<PageSnapshot> {
   try {
@@ -1529,12 +1899,12 @@ async function fetchGenericHtmlSnapshot(route: ExtractChannelRoute): Promise<Pag
       const absHref = normalizeImageUrl(decodeHtmlEntities(aMatch[1] || ''), finalUrl)
       if (!absHref) continue
       const text = stripTagsToText(aMatch[2] || '').slice(0, 200)
-      const beforeRaw = mainLinksHtml.slice(Math.max(0, aMatch.index - 180), aMatch.index)
+      const beforeRaw = mainLinksHtml.slice(Math.max(0, aMatch.index - 480), aMatch.index)
         .replace(/^[^<>]*>/, '')
         .replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, '\n')
         .replace(/^[\s\S]*?<\/a>/i, '\n')
         .replace(/<a\b[^>]*>[\s\S]*$/i, '\n')
-      const afterRaw = mainLinksHtml.slice(aMatch.index + aMatch[0].length, Math.min(mainLinksHtml.length, aMatch.index + aMatch[0].length + 220))
+      const afterRaw = mainLinksHtml.slice(aMatch.index + aMatch[0].length, Math.min(mainLinksHtml.length, aMatch.index + aMatch[0].length + 360))
         .replace(/<[^<>]*$/, '')
         .replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, '\n')
         .replace(/^[\s\S]*?<\/a>/i, '\n')
@@ -1548,18 +1918,21 @@ async function fetchGenericHtmlSnapshot(route: ExtractChannelRoute): Promise<Pag
         .filter(Boolean)
         .join('\n')
         .slice(0, 320)
-      const innerImg = aMatch[2]?.match(/<img[^>]+(?:src|data-src|data-original)=["']([^"']+)["']/i)?.[1]
-      const nearbyImg = !innerImg
-        ? (`${beforeRaw} ${afterRaw}`.match(/<img[^>]+(?:src|data-src|data-original)=["']([^"']+)["']/i)?.[1] || '')
-        : ''
-      let imgUrl = normalizeImageUrl(decodeHtmlEntities(innerImg || nearbyImg || ''), finalUrl)
-      if (imgUrl && AVATAR_URL_PATTERN.test(imgUrl)) imgUrl = ''
+      const imgUrl =
+        extractFirstImageFromHtmlFragment(aMatch[2] || '', finalUrl, {skipAvatar: true}) ||
+        extractFirstImageFromHtmlFragment(`${beforeRaw} ${afterRaw}`, finalUrl, {skipAvatar: true})
       if (!text && !nearbyText && !imgUrl) continue
 
       const existing = linkByHref.get(absHref)
       if (existing) {
-        if ((!existing.text || existing.text.length < 4) && text.length >= 4) existing.text = text
-        if (nearbyText.length > existing.nearbyText.length) existing.nearbyText = nearbyText
+        if ((!existing.text || isPseudoPostTitle(existing.text)) && text && !isPseudoPostTitle(text)) existing.text = text
+        if (nearbyText && !existing.nearbyText.includes(nearbyText)) {
+          if (nearbyText.includes(existing.nearbyText)) {
+            existing.nearbyText = nearbyText.slice(0, 360)
+          } else {
+            existing.nearbyText = `${existing.nearbyText}\n${nearbyText}`.trim().slice(0, 360)
+          }
+        }
         if (!existing.imgUrl && imgUrl) existing.imgUrl = imgUrl.slice(0, 1000)
         continue
       }
@@ -1589,24 +1962,25 @@ async function fetchGenericHtmlSnapshot(route: ExtractChannelRoute): Promise<Pag
       }
     }
 
-    // Generic <img> candidates (normalized to https://)
+    // Generic <img> & <picture><source srcset> candidates (normalized to https://, skipping lazy placeholders & site favicons)
     const imageCandidates: SnapshotImageCandidate[] = []
     const seenImg = new Set<string>()
-    const imgRe = /<img\b([^>]*)>/gi
+    const mediaTagRe = /<picture\b[^>]*>([\s\S]*?)<\/picture>|<img\b([^>]*)>/gi
     let imgMatch: RegExpExecArray | null
     const topThreshold = Math.max(4000, Math.floor(html.length * 0.3))
     let scannedImgs = 0
-    while ((imgMatch = imgRe.exec(html)) !== null && imageCandidates.length < 50 && scannedImgs < 300) {
+    while ((imgMatch = mediaTagRe.exec(html)) !== null && imageCandidates.length < 50 && scannedImgs < 300) {
       scannedImgs++
-      const attrs = imgMatch[1] || ''
-      const rawSrc =
-        attrs.match(/\bsrc=["']([^"']+)["']/i)?.[1] ||
-        attrs.match(/\bdata-src=["']([^"']+)["']/i)?.[1] ||
-        attrs.match(/\bdata-original=["']([^"']+)["']/i)?.[1] ||
-        ''
-      const norm = normalizeImageUrl(decodeHtmlEntities(rawSrc), finalUrl)
-      if (!norm || seenImg.has(norm)) continue
-      const alt = decodeHtmlEntities(attrs.match(/\balt=["']([^"']*)["']/i)?.[1] || '').trim().slice(0, 120)
+      const pictureInner = imgMatch[1] ?? ''
+      const attrs = pictureInner ? (pictureInner.match(/<img\b([^>]*)>/i)?.[1] || '') : (imgMatch[2] || '')
+      const norm = attrs
+        ? resolveHtmlImgUrl(attrs, finalUrl, pictureInner)
+        : (() => {
+            const pic = resolveHtmlPictureSources(pictureInner, finalUrl)
+            return pic.nonAvif || pic.avif
+          })()
+      if (!norm || isSiteFaviconUrl(norm) || seenImg.has(norm)) continue
+      const alt = extractHtmlAttr(attrs, 'alt').slice(0, 120)
       const width = Number(attrs.match(/\bwidth=["']?(\d+)/i)?.[1] || 0) || 0
       const height = Number(attrs.match(/\bheight=["']?(\d+)/i)?.[1] || 0) || 0
       if (width > 0 && height > 0 && width < 24 && height < 24) continue
@@ -1748,11 +2122,12 @@ async function runAiSemanticExtraction(
     '强制规则（必须严格遵守）：',
     '1. displayName 绝不能是平台品牌名或站名（如 抖音、知乎、哔哩哔哩、B站、小红书、微博、微信公众平台、即刻、YouTube、X）。如果页面 title/meta.ogDescription/meta.description/visibleText 中出现真实创作者昵称（例如 "徐宿。徐宿的抖音主页..." -> "徐宿"），必须抽取真实创作者昵称。',
     '2. previewPosts 中的 title 绝不能是视频时长（如 03:56、12:08）、发布/编辑时间戳（如 发布于2024-12-12 11:12、2024-12-12）、纯数字指标或导航按钮（如 首页、动态、投稿、合集、全部）。若 linkCandidates.text 是时长或日期，请结合 nearbyText 还原真实作品标题；若无法还原真实标题则丢弃该条。',
-    '3. avatarUrl 必须从 imageCandidates（优先 nearTop=true 的小图/方形头像或明确头像链接）或 meta.ogImage 中选取真实作者头像，并确保以 https:// 开头。',
+    '3. avatarUrl 必须从 imageCandidates（优先 nearTop=true 的小图/方形头像或明确头像链接）或 meta.ogImage 中选取真实作者头像，并确保以 https:// 开头；绝不能选取站点 favicon（如 favicon.ico、apple-touch-icon）。',
     '4. 绝不能把作者头像 URL 放进任何 post.coverUrl 中！若某篇作品是纯文字内容（例如知乎回答、无封面的文章/动态），其 coverUrl 必须为空字符串 ""。',
     '5. 将中文/英文简写数字（如 1.8万、3.2k）准确转换为整数；找不到数字填 null（previewPosts 内部找不到的指标填 0）。最多返回 20 篇首屏真实作品。',
     '6. 同作者一致性过滤（Author Coherence）：提取主页作品时，只保留真正由该主页创作者（与 displayName、简介及内容领域一致）发布的原创作品；严格剔除平台推荐流、猜你喜欢、相关推荐、侧边栏广告或与该创作者主题明显无关的他者热门视频（例如知识/创作类创作者主页下方混入的无关本地探店或娱乐推荐视频）。',
     '7. 前置互动数剥离（Leading Metric Stripping）：若锚点或卡片文本开头粘连了点赞/互动数字和真实标题（如 "2990 表达能力 99% 跟表达频次相关..."、"5782 定量思维：..."、"1.4万 建立个人知识体系..."），必须剥离前置数字只保留干净的真实 title，并在该条 likes 为 0 时将该数字整数赋值给 likes（如 1.4万 -> 14000）；注意不要误删正常标题中的年份（如 "2025 ..."）或序号量词（如 "10 个..."）。',
+    '8. 视频卡片裸播放量识别：视频卡片中紧邻时长（如 03:56、12:08）的裸数字计数（如 1.2万、4320）通常是播放量 views（其次是弹幕/评论数），应提取到 views 而非留 0。',
   ].join('\n')
 
   const routeOverride = curSettings?.provider
@@ -1793,7 +2168,7 @@ async function runAiSemanticExtraction(
     }
     if (typeof parsed.avatarUrl === 'string' && parsed.avatarUrl.trim()) {
       const normAvatar = normalizeImageUrl(parsed.avatarUrl, snapshot.url || route.normalizedUrl)
-      if (normAvatar) out.avatarUrl = normAvatar
+      if (normAvatar && !isSiteFaviconUrl(normAvatar)) out.avatarUrl = normAvatar
     }
     const f = parseMetricNumber(parsed.followers)
     const p = parseMetricNumber(parsed.totalPosts)
@@ -1868,7 +2243,7 @@ function extractDeterministicFromSnapshot(
     if (!rawDisplayName && (node.type === 'Person' || node.type === 'ProfilePage') && node.name) {
       rawDisplayName = node.name
     }
-    if (!avatarUrl && node.image) avatarUrl = node.image
+    if (!avatarUrl && node.image && !isSiteFaviconUrl(node.image)) avatarUrl = node.image
     if (!bio && node.description) bio = node.description
   }
 
@@ -2048,7 +2423,11 @@ export async function extractChannelFromUrl(opts: ExtractChannelOptions): Promis
   }
 
   // Step 4: Merge (AI-First takes precedence when valid) + Post-Extraction Hygiene Guard
-  const mergedAvatarUrl = normalizeImageUrl(aiData?.avatarUrl || fallback.avatarUrl || '', baseUrl)
+  const rawAiAvatar = normalizeImageUrl(aiData?.avatarUrl || '', baseUrl)
+  const rawFallbackAvatar = normalizeImageUrl(fallback.avatarUrl || '', baseUrl)
+  const mergedAvatarUrl =
+    (rawAiAvatar && !isSiteFaviconUrl(rawAiAvatar) ? rawAiAvatar : '') ||
+    (rawFallbackAvatar && !isSiteFaviconUrl(rawFallbackAvatar) ? rawFallbackAvatar : '')
 
   const aiCleanName = aiData?.displayName
     ? cleanCreatorDisplayName(aiData.displayName, route.platformId, {
@@ -2150,7 +2529,7 @@ export async function cacheAvatarLocally(opts: {
   accountKey: string
 }): Promise<string> {
   const normalizedAvatar = normalizeImageUrl(opts.avatarUrl, opts.pageUrl)
-  if (!normalizedAvatar || !opts.dataDir) return ''
+  if (!normalizedAvatar || isSiteFaviconUrl(normalizedAvatar) || !opts.dataDir) return ''
 
   let avatarParsed: URL
   try {

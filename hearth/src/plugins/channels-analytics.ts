@@ -7,6 +7,7 @@ import {
   cacheAvatarLocally,
   extractChannelFromUrl,
   isGenericPlatformBrandName,
+  isSiteFaviconUrl,
   normalizeImageUrl,
   parseMetricNumber,
   sanitizeExtractedPosts,
@@ -869,8 +870,10 @@ export const channelsAnalyticsPlugin = {
 
             let nextLoginStatus: AccountLoginStatus = acct.loginStatus
             let nextDisplayName = acct.displayName
-            let nextAvatarUrl = normalizeImageUrl(acct.avatarUrl) || acct.avatarUrl
-            let nextAvatarLocalPath = acct.avatarLocalPath || ''
+            const initialAvatar = normalizeImageUrl(acct.avatarUrl) || acct.avatarUrl
+            const hadFaviconAvatar = isSiteFaviconUrl(initialAvatar)
+            let nextAvatarUrl = hadFaviconAvatar ? '' : initialAvatar
+            let nextAvatarLocalPath = hadFaviconAvatar ? '' : (acct.avatarLocalPath || '')
             let nextNotes = acct.notes
             let remoteMetrics: {
               followers?: number
@@ -922,8 +925,9 @@ export const channelsAnalyticsPlugin = {
                   if (extracted.displayName && isGenericPlatformBrandName(nextDisplayName) && !isGenericPlatformBrandName(extracted.displayName)) {
                     nextDisplayName = extracted.displayName
                   }
-                  if (extracted.avatarUrl && (!nextAvatarUrl || extracted.avatarUrl !== nextAvatarUrl)) {
+                  if (extracted.avatarUrl && !isSiteFaviconUrl(extracted.avatarUrl) && (!nextAvatarUrl || extracted.avatarUrl !== nextAvatarUrl)) {
                     nextAvatarUrl = extracted.avatarUrl
+                    nextAvatarLocalPath = ''
                   }
                   if (!nextNotes && extracted.bio) nextNotes = extracted.bio
 
@@ -1114,11 +1118,17 @@ export const channelsAnalyticsPlugin = {
 
     m('media.account.save', async p => {
       const input = {...(p || {})}
-      if (input.avatarUrl) {
-        input.avatarUrl = normalizeImageUrl(input.avatarUrl) || input.avatarUrl
+      if (input.avatarUrl !== undefined) {
+        const normAv = normalizeImageUrl(input.avatarUrl) || String(input.avatarUrl || '').trim()
+        if (isSiteFaviconUrl(normAv)) {
+          input.avatarUrl = ''
+          input.avatarLocalPath = ''
+        } else {
+          input.avatarUrl = normAv
+        }
       }
       let saved = ledger.saveAccount(input)
-      if (saved.avatarUrl && !saved.avatarLocalPath && (await isMediaCollectionAllowed())) {
+      if (saved.avatarUrl && !isSiteFaviconUrl(saved.avatarUrl) && !saved.avatarLocalPath && (await isMediaCollectionAllowed())) {
         const cached = await cacheAvatarLocally({
           avatarUrl: saved.avatarUrl,
           pageUrl: saved.homeUrl || saved.avatarUrl,
