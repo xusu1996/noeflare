@@ -46,6 +46,14 @@ input, textarea, [contenteditable] { -webkit-user-select: text; user-select: tex
 input::placeholder, textarea::placeholder { color: var(--faint); }
 ::selection { background: var(--point-border); }
 
+/* Electron desktop baseline: interactive controls, modals, dialogs, popovers & reader overlays are never draggable */
+button, a, input, select, textarea, [role="button"],
+[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"],
+dialog, [data-nf-dialog-open="true"], [data-radix-popper-content-wrapper],
+.nf-radix-dialog, .nf-reader {
+  -webkit-app-region: no-drag;
+}
+
 .primary, .soft {
   display: inline-flex;
   align-items: center;

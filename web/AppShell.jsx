@@ -58,6 +58,7 @@ import { useWorkbenchShortcuts } from './useWorkbenchShortcuts.js'
 const DEFAULT_PARTNER_TABS = []
 
 export function AppShell() {
+  const noeConnected = useWorkbenchSelector(() => !!noe.connected)
   const hasRealSpace = useWorkbenchSelector(() => !!(noe.connected && noe.space?.id))
   const currentSpaceId = useWorkbenchSelector(() => noe.space?.id || 'local')
   const spaceCount = useWorkbenchSelector(() => noe.spaces?.length || 0)
@@ -1180,7 +1181,44 @@ export function AppShell() {
   }, [createWorkPage])
 
   const needAccount = !activeAccountId
-  const needWorkspace = !needAccount && hasRealSpace === false && noe.connected && spaceCount === 0
+  const [defaultSpaceError, setDefaultSpaceError] = useState('')
+  const defaultSpaceInitRef = useRef(false)
+  const appMountedRef = useRef(true)
+
+  useEffect(() => {
+    appMountedRef.current = true
+    return () => { appMountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    const isSmoke = typeof location !== 'undefined' && location.search.includes('smoke=1')
+    if (isSmoke || needAccount || !noeConnected) return
+    if (hasRealSpace || spaceCount > 0) {
+      defaultSpaceInitRef.current = false
+      setDefaultSpaceError('')
+      return
+    }
+    if (defaultSpaceInitRef.current) return
+    defaultSpaceInitRef.current = true
+    ;(async () => {
+      try {
+        const def = await noe.ensureDefaultSpace?.()
+        if (!appMountedRef.current) return
+        if (def?.id) {
+          await noe.selectSpace?.(def.id)
+          if (appMountedRef.current) setDefaultSpaceError('')
+        } else {
+          setDefaultSpaceError('无法自动初始化默认作品库目录（文稿/Susie），请检查磁盘访问权限或手动选择文件夹。')
+        }
+      } catch (e) {
+        if (appMountedRef.current) {
+          setDefaultSpaceError(e?.message || '无法自动初始化默认作品库目录（文稿/Susie），请检查磁盘访问权限或手动选择文件夹。')
+        }
+      }
+    })()
+  }, [needAccount, noeConnected, hasRealSpace, spaceCount])
+
+  const needWorkspaceFallback = !needAccount && noeConnected && hasRealSpace === false && spaceCount === 0 && !!defaultSpaceError
   const showFloatComposer = mode === 'work' && !!activeWork.workId && !overviewOpen && !zenMode && !sessionSheetOpen && !floatBarHidden
 
   const galleryContent = (() => {
@@ -1613,12 +1651,17 @@ export function AppShell() {
           <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} onExecute={handleExecuteCommand} />
         </ErrorBoundary>
 
-        {(needAccount || needWorkspace) && (
+        {(needAccount || needWorkspaceFallback) && (
           <ErrorBoundary name="新手引导与登录">
             <OnboardingGate
-              step={needAccount ? 'account' : 'workspace'}
+              step={needAccount ? 'account' : 'workspace-error'}
               account={activeAccount}
-              onWorkspaceMounted={() => openPartner('noe')}
+              workspaceError={defaultSpaceError}
+              onWorkspaceMounted={() => {
+                setDefaultSpaceError('')
+                defaultSpaceInitRef.current = false
+                openPartner('noe')
+              }}
             />
           </ErrorBoundary>
         )}

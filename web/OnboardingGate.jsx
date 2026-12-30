@@ -1,11 +1,10 @@
 import React, { useEffect, useState } from 'react'
-import { FolderOpen, LogOut, Trash2, Check, Cloud, UserPlus } from 'lucide-react'
+import { FolderOpen, Trash2, Check, Cloud, UserPlus, RotateCw } from 'lucide-react'
 import { desk as d } from './services/desk.js'
 import { notifyWorkbench } from './workbench/store.js'
 import { noe } from './hearth.js'
 import { run, toast, dialog } from './ui.js'
 import { BrandMark } from './BrandMark.jsx'
-import { fileManagerName, fileManagerShort } from './platform.js'
 import { SegmentedControl } from './Primitives.jsx'
 
 export const AVATAR_PALETTE = [
@@ -24,11 +23,11 @@ export function getActiveAccount(prefs = d.prefs) {
 }
 
 /**
- * Local-first Account Sign-In & Guided Workspace Picker (Cindy / DeepSeek Harness inspired).
- * - Step 1: Create or choose a local creator account (extensible to cloud sync later).
- * - Step 2: Mandatory user-chosen workspace folder on disk (no silent hidden auto-creation).
+ * Local-first Account Sign-In & Default Workspace Auto-Initialization.
+ * - Single-step account sign-in/creation automatically readies `~/Documents/Susie` via `noe.ensureDefaultSpace()`.
+ * - Only renders a minimal fallback error recovery prompt (`step === 'workspace-error'`) if disk initialization fails.
  */
-export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMounted }) {
+export function OnboardingGate({ step, account, workspaceError = '', onAccountChange, onWorkspaceMounted }) {
   const [authMode, setAuthMode] = useState('local') // 'local' | 'cloud'
   const [accounts, setAccounts] = useState(() => (Array.isArray(d.prefs?.accounts) ? d.prefs.accounts : []))
   const [showCreateForm, setShowCreateForm] = useState(() => !(Array.isArray(d.prefs?.accounts) && d.prefs.accounts.length > 0))
@@ -51,10 +50,23 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
     onAccountChange?.()
   }
 
+  async function prepareDefaultSpace() {
+    const isSmoke = typeof location !== 'undefined' && location.search.includes('smoke=1')
+    if (!isSmoke && noe.connected && (noe.spaces?.length || 0) === 0) {
+      try {
+        const def = await noe.ensureDefaultSpace?.()
+        if (def?.id) await noe.selectSpace?.(def.id)
+      } catch {
+        // Persistent filesystem errors are surfaced by AppShell's minimal fallback prompt
+      }
+    }
+  }
+
   async function signInLocal(acc) {
     if (busy) return
     setBusy(true); setErr('')
     try {
+      await prepareDefaultSpace()
       await persistPrefs({
         activeAccountId: acc.id,
         displayName: acc.displayName,
@@ -77,6 +89,7 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
     if (busy) return
     setBusy(true); setErr('')
     try {
+      await prepareDefaultSpace()
       const acc = {
         id: 'acc-' + (crypto.randomUUID?.() || Math.random().toString(36).slice(2, 10)),
         displayName: cleanName.slice(0, 24),
@@ -95,11 +108,6 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
       })
       setDisplayName('')
       setHandle('')
-      const isSmoke = typeof location !== 'undefined' && location.search.includes('smoke=1')
-      if (!isSmoke && noe.connected && noe.spaces.length === 0) {
-        const def = await noe.ensureDefaultSpace?.()
-        if (def?.id) await noe.selectSpace(def.id)
-      }
     } catch (error) {
       setErr(error?.message || '创建账号失败')
     } finally {
@@ -120,10 +128,6 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
     toast('已移除账号')
   }
 
-  async function switchAccount() {
-    await persistPrefs({ activeAccountId: null })
-  }
-
   async function pickWorkspace() {
     if (busy) return
     setBusy(true); setErr('')
@@ -137,75 +141,68 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
     }
   }
 
-  async function useDefaultSpace() {
+  async function retryDefaultSpace() {
     if (busy) return
     setBusy(true); setErr('')
     try {
-      const mounted = await noe.mountDefaultSpace()
-      if (mounted) onWorkspaceMounted?.(mounted)
+      const def = await noe.ensureDefaultSpace?.()
+      if (def?.id) {
+        await noe.selectSpace?.(def.id)
+        onWorkspaceMounted?.(def)
+      } else {
+        setErr('仍无法访问默认作品库目录（文稿/Susie），请检查系统权限或手动选择文件夹')
+      }
     } catch (error) {
-      setErr(error?.message || '未能初始化默认资料空间')
+      setErr(error?.message || '未能初始化默认作品库目录')
     } finally {
       setBusy(false)
     }
   }
 
-  if (step === 'workspace') {
+  if (step === 'workspace-error') {
     const color = account?.avatarColor || d.prefs?.avatarColor || AVATAR_PALETTE[0]
     const name = account?.displayName || d.prefs?.displayName || '创作者'
     return (
-      <div className="nf-onboard-backdrop" role="dialog" aria-modal="true" aria-label="选择创作工作空间">
+      <div className="nf-onboard-backdrop" role="dialog" aria-modal="true" aria-label="默认作品库初始化失败">
         <div className="nf-onboard-card">
           <div className="nf-onboard-top">
             <div className="nf-onboard-user">
               <span className="nf-onboard-avatar" style={{ background: color }}>{name.slice(0, 1)}</span>
               <div>
-                <strong>你好，{name}</strong>
-                <small>第 2 步 · 绑定作品库文件夹</small>
+                <strong>{name}</strong>
+                <small>默认作品库需要磁盘权限</small>
               </div>
             </div>
-            <button type="button" className="nf-onboard-link" onClick={() => run(switchAccount)}>
-              <LogOut size={13} />
-              <span>切换账号</span>
-            </button>
           </div>
 
           <div className="nf-onboard-hero compact">
-            <h2>绑定你的作品库文件夹</h2>
-            <p>定稿成品将保存在这个真实文件夹中，随时可用 {fileManagerName} 或其他编辑器打开；未定稿的临时草稿与过程对话由「创作区」自动托管，不会污染你的目录。</p>
+            <h2>无法自动初始化默认作品库</h2>
+            <p>Susie 在准备默认目录（文稿/Susie）时遇到磁盘权限或路径错误。你可以重试初始化，或手动指定一个已有文件夹。</p>
           </div>
 
-          {err && <div className="nf-onboard-err" role="alert">{err}</div>}
+          {(err || workspaceError) && (
+            <div className="nf-onboard-err" role="alert">{err || workspaceError}</div>
+          )}
 
-          <div className="nf-onboard-choices">
+          <div className="nf-onboard-submit-row">
             <button
               type="button"
-              className="nf-onboard-choice"
+              className="primary nf-onboard-submit"
               disabled={busy}
-              onClick={useDefaultSpace}
+              onClick={retryDefaultSpace}
             >
-              <span className="nf-onboard-choice-ico accent"><Check size={20} /></span>
-              <span className="nf-onboard-choice-meta">
-                <strong>使用默认作品库文件夹（推荐）</strong>
-                <small>在「文稿/Susie」一键开始，不污染桌面；随时可在作品库里新增或更换文件夹</small>
-              </span>
+              <RotateCw size={14} />
+              <span>{busy ? '正在重试…' : '重试默认目录'}</span>
             </button>
             <button
               type="button"
-              className="nf-onboard-choice"
+              className="soft"
               disabled={busy}
               onClick={pickWorkspace}
             >
-              <span className="nf-onboard-choice-ico"><FolderOpen size={20} /></span>
-              <span className="nf-onboard-choice-meta">
-                <strong>选择已有工作区文件夹…</strong>
-                <small>在系统{fileManagerShort}中直接选取目录（所选即所得，不再套娃建同名子目录）</small>
-              </span>
+              <FolderOpen size={14} />
+              <span>手动选择文件夹…</span>
             </button>
-          </div>
-
-          <div className="nf-onboard-foot">
-            <span>{busy ? '正在等待文件夹选择…' : '数据仅存本地 · 随时可在侧边栏新增或切换多个工作区'}</span>
           </div>
         </div>
       </div>
@@ -213,11 +210,11 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
   }
 
   return (
-    <div className="nf-onboard-backdrop" role="dialog" aria-modal="true" aria-label={`登录 ${d.appInfo?.displayName || 'noeflaretest 0.98'}`}>
+    <div className="nf-onboard-backdrop" role="dialog" aria-modal="true" aria-label={`登录 ${d.appInfo?.displayName || 'Susie'}`}>
       <div className="nf-onboard-card">
         <div className="nf-onboard-hero">
           <BrandMark size={44} variant={d.prefs?.icon || 'core'} className="nf-onboard-logo" />
-          <h1>欢迎来到 {d.appInfo?.displayName || 'noeflaretest 0.98'}</h1>
+          <h1>欢迎来到 {d.appInfo?.displayName || 'Susie'}</h1>
           <p>本地优先的 AI 写作工作台{d.appInfo?.channel === 'test' ? '（隔离测试版）' : ''}</p>
         </div>
 
@@ -328,7 +325,7 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
                     </button>
                   )}
                   <button type="submit" className="primary nf-onboard-submit" disabled={busy || !displayName.trim()}>
-                    进入 {d.appInfo?.brandLabel || 'noeflaretest'}
+                    进入 {d.appInfo?.brandLabel || 'Susie'}
                   </button>
                 </div>
               </form>
@@ -337,7 +334,7 @@ export function OnboardingGate({ step, account, onAccountChange, onWorkspaceMoun
         )}
 
         <div className="nf-onboard-foot">
-          <span>支持多账号切换 · 下一步将由你亲手选择工作区文件夹</span>
+          <span>数据仅存本地 · 支持多账号切换，登录后自动就绪默认作品库</span>
         </div>
       </div>
     </div>

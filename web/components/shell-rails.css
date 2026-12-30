@@ -149,6 +149,7 @@ body.platform-darwin .nf-left-rail {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  -webkit-app-region: no-drag;
 }
 .nf-rail-more-row {
   display: flex;
@@ -250,7 +251,7 @@ body.platform-darwin .nf-left-rail {
 }
 
 /* ---- Secondary Column Headers & Partner Multi-View Roster ---- */
-.nf-dlg-head {
+.nf-sec-head {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -286,7 +287,7 @@ body.platform-darwin .nf-left-rail {
   color: var(--muted);
   flex: none;
 }
-.nf-dlg-head-acts {
+.nf-sec-head-acts {
   margin-left: auto;
   display: flex;
   align-items: center;

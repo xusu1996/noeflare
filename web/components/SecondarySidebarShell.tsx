@@ -53,7 +53,7 @@ export function SecondarySidebarShell({
   const PrimaryIcon = primaryAction?.icon
   return (
     <div className={'nf-sec-shell' + (className ? ` ${className}` : '')}>
-      <div className="nf-dlg-head">
+      <div className="nf-sec-head">
         <div className="nf-dlg-title-row">
           <h2 className="nf-dlg-title">{title}</h2>
           {offline && (
@@ -62,7 +62,7 @@ export function SecondarySidebarShell({
             </span>
           )}
         </div>
-        <div className="nf-dlg-head-acts">
+        <div className="nf-sec-head-acts">
           {primaryAction && PrimaryIcon && (
             <button
               type="button"

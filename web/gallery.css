@@ -2111,7 +2111,7 @@
 .nf-hub-layout.nf-gallery-hub > .nf-hub-nav.is-collapsed {
   display: none;
 }
-.nf-hub-layout.nf-gallery-hub .nf-sec-shell .nf-dlg-head {
+.nf-hub-layout.nf-gallery-hub .nf-sec-shell .nf-sec-head {
   margin-bottom: 0;
 }
 .nf-hub-layout.nf-gallery-hub > .gWrap {
