@@ -281,6 +281,8 @@ export function isPseudoPostTitle(rawTitle: string): boolean {
   if (/^(?:刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)前|昨天|前天)(?:\s+\d{1,2}:\d{2})?$/.test(t)) return true
   // Pure numeric / metric counters
   if (/^[\d.,]+\s*(?:亿|万|w|k|m)?\+?\s*(?:播放|观看|阅读|赞|点赞|赞同|评论|收藏|转发|分享|次|条)?$/i.test(t)) return true
+  // Profile summary stat bars (e.g. "粉丝 2.4万 · 获赞 18.6万 · 作品 56")
+  if (/^(?:(?:粉丝|关注|获赞与收藏|获赞|赞藏|点赞|作品|笔记|投稿|文章|回答|播放|阅读|收藏|互动)[\s:：]*[\d.,]+\s*(?:亿|万|w|k|m)?\+?(?:\s*[·•|｜/、,，]\s*|$))+$/i.test(t)) return true
   // Generic nav buttons
   if (NAV_PSEUDO_TITLES.has(t.toLowerCase())) return true
   return false
@@ -569,7 +571,12 @@ function recoverTitleFromLinkCandidate(link: SnapshotLinkCandidate): string {
   const parts = nearby
     .split(/[\n\r]+|\s{2,}/)
     .map(p => p.replace(/\s+/g, ' ').trim())
-    .filter(p => p.length >= 4 && p.length <= 200 && !isPseudoPostTitle(p))
+    .filter(p =>
+      p.length >= 4 &&
+      p.length <= 200 &&
+      !isPseudoPostTitle(p) &&
+      !/<[a-z/]|"\s*\/?>|\b(?:content|src|href)=["']/i.test(p),
+    )
   if (parts.length > 0) {
     // Prefer the longest descriptive segment that isn't a pure date/counter
     parts.sort((a, b) => b.length - a.length)
@@ -998,20 +1005,39 @@ async function fetchGenericHtmlSnapshot(route: ExtractChannelRoute): Promise<Pag
       }
     }
 
-    // Generic <a href="..."> link candidates
+    // Generic <a href="..."> link candidates (body-only, safe HTML boundaries so sibling links & <meta> tags never bleed into nearbyText)
+    const bodyHtml = html
+      .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, ' ')
+      .replace(/<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
     const links: SnapshotLinkCandidate[] = []
     const seenHref = new Set<string>()
     const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
     let aMatch: RegExpExecArray | null
     let scannedLinks = 0
-    while ((aMatch = anchorRe.exec(html)) !== null && links.length < 120 && scannedLinks < 1000) {
+    while ((aMatch = anchorRe.exec(bodyHtml)) !== null && links.length < 120 && scannedLinks < 1000) {
       scannedLinks++
       const absHref = normalizeImageUrl(decodeHtmlEntities(aMatch[1] || ''), finalUrl)
       if (!absHref || seenHref.has(absHref)) continue
       const text = stripTagsToText(aMatch[2] || '').slice(0, 200)
-      const ctxStart = Math.max(0, aMatch.index - 180)
-      const ctxEnd = Math.min(html.length, aMatch.index + aMatch[0].length + 220)
-      const nearbyText = stripTagsToText(html.slice(ctxStart, ctxEnd)).slice(0, 320)
+      const beforeRaw = bodyHtml.slice(Math.max(0, aMatch.index - 180), aMatch.index)
+        .replace(/^[^<>]*>/, '')
+        .replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, '\n')
+        .replace(/^[\s\S]*?<\/a>/i, '\n')
+        .replace(/<a\b[^>]*>[\s\S]*$/i, '\n')
+      const afterRaw = bodyHtml.slice(aMatch.index + aMatch[0].length, Math.min(bodyHtml.length, aMatch.index + aMatch[0].length + 220))
+        .replace(/<[^<>]*$/, '')
+        .replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, '\n')
+        .replace(/^[\s\S]*?<\/a>/i, '\n')
+        .replace(/<a\b[^>]*>[\s\S]*$/i, '\n')
+      const nearbyChunk = `${beforeRaw}\n${aMatch[2] || ''}\n${afterRaw}`
+        .replace(/<(?:br\s*\/?|\/(?:div|p|li|article|section|h[1-6]|tr|dd|dt))>/gi, '\n')
+        .replace(/<[^>]+>/g, ' ')
+      const nearbyText = decodeHtmlEntities(nearbyChunk)
+        .split(/\r?\n/)
+        .map(line => line.replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .join('\n')
+        .slice(0, 320)
       const innerImg = aMatch[2]?.match(/<img[^>]+(?:src|data-src)=["']([^"']+)["']/i)?.[1]
       const imgUrl = innerImg ? normalizeImageUrl(decodeHtmlEntities(innerImg), finalUrl) : ''
       if (!text && !nearbyText) continue

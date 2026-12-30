@@ -2414,8 +2414,13 @@ rl.on('line', line => {
         '14c 外挂 SQLite 渠道账本（同平台多账号、作品去向绑定、成片封面附件、每日快照与只读同步、Agent 工具及 .md 原文零污染）全部通过'
       )
 
-      // 14d. Magic Single-URL Resolver (`media.account.resolveUrl`) + `channel_posts` upsert/list/local-work-matching + `media.posts.importToCorpus` + cascade delete
+      // 14d. Magic Single-URL Resolver (`media.account.resolveUrl`), AI-First extractor hygiene guards, Douyin `/video/\d+` & name rescue, Referer-aware `cacheAvatarLocally`, `allowMediaCollection` permission gate, `channel_posts` upsert/list/local-work-matching + `media.posts.importToCorpus` + cascade delete
       const http14d = await import('node:http')
+      const validPngBytes14d = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.alloc(64, 0x42),
+      ])
+      let avatarRefererSeen14d = ''
       const mockHtml14d = [
         '<!doctype html><html><head><meta charset="utf-8">',
         '<title>林深见鹿的主页</title>',
@@ -2429,19 +2434,79 @@ rl.on('line', line => {
         '<a href="/p/1002">长文写作的三个反常识规律</a>',
         '</body></html>',
       ].join('')
-      const mockSrv14d = http14d.createServer((_req, res) => {
+      const mockSrv14d = http14d.createServer((req, res) => {
+        const reqUrl = String(req.url || '/')
+        const hostHeader = String(req.headers.host || '127.0.0.1')
+        if (reqUrl.startsWith('/avatar/xusu.png')) {
+          const ref = String(req.headers.referer || '')
+          avatarRefererSeen14d = ref
+          if (!ref.startsWith(`http://${hostHeader}/`)) {
+            res.writeHead(403, {'Content-Type': 'text/plain; charset=utf-8'})
+            res.end('Forbidden: missing Referer')
+            return
+          }
+          res.writeHead(200, {'Content-Type': 'image/png', 'Content-Length': String(validPngBytes14d.length)})
+          res.end(validPngBytes14d)
+          return
+        }
+        if (reqUrl.startsWith('/user/xusu_dy')) {
+          const douyinHtml = [
+            '<!doctype html><html><head><meta charset="utf-8">',
+            '<title>抖音</title>',
+            '<meta property="og:title" content="抖音">',
+            '<meta property="og:description" content="徐宿。徐宿的抖音主页、视频、合集以及作品的粉丝量、点赞量。">',
+            `<meta property="og:image" content="http://${hostHeader}/avatar/xusu.png">`,
+            '</head><body>',
+            '<div>粉丝 2.4万 · 获赞 18.6万 · 作品 56</div>',
+            '<a href="/video/7390123456789">03:56</a>',
+            '<a href="/video/7390123456790">发布于2024-12-12 11:12</a>',
+            `<a href="/video/7390123456791"><img src="http://${hostHeader}/avatar/xusu.png" alt="avatar">人工智能时代写作者的护城河</a>`,
+            `<a href="/note/7390123456792"><img src="http://${hostHeader}/cover/real-cover.jpg" alt="cover">如何把读书笔记变成长期复利</a>`,
+            '</body></html>',
+          ].join('')
+          res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'})
+          res.end(douyinHtml)
+          return
+        }
         res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'})
         res.end(mockHtml14d)
       })
       await new Promise<void>(resolve => mockSrv14d.listen(0, '127.0.0.1', resolve))
       let resLocal14d: any = null
+      let resDouyin14d: any = null
+      let deniedErrCode14d = ''
+      let deniedErrMsg14d = ''
       try {
         const addr = mockSrv14d.address()
         const port = typeof addr === 'object' && addr ? addr.port : 0
         resLocal14d = await k14.call('media.account.resolveUrl', {url: `http://127.0.0.1:${port}/people/linshen`})
+        resDouyin14d = await k14.call('media.account.resolveUrl', {url: `http://127.0.0.1:${port}/user/xusu_dy`})
+
+        // Built-in tool permission gate: allowMediaCollection: false -> E_DENIED
+        await k14.call('settings.update', {permissions: {allowMediaCollection: false}})
+        try {
+          await k14.call('media.account.resolveUrl', {url: `http://127.0.0.1:${port}/user/xusu_dy`})
+        } catch (e: any) {
+          deniedErrCode14d = String(e?.code || '')
+          deniedErrMsg14d = String(e?.message || '')
+        } finally {
+          await k14.call('settings.update', {permissions: {allowMediaCollection: true}})
+        }
       } finally {
         await new Promise<void>(resolve => mockSrv14d.close(() => resolve()))
       }
+
+      const douyinPosts14d: any[] = Array.isArray(resDouyin14d?.resolved?.previewPosts) ? resDouyin14d.resolved.previewPosts : []
+      const douyinVideoPost = douyinPosts14d.find(p => String(p.url || '').includes('/video/7390123456791'))
+      const douyinNotePost = douyinPosts14d.find(p => String(p.url || '').includes('/note/7390123456792'))
+      const douyinBadDuration = douyinPosts14d.find(p => String(p.title || '').trim() === '03:56' || String(p.url || '').includes('7390123456789'))
+      const douyinBadDate = douyinPosts14d.find(p => String(p.title || '').includes('发布于2024-12-12') || String(p.url || '').includes('7390123456790'))
+      const douyinAvatarLocal = String(resDouyin14d?.resolved?.avatarLocalPath || '')
+      const douyinAvatarCachedOnDisk = Boolean(
+        douyinAvatarLocal &&
+        douyinAvatarLocal.includes('media-avatars') &&
+        existsSync(douyinAvatarLocal)
+      )
 
       // Heuristic & platform router checks for profile URL + WeChat MP single-article URL (graceful offline/fallback safety)
       const resWx14d: any = await k14.call('media.account.resolveUrl', {url: 'https://mp.weixin.qq.com/s/selftest-article-demo'})
@@ -2531,6 +2596,19 @@ rl.on('line', line => {
         resLocal14d.resolved?.method === 'fetch' &&
         resLocal14d.resolved?.displayName === '林深见鹿' &&
         resLocal14d.resolved?.followers === 18000 &&
+        resDouyin14d?.ok === true &&
+        resDouyin14d.resolved?.displayName === '徐宿' &&
+        resDouyin14d.resolved?.followers === 24000 &&
+        Boolean(douyinVideoPost) &&
+        !douyinVideoPost?.coverUrl &&
+        Boolean(douyinNotePost) &&
+        String(douyinNotePost?.coverUrl || '').includes('/cover/real-cover.jpg') &&
+        !douyinBadDuration &&
+        !douyinBadDate &&
+        douyinAvatarCachedOnDisk &&
+        avatarRefererSeen14d.startsWith('http://127.0.0.1:') &&
+        deniedErrCode14d === 'E_DENIED' &&
+        deniedErrMsg14d.includes('渠道数据采集') &&
         resWx14d?.ok === true && resWx14d.resolved?.platformId === 'wechat_mp' &&
         resZhihu14d?.ok === true && resZhihu14d.resolved?.platformId === 'zhihu' &&
         batch1.ok === true && batch1.count === 3 &&
@@ -2549,7 +2627,7 @@ rl.on('line', line => {
         Array.isArray(ov14d.posts) && ov14d.posts.length >= 3 &&
         tmpPostsBefore.length === 1 &&
         tmpPostsAfter.length === 0,
-        '14d 单链接智能识别建号、线上作品陈列墙幂等入库与本地作品自动回链、一键收入原料库及删号级联清理全部通过'
+        '14d 单链接抽取(含抖音/video与徐宿名救回、时长/日期/头像作封面清洗、Referer本地头像缓存与allowMediaCollection权限门控)、陈列墙幂等回链与级联清理全部通过'
       )
     } finally {
       await k14.dispose()
