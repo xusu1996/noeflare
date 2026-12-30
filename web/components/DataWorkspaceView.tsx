@@ -1,21 +1,29 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
   AlertCircle,
   ArrowDownRight,
   ArrowUpRight,
   BarChart3,
+  BookmarkPlus,
+  Check,
+  ChevronRight,
   Clock,
   ExternalLink,
   Eye,
   FileText,
   Filter,
+  Globe,
   Heart,
   Layers,
+  Link2,
+  MessageSquare,
+  PanelLeft,
   Pencil,
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
   TrendingUp,
   Users,
@@ -23,6 +31,8 @@ import {
 } from 'lucide-react'
 import { noe } from '../hearth.js'
 import { dialog, toast } from '../ui.js'
+import { AnimatedColumn } from '../motion.js'
+import { SecondarySidebarShell } from './SecondarySidebarShell.tsx'
 import { Toggle } from '../SettingsExtensions.jsx'
 import { PUBLISH_PLATFORMS } from '../extensions/PublishPluginPanel.jsx'
 import { useWorkbenchSelector } from '../workbench/store.js'
@@ -48,6 +58,7 @@ export interface ChannelAccountRow {
   totalInteractions: number
   boundWorksCount: number
   publishedWorksCount: number
+  onlinePostsCount?: number
   lastSyncedAt: number
 }
 
@@ -61,6 +72,34 @@ export interface AccountSnapshotRow {
   totalViews: number
   totalInteractions: number
   source: string
+}
+
+export interface ChannelPostRow {
+  id: string
+  accountId: string
+  platformId: string
+  platformName: string
+  platformShort: string
+  color: string
+  accountName: string
+  accountHandle: string
+  accountAvatarUrl: string
+  remotePostId: string
+  url: string
+  title: string
+  excerpt: string
+  coverUrl: string
+  publishedAt: number
+  publishedLabel: string
+  views: number
+  likes: number
+  comments: number
+  saves: number
+  matchedWorkId: string
+  matchedSpaceId: string
+  matchedWorkTitle: string
+  firstSeenAt: number
+  lastSyncedAt: number
 }
 
 export interface WorkBindingRow {
@@ -97,6 +136,41 @@ export interface CollectionScheduleState {
   lastSummary: string
 }
 
+interface ResolvedPreviewPostItem {
+  remotePostId?: string
+  url: string
+  title: string
+  excerpt?: string
+  coverUrl?: string
+  publishedAt?: number
+  publishedLabel?: string
+  views?: number
+  likes?: number
+  comments?: number
+  saves?: number
+}
+
+interface ResolvedAccountDraft {
+  platformId: string
+  platformName: string
+  platformShort: string
+  color: string
+  displayName: string
+  handle: string
+  avatarUrl: string
+  homeUrl: string
+  loginStatus: 'ready' | 'expired' | 'unknown'
+  followers: number
+  totalPosts: number
+  totalViews: number
+  totalInteractions: number
+  notes: string
+  previewPosts: ResolvedPreviewPostItem[]
+  method: 'ego' | 'fetch' | 'heuristic'
+  aiEnhanced: boolean
+  warning?: string
+}
+
 interface MediaOverviewState {
   summary: {
     accountCount: number
@@ -110,6 +184,8 @@ interface MediaOverviewState {
   }
   accounts: ChannelAccountRow[]
   bindings: WorkBindingRow[]
+  posts: ChannelPostRow[]
+  postsCountByAccount: Record<string, number>
   snapshotsByAccount: Record<string, AccountSnapshotRow[]>
   schedule: CollectionScheduleState
 }
@@ -127,6 +203,8 @@ const EMPTY_OVERVIEW: MediaOverviewState = {
   },
   accounts: [],
   bindings: [],
+  posts: [],
+  postsCountByAccount: {},
   snapshotsByAccount: {},
   schedule: {
     enabled: true,
@@ -156,8 +234,14 @@ const STATUS_LABELS: Record<string, string> = {
 
 const LOGIN_LABELS: Record<string, string> = {
   ready: '已登录',
-  expired: '需重新登录',
+  expired: '登录已过期',
   unknown: '待校验',
+}
+
+const METHOD_LABELS: Record<string, string> = {
+  ego: '浏览器态识别',
+  fetch: '公开页解析',
+  heuristic: '链接智能推断',
 }
 
 function fmtCompact(n: number): string {
@@ -176,8 +260,25 @@ function fmtRelativeTime(ms?: number): string {
   return `${Math.floor(diff / 86_400_000)} 天前`
 }
 
+function fmtPostDate(post: ChannelPostRow): string {
+  if (post.publishedLabel) return post.publishedLabel
+  if (post.publishedAt > 0) {
+    const d = new Date(post.publishedAt)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }
+  if (post.firstSeenAt > 0) return `收录于 ${fmtRelativeTime(post.firstSeenAt)}`
+  return ''
+}
+
 function isSafeHttpUrl(url?: string): boolean {
   return Boolean(url && /^https?:\/\//i.test(url.trim()))
+}
+
+function looksLikeResolvableUrl(raw: string): boolean {
+  const s = raw.trim()
+  if (!s) return false
+  if (/https?:\/\/[^\s]+\.[^\s]+/i.test(s)) return true
+  return /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\/\S+/i.test(s)
 }
 
 function emitLocalMediaChanged() {
@@ -186,126 +287,59 @@ function emitLocalMediaChanged() {
   }
 }
 
-/**
- * Runtime CSS safeguard: ensures `DataWorkspaceView` always renders with full Susie styling
- * even before `scripts/build-web.mjs` adds `components/data-workspace` to `productCss`.
- */
-const FALLBACK_DATA_WS_CSS = `
-.nf-data-ws{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;height:100%;overflow:hidden;background:var(--paper);color:var(--ink)}
-.nf-data-scroll{flex:1;min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;container-type:inline-size}
-.nf-data-inner{width:100%;max-width:1260px;margin:0 auto;padding:28px clamp(20px,3.6cqw,52px) 64px;display:flex;flex-direction:column;gap:26px}
-.nf-data-header,.nf-data-sec-head,.nf-data-filter-bar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
-.nf-data-title-group{display:flex;flex-direction:column;gap:4px;min-width:0}
-.nf-data-title-row,.nf-data-head-actions,.nf-data-filter-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.nf-data-title{margin:0;font-size:24px;font-weight:600;letter-spacing:-.025em;line-height:1.3;color:var(--ink)}
-.nf-data-sub{margin:0;font-size:12.5px;color:var(--muted)}
-.nf-data-range-seg,.nf-data-tabs{display:inline-flex;align-items:center;gap:3px;padding:3px;border-radius:9px;background:var(--pale)}
-.nf-data-range-btn,.nf-data-tab{height:27px;padding:0 10px;border-radius:7px;font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:5px}
-.nf-data-range-btn.is-active,.nf-data-tab.is-active{background:var(--panel);color:var(--ink);font-weight:500;box-shadow:var(--shadow-card)}
-.nf-data-sched-pill{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-radius:999px;background:var(--panel);border:1px solid var(--line);font-size:12px;box-shadow:var(--shadow-card)}
-.nf-data-sched-dot{width:7px;height:7px;border-radius:50%;background:var(--faint);flex:none}
-.nf-data-sched-dot.is-on{background:var(--ok-fg);box-shadow:0 0 0 3px var(--ok-bg)}
-.nf-data-sched-meta{color:var(--muted);font-size:11.5px}
-.nf-data-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 13px;border-radius:8px;font-size:12.5px;font-weight:500;background:var(--panel);color:var(--ink);border:1px solid var(--line);box-shadow:var(--shadow-card)}
-.nf-data-btn:hover:not(:disabled){background:var(--pale)}
-.nf-data-btn.is-primary{background:var(--ink);color:var(--paper);border-color:var(--ink)}
-.nf-data-btn.is-point{background:var(--point);color:#fff;border-color:var(--point)}
-.nf-data-btn.is-sm{height:27px;padding:0 9px;font-size:11.5px;border-radius:7px}
-.nf-data-icon-btn{width:28px;height:28px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted)}
-.nf-data-icon-btn:hover:not(:disabled){background:var(--pale);color:var(--ink)}
-.nf-data-icon-btn.is-danger:hover:not(:disabled){background:var(--point-soft);color:var(--point)}
-@keyframes nf-data-spin{to{transform:rotate(360deg)}}
-.nf-data-spin{animation:nf-data-spin .9s linear infinite}
-.nf-data-notice{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:10px;background:var(--note-bg);color:var(--note-fg);font-size:12.5px}
-.nf-data-notice span{flex:1}
-.nf-data-summary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
-.nf-data-stat-card{background:var(--panel);border:1px solid var(--line-soft);border-radius:13px;padding:16px 18px;box-shadow:var(--shadow-card);display:flex;flex-direction:column;gap:8px;min-width:0}
-.nf-data-stat-head{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted);font-size:12px}
-.nf-data-stat-ico{width:26px;height:26px;border-radius:7px;background:var(--pale);color:var(--muted);display:grid;place-items:center}
-.nf-data-stat-main{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
-.nf-data-stat-val{font-size:24px;font-weight:600;letter-spacing:-.025em;line-height:1.15;font-variant-numeric:tabular-nums}
-.nf-data-stat-unit,.nf-data-stat-foot,.nf-data-sec-hint{font-size:11.5px;color:var(--muted)}
-.nf-data-delta-pill{display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:500;background:var(--pale);color:var(--muted)}
-.nf-data-delta-pill.is-up{background:var(--ok-bg);color:var(--ok-fg)}
-.nf-data-delta-pill.is-down{background:var(--point-soft);color:var(--point)}
-.nf-data-sec{display:flex;flex-direction:column;gap:14px}
-.nf-data-sec-title-wrap{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
-.nf-data-sec-title{margin:0;font-size:15.5px;font-weight:600}
-.nf-data-acct-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
-.nf-data-acct-card{background:var(--panel);border:1px solid var(--line-soft);border-radius:14px;padding:16px;box-shadow:var(--shadow-card);display:flex;flex-direction:column;gap:13px;min-width:0;cursor:pointer}
-.nf-data-acct-card:hover{box-shadow:var(--shadow-lift)}
-.nf-data-acct-card.is-selected{border-color:var(--point);box-shadow:0 0 0 1px var(--point-border),var(--shadow-lift)}
-.nf-data-acct-top,.nf-data-acct-foot,.nf-data-acct-mid{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.nf-data-acct-mid{padding:10px 12px;border-radius:10px;background:var(--surface-recessed)}
-.nf-data-acct-ident{display:flex;align-items:center;gap:10px;min-width:0}
-.nf-data-plat-avatar{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;font-size:11.5px;font-weight:600;flex:none}
-.nf-data-acct-names{display:flex;flex-direction:column;gap:2px;min-width:0}
-.nf-data-acct-name-line{display:flex;align-items:center;gap:6px;min-width:0}
-.nf-data-acct-name{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.nf-data-plat-tag,.nf-data-kind-tag{font-size:10.5px;font-weight:500;padding:1px 6px;border-radius:5px;background:var(--pale);color:var(--muted);flex:none}
-.nf-data-acct-handle,.nf-data-acct-fans-lbl{font-size:11.5px;color:var(--muted)}
-.nf-data-login-pill,.nf-data-status-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;background:var(--pale);color:var(--muted);flex:none}
-.nf-data-login-pill.is-ready,.nf-data-status-pill.is-published{background:var(--ok-bg);color:var(--ok-fg)}
-.nf-data-login-pill.is-expired,.nf-data-status-pill.is-draft_filled{background:var(--note-bg);color:var(--note-fg)}
-.nf-data-status-pill.is-planned{background:var(--point-soft);color:var(--point)}
-.nf-data-acct-fans-row{display:flex;align-items:baseline;gap:7px}
-.nf-data-acct-fans-num{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
-.nf-data-spark-wrap{display:flex;flex-direction:column;align-items:flex-end;gap:3px}
-.nf-data-spark-svg{width:84px;height:28px;overflow:visible}
-.nf-data-spark-cap{font-size:10px;color:var(--faint)}
-.nf-data-acct-kpis{display:flex;align-items:center;gap:14px;font-size:11.5px;color:var(--muted);flex-wrap:wrap}
-.nf-data-acct-kpis strong{color:var(--ink);font-weight:500}
-.nf-data-acct-foot{padding-top:10px;border-top:1px solid var(--line-soft)}
-.nf-data-open-creator{display:inline-flex;align-items:center;gap:5px;height:27px;padding:0 10px;border-radius:7px;font-size:11.5px;font-weight:500;background:var(--pale);color:var(--ink)}
-.nf-data-open-creator:hover{background:var(--point-soft);color:var(--point)}
-.nf-data-acct-tools,.nf-data-row-acts{display:inline-flex;align-items:center;gap:2px}
-.nf-data-empty-card{background:var(--panel);border:1px dashed var(--line);border-radius:14px;padding:36px 24px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px}
-.nf-data-empty-dots{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
-.nf-data-empty-chip{font-size:11px;font-weight:500;padding:2px 8px;border-radius:999px}
-.nf-data-empty-card h3{margin:4px 0 0;font-size:15.5px;font-weight:600}
-.nf-data-empty-card p{margin:0;max-width:480px;font-size:12.5px;color:var(--muted);line-height:1.6}
-.nf-data-active-acct-chip{display:inline-flex;align-items:center;gap:6px;height:29px;padding:0 10px;border-radius:999px;background:var(--point-soft);color:var(--point);border:1px solid var(--point-border);font-size:11.5px;font-weight:500}
-.nf-data-select{height:30px;padding:0 10px;border-radius:8px;background:var(--panel);border:1px solid var(--line);font-size:12px;color:var(--ink)}
-.nf-data-search{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:8px;background:var(--pale);color:var(--muted)}
-.nf-data-search input{width:170px;font-size:12px;color:var(--ink)}
-.nf-data-table-card{background:var(--panel);border:1px solid var(--line-soft);border-radius:14px;box-shadow:var(--shadow-card);overflow-x:auto}
-.nf-data-table{width:100%;border-collapse:collapse;min-width:720px}
-.nf-data-table th{text-align:left;padding:11px 14px;font-size:11.5px;font-weight:500;color:var(--muted);background:var(--surface-recessed);border-bottom:1px solid var(--line-soft)}
-.nf-data-table td{padding:12px 14px;font-size:13px;border-bottom:1px solid var(--line-soft);vertical-align:middle}
-.nf-data-table th.is-num,.nf-data-table td.is-num{text-align:right;font-variant-numeric:tabular-nums}
-.nf-data-work-link{display:inline-flex;align-items:center;gap:7px;max-width:320px;text-align:left;color:var(--ink);font-weight:500}
-.nf-data-work-link:hover .nf-data-work-title{color:var(--point);text-decoration:underline}
-.nf-data-work-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.nf-data-chan-cell{display:inline-flex;align-items:center;gap:7px}
-.nf-data-ext-url{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--point);text-decoration:none}
-.nf-data-table-empty{padding:42px 20px;text-align:center;color:var(--muted);font-size:13px;display:flex;flex-direction:column;align-items:center;gap:10px}
-.nf-data-dialog-overlay{position:fixed;inset:0;z-index:900;background:rgba(15,14,12,.42);backdrop-filter:blur(2px)}
-.nf-data-dialog-content{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:910;width:min(500px,calc(100vw - 32px));max-height:calc(100vh - 48px);overflow-y:auto;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:16px;padding:22px 24px;box-shadow:var(--shadow-pop);display:flex;flex-direction:column;gap:16px}
-.nf-data-dialog-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
-.nf-data-dialog-title{margin:0;font-size:16.5px;font-weight:600}
-.nf-data-dialog-desc{margin:4px 0 0;font-size:12.5px;color:var(--muted);line-height:1.5}
-.nf-data-form{display:flex;flex-direction:column;gap:13px}
-.nf-data-form-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.nf-data-form-row.is-metrics{grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
-.nf-data-field{display:flex;flex-direction:column;gap:5px}
-.nf-data-field label{font-size:12px;font-weight:500;color:var(--muted)}
-.nf-data-input,.nf-data-textarea{width:100%;border-radius:8px;background:var(--paper);border:1px solid var(--line);padding:7px 10px;font-size:13px;color:var(--ink)}
-.nf-data-input{height:34px}
-.nf-data-textarea{min-height:64px;resize:vertical}
-.nf-data-plat-picker{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
-.nf-data-plat-opt{display:flex;align-items:center;gap:6px;height:34px;padding:0 9px;border-radius:8px;border:1px solid var(--line);background:var(--paper);font-size:12px}
-.nf-data-plat-opt.is-picked{border-color:var(--point);background:var(--point-soft);color:var(--point);font-weight:500}
-.nf-data-plat-dot{width:8px;height:8px;border-radius:50%;flex:none}
-.nf-data-switch-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:10px;background:var(--surface-recessed);border:1px solid var(--line-soft)}
-.nf-data-switch-info{display:flex;flex-direction:column;gap:2px}
-.nf-data-switch-title{font-size:13px;font-weight:500}
-.nf-data-switch-sub{font-size:11.5px;color:var(--muted)}
-.nf-data-time-presets{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.nf-data-preset-chip{height:25px;padding:0 9px;border-radius:6px;font-size:11.5px;background:var(--pale);color:var(--muted)}
-.nf-data-preset-chip.is-active{background:var(--point-soft);color:var(--point)}
-.nf-data-sched-log{padding:10px 12px;border-radius:9px;background:var(--pale);font-size:11.5px;color:var(--muted);line-height:1.55}
-.nf-data-dialog-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:6px}
-`.trim()
+function AccountAvatar({
+  avatarUrl,
+  label,
+  color,
+  size = 'md',
+}: {
+  avatarUrl?: string
+  label: string
+  color: string
+  size?: 'sm' | 'md' | 'lg'
+}) {
+  const [imgFailed, setImgFailed] = useState(false)
+  useEffect(() => { setImgFailed(false) }, [avatarUrl])
+
+  const showImg = isSafeHttpUrl(avatarUrl) && !imgFailed
+  return (
+    <span
+      className={`nf-data-plat-avatar is-${size}`}
+      style={{
+        background: `color-mix(in srgb, ${color || '#8a6a4a'} 14%, transparent)`,
+        color: color || 'var(--ink)',
+      }}
+    >
+      {showImg ? (
+        <img
+          src={avatarUrl}
+          alt={label}
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+        />
+      ) : (
+        <span>{(label || '号').slice(0, size === 'sm' ? 1 : 3)}</span>
+      )}
+    </span>
+  )
+}
+
+function PostCoverThumb({ url, title }: { url?: string; title: string }) {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => { setFailed(false) }, [url])
+  if (!isSafeHttpUrl(url) || failed) return null
+  return (
+    <div className="nf-data-post-cover">
+      <img
+        src={url}
+        alt={title}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+      />
+    </div>
+  )
+}
 
 function AccountSparkline({
   snapshots,
@@ -352,32 +386,26 @@ function AccountSparkline({
         strokeLinejoin="round"
         opacity="0.86"
       />
-      {last && (
-        <circle cx={last.x} cy={last.y} r="2.6" fill={strokeColor} />
-      )}
+      {last && <circle cx={last.x} cy={last.y} r="2.6" fill={strokeColor} />}
     </svg>
   )
 }
 
 export interface DataWorkspaceViewProps {
   sidebarOpen?: boolean
+  sidebarWidth?: number
   onToggleSidebar?: () => void
 }
 
-export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
+export function DataWorkspaceView({
+  sidebarOpen = true,
+  sidebarWidth = 240,
+  onToggleSidebar,
+}: DataWorkspaceViewProps) {
   const isConnected = useWorkbenchSelector(() => Boolean(noe.connected))
-  const allWorks = useWorkbenchSelector(() => (Array.isArray(noe.allWorks) && noe.allWorks.length ? noe.allWorks : (noe.rows || [])))
-
-  useLayoutEffect(() => {
-    if (typeof document === 'undefined') return
-    const prod = document.getElementById('nf-product-css')
-    if (prod?.textContent?.includes('.nf-data-ws')) return
-    if (document.getElementById('nf-data-ws-runtime-style')) return
-    const st = document.createElement('style')
-    st.id = 'nf-data-ws-runtime-style'
-    st.textContent = FALLBACK_DATA_WS_CSS
-    document.head.appendChild(st)
-  }, [])
+  const allWorks = useWorkbenchSelector(() =>
+    Array.isArray(noe.allWorks) && noe.allWorks.length ? noe.allWorks : (noe.rows || []),
+  )
 
   const [rangeDays, setRangeDays] = useState<7 | 30>(30)
   const [overview, setOverview] = useState<MediaOverviewState>(EMPTY_OVERVIEW)
@@ -387,11 +415,23 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
   const [openingAcctId, setOpeningAcctId] = useState('')
   const [degraded, setDegraded] = useState('')
 
-  // Works table filter state
+  // Sidebar & workspace navigation state
+  const [sideQuery, setSideQuery] = useState('')
   const [selectedAccountId, setSelectedAccountId] = useState('')
+  const [accountPosts, setAccountPosts] = useState<ChannelPostRow[]>([])
+  const [loadingAccountPosts, setLoadingAccountPosts] = useState(false)
+  const [workspaceTab, setWorkspaceTab] = useState<'posts' | 'bindings'>('posts')
+  const [overviewStreamTab, setOverviewStreamTab] = useState<'posts' | 'bindings'>('posts')
+
+  // Filters
+  const [postQuery, setPostQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft_filled' | 'planned'>('all')
   const [platformFilter, setPlatformFilter] = useState('all')
   const [searchQuery, setSearchQuery] = useState('')
+
+  // Import-to-corpus tracking
+  const [importingPostId, setImportingPostId] = useState('')
+  const [importedPostIds, setImportedPostIds] = useState<Record<string, boolean>>({})
 
   // Schedule config modal
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false)
@@ -402,9 +442,20 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
   })
   const [savingSchedule, setSavingSchedule] = useState(false)
 
-  // Account create/edit modal
-  const [accountModalOpen, setAccountModalOpen] = useState(false)
+  // Modal A: Ultra-Minimal Single-Link Add Account Modal
+  const [addModalOpen, setAddModalOpen] = useState(false)
+  const [urlInput, setUrlInput] = useState('')
+  const [resolvingUrl, setResolvingUrl] = useState(false)
+  const [resolveError, setResolveError] = useState('')
+  const [resolvedDraft, setResolvedDraft] = useState<ResolvedAccountDraft | null>(null)
+  const [editingResolvedName, setEditingResolvedName] = useState(false)
+  const [showManualFallback, setShowManualFallback] = useState(false)
   const [savingAccount, setSavingAccount] = useState(false)
+  const resolveDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const resolveSeqRef = useRef(0)
+
+  // Modal B: Clean Edit / Manual Account Form State
+  const [editModalOpen, setEditModalOpen] = useState(false)
   const [acctForm, setAcctForm] = useState({
     id: '',
     platformId: 'xiaohongshu',
@@ -419,7 +470,7 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
     notes: '',
   })
 
-  // Work binding create/edit modal
+  // Modal C: Work Binding Create / Quick-Edit Modal
   const [bindingModalOpen, setBindingModalOpen] = useState(false)
   const [savingBinding, setSavingBinding] = useState(false)
   const [bindForm, setBindForm] = useState({
@@ -454,7 +505,11 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
           summary: { ...EMPTY_OVERVIEW.summary, ...(res.summary || {}) },
           accounts: Array.isArray(res.accounts) ? res.accounts : [],
           bindings: Array.isArray(res.bindings) ? res.bindings : [],
-          snapshotsByAccount: res.snapshotsByAccount && typeof res.snapshotsByAccount === 'object' ? res.snapshotsByAccount : {},
+          posts: Array.isArray(res.posts) ? res.posts : [],
+          postsCountByAccount:
+            res.postsCountByAccount && typeof res.postsCountByAccount === 'object' ? res.postsCountByAccount : {},
+          snapshotsByAccount:
+            res.snapshotsByAccount && typeof res.snapshotsByAccount === 'object' ? res.snapshotsByAccount : {},
           schedule: { ...EMPTY_OVERVIEW.schedule, ...(res.schedule || {}) },
         })
       }
@@ -466,19 +521,64 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
     }
   }, [rangeDays])
 
+  const loadSelectedAccountPosts = useCallback(async (acctId: string) => {
+    if (!acctId || !noe.connected) {
+      setAccountPosts([])
+      return
+    }
+    setLoadingAccountPosts(true)
+    try {
+      const list = await noe.request('media.posts.list', { accountId: acctId, limit: 200 })
+      setAccountPosts(Array.isArray(list) ? list : [])
+    } catch {
+      setAccountPosts([])
+    } finally {
+      setLoadingAccountPosts(false)
+    }
+  }, [])
+
   useEffect(() => {
     void refresh(rangeDays)
   }, [isConnected, rangeDays, refresh])
 
   useEffect(() => {
-    const onWinChanged = () => { void refresh() }
+    if (selectedAccountId) {
+      void loadSelectedAccountPosts(selectedAccountId)
+    } else {
+      setAccountPosts([])
+    }
+  }, [selectedAccountId, isConnected, loadSelectedAccountPosts])
+
+  useEffect(() => {
+    const onWinChanged = () => {
+      void refresh()
+      if (selectedAccountId) void loadSelectedAccountPosts(selectedAccountId)
+    }
     window.addEventListener('susie-media-changed', onWinChanged)
-    const offRpc = isConnected ? noe.on('media/changed', () => { void refresh() }) : () => {}
+    const offRpc = isConnected
+      ? noe.on('media/changed', () => {
+          void refresh()
+          if (selectedAccountId) void loadSelectedAccountPosts(selectedAccountId)
+        })
+      : () => {}
     return () => {
       window.removeEventListener('susie-media-changed', onWinChanged)
       try { offRpc?.() } catch {}
     }
-  }, [isConnected, refresh])
+  }, [isConnected, refresh, selectedAccountId, loadSelectedAccountPosts])
+
+  useEffect(() => {
+    return () => {
+      if (resolveDebounceRef.current) clearTimeout(resolveDebounceRef.current)
+    }
+  }, [])
+
+  // Clear selection if selected account was removed
+  useEffect(() => {
+    if (selectedAccountId && overview.accounts.length > 0 && !overview.accounts.some(a => a.id === selectedAccountId)) {
+      setSelectedAccountId('')
+    }
+  }, [selectedAccountId, overview.accounts])
 
   // ── Actions ───────────────────────────────────────────────────────────────
 
@@ -488,8 +588,9 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
     else setSyncing(true)
     try {
       const res = await noe.request('media.sync.runNow', accountId ? { accountId } : {})
-      toast(res?.summary || '已完成渠道数据搜集与快照更新')
+      toast(res?.summary || '已完成渠道首屏安全同步')
       await refresh()
+      if (selectedAccountId) await loadSelectedAccountPosts(selectedAccountId)
       emitLocalMediaChanged()
     } catch (e: any) {
       toast(e?.message || '自动搜集执行失败')
@@ -528,10 +629,19 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
     }
   }
 
-  const openAddAccountModal = (defaultPlatformId = 'xiaohongshu') => {
+  // Ultra-minimal Single-Link Add Account flow
+  const openAddModal = () => {
+    if (resolveDebounceRef.current) clearTimeout(resolveDebounceRef.current)
+    resolveSeqRef.current++
+    setUrlInput('')
+    setResolvingUrl(false)
+    setResolveError('')
+    setResolvedDraft(null)
+    setEditingResolvedName(false)
+    setShowManualFallback(false)
     setAcctForm({
       id: '',
-      platformId: defaultPlatformId,
+      platformId: 'xiaohongshu',
       displayName: '',
       handle: '',
       homeUrl: '',
@@ -542,7 +652,136 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
       loginStatus: 'unknown',
       notes: '',
     })
-    setAccountModalOpen(true)
+    setAddModalOpen(true)
+  }
+
+  const triggerResolveUrl = useCallback(async (rawUrl: string) => {
+    const clean = rawUrl.trim()
+    if (!clean) {
+      setResolveError('请先粘贴账号主页或作品链接')
+      return
+    }
+    if (!noe.connected) {
+      setResolveError('当前未连接到 Hearth 内核，请稍后重试')
+      return
+    }
+    const seq = ++resolveSeqRef.current
+    setResolvingUrl(true)
+    setResolveError('')
+    setEditingResolvedName(false)
+    try {
+      const res = await noe.request('media.account.resolveUrl', { url: clean })
+      if (seq !== resolveSeqRef.current) return
+      if (res?.ok && res?.resolved) {
+        setResolvedDraft(res.resolved as ResolvedAccountDraft)
+      } else {
+        setResolveError('未能识别该链接，请检查链接格式或使用手动登记')
+      }
+    } catch (err: any) {
+      if (seq !== resolveSeqRef.current) return
+      setResolveError(err?.message || '识别链接失败，请检查链接是否正确')
+      setResolvedDraft(null)
+    } finally {
+      if (seq === resolveSeqRef.current) setResolvingUrl(false)
+    }
+  }, [])
+
+  const scheduleAutoResolve = (nextVal: string) => {
+    if (resolveDebounceRef.current) clearTimeout(resolveDebounceRef.current)
+    if (!looksLikeResolvableUrl(nextVal)) return
+    resolveDebounceRef.current = setTimeout(() => {
+      void triggerResolveUrl(nextVal)
+    }, 420)
+  }
+
+  const handleConfirmAddResolved = async () => {
+    if (!resolvedDraft) return
+    if (!noe.connected) { toast('Hearth 未连接'); return }
+    const cleanName = resolvedDraft.displayName.trim() || resolvedDraft.handle.trim() || `${resolvedDraft.platformName}账号`
+    setSavingAccount(true)
+    try {
+      const saved = await noe.request('media.account.save', {
+        platformId: resolvedDraft.platformId,
+        displayName: cleanName,
+        handle: resolvedDraft.handle.trim().replace(/^@+/, ''),
+        avatarUrl: resolvedDraft.avatarUrl || '',
+        homeUrl: resolvedDraft.homeUrl || urlInput.trim(),
+        followers: Math.max(0, Number(resolvedDraft.followers) || 0),
+        totalPosts: Math.max(0, Number(resolvedDraft.totalPosts) || 0),
+        totalViews: Math.max(0, Number(resolvedDraft.totalViews) || 0),
+        totalInteractions: Math.max(0, Number(resolvedDraft.totalInteractions) || 0),
+        loginStatus: resolvedDraft.loginStatus || 'unknown',
+        notes: resolvedDraft.notes || '',
+      })
+
+      let savedPostCount = 0
+      if (saved?.id && Array.isArray(resolvedDraft.previewPosts) && resolvedDraft.previewPosts.length > 0) {
+        const batchRes = await noe
+          .request('media.posts.saveBatch', {
+            accountId: saved.id,
+            platformId: saved.platformId || resolvedDraft.platformId,
+            posts: resolvedDraft.previewPosts,
+          })
+          .catch(() => null)
+        savedPostCount = Number(batchRes?.count || 0)
+      }
+
+      toast(
+        savedPostCount > 0
+          ? `已添加「${cleanName}」，并收录首屏 ${savedPostCount} 篇公开作品`
+          : `已添加渠道账号「${cleanName}」`,
+      )
+      setAddModalOpen(false)
+      await refresh()
+      if (saved?.id) {
+        setSelectedAccountId(saved.id)
+        setWorkspaceTab('posts')
+        await loadSelectedAccountPosts(saved.id)
+      }
+      emitLocalMediaChanged()
+    } catch (err: any) {
+      toast(err?.message || '添加渠道账号失败')
+    } finally {
+      setSavingAccount(false)
+    }
+  }
+
+  const handleSaveManualAccount = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!noe.connected) { toast('Hearth 未连接'); return }
+    const cleanName = acctForm.displayName.trim() || acctForm.handle.trim()
+    if (!cleanName) {
+      toast('请填写账号名称')
+      return
+    }
+    setSavingAccount(true)
+    try {
+      const saved = await noe.request('media.account.save', {
+        ...(acctForm.id ? { id: acctForm.id } : {}),
+        platformId: acctForm.platformId,
+        displayName: cleanName,
+        handle: acctForm.handle.trim().replace(/^@+/, ''),
+        homeUrl: acctForm.homeUrl.trim(),
+        followers: Math.max(0, Number(acctForm.followers) || 0),
+        totalPosts: Math.max(0, Number(acctForm.totalPosts) || 0),
+        totalViews: Math.max(0, Number(acctForm.totalViews) || 0),
+        totalInteractions: Math.max(0, Number(acctForm.totalInteractions) || 0),
+        loginStatus: acctForm.loginStatus,
+        notes: acctForm.notes.trim(),
+      })
+      toast(acctForm.id ? '渠道账号已更新' : `已添加渠道账号「${cleanName}」`)
+      setAddModalOpen(false)
+      setEditModalOpen(false)
+      await refresh()
+      if (!acctForm.id && saved?.id) {
+        setSelectedAccountId(saved.id)
+      }
+      emitLocalMediaChanged()
+    } catch (err: any) {
+      toast(err?.message || '保存账号失败')
+    } finally {
+      setSavingAccount(false)
+    }
   }
 
   const openEditAccountModal = (acct: ChannelAccountRow) => {
@@ -559,47 +798,13 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
       loginStatus: acct.loginStatus || 'unknown',
       notes: acct.notes || '',
     })
-    setAccountModalOpen(true)
-  }
-
-  const handleSaveAccount = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!noe.connected) { toast('Hearth 未连接'); return }
-    const cleanName = acctForm.displayName.trim() || acctForm.handle.trim()
-    if (!cleanName) {
-      toast('请填写账号名称')
-      return
-    }
-    setSavingAccount(true)
-    try {
-      await noe.request('media.account.save', {
-        ...(acctForm.id ? { id: acctForm.id } : {}),
-        platformId: acctForm.platformId,
-        displayName: cleanName,
-        handle: acctForm.handle.trim().replace(/^@+/, ''),
-        homeUrl: acctForm.homeUrl.trim(),
-        followers: Math.max(0, Number(acctForm.followers) || 0),
-        totalPosts: Math.max(0, Number(acctForm.totalPosts) || 0),
-        totalViews: Math.max(0, Number(acctForm.totalViews) || 0),
-        totalInteractions: Math.max(0, Number(acctForm.totalInteractions) || 0),
-        loginStatus: acctForm.loginStatus,
-        notes: acctForm.notes.trim(),
-      })
-      toast(acctForm.id ? '渠道账号已更新' : '已添加渠道账号')
-      setAccountModalOpen(false)
-      await refresh()
-      emitLocalMediaChanged()
-    } catch (err: any) {
-      toast(err?.message || '保存账号失败')
-    } finally {
-      setSavingAccount(false)
-    }
+    setEditModalOpen(true)
   }
 
   const handleDeleteAccount = async (acct: ChannelAccountRow) => {
     const ok = await dialog(
       `移除渠道账号「${acct.displayName}」？`,
-      '移除后将清空该账号的趋势快照；已关联的历史作品发布去向与线上链接会安全保留，不会修改任何本地文稿。',
+      '移除后将清空该账号的趋势快照与线上作品缓存；已关联的历史作品发布去向与本地 Markdown 文稿不受任何影响。',
       '确认移除',
     )
     if (!ok) return
@@ -621,10 +826,41 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
       await noe.request('publish.openPlatform', { platformId: acct.platformId })
       toast(`已打开 ${acct.platformName} 创作者后台`)
     } catch (err: any) {
-      toast(err?.message || `打开 ${acct.platformName} 失败`)
+      if (isSafeHttpUrl(acct.homeUrl)) {
+        window.open(acct.homeUrl, '_blank', 'noopener,noreferrer')
+      } else {
+        toast(err?.message || `打开 ${acct.platformName} 失败`)
+      }
     } finally {
       setOpeningAcctId('')
     }
+  }
+
+  const handleImportPostToCorpus = async (post: ChannelPostRow) => {
+    if (!noe.connected) { toast('Hearth 未连接'); return }
+    setImportingPostId(post.id)
+    try {
+      const res = await noe.request('media.posts.importToCorpus', { postId: post.id })
+      setImportedPostIds(prev => ({ ...prev, [post.id]: true }))
+      toast(res?.duplicate ? '该篇作品已在原料库中' : `已收入原料库：《${post.title.slice(0, 24)}》`)
+    } catch (err: any) {
+      toast(err?.message || '收入原料库失败')
+    } finally {
+      setImportingPostId('')
+    }
+  }
+
+  const handleOpenMatchedWork = (workId: string, spaceId: string, title: string) => {
+    if (!workId) return
+    window.dispatchEvent(
+      new CustomEvent('susie-open-work-preview', {
+        detail: {
+          spaceId: spaceId || noe.space?.id || '',
+          workId,
+          title: title || '未命名作品',
+        },
+      }),
+    )
   }
 
   const openCreateBindingModal = () => {
@@ -726,41 +962,53 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
     }
   }
 
-  const handleOpenWorkPreview = (b: WorkBindingRow) => {
-    window.dispatchEvent(
-      new CustomEvent('susie-open-work-preview', {
-        detail: {
-          spaceId: b.spaceId || noe.space?.id || '',
-          workId: b.workId,
-          title: b.workTitle || '未命名作品',
-        },
-      }),
-    )
-  }
-
-  // ── Derived Filters ───────────────────────────────────────────────────────
+  // ── Derived Collections ───────────────────────────────────────────────────
 
   const selectedAccount = useMemo(
     () => overview.accounts.find(a => a.id === selectedAccountId) || null,
     [overview.accounts, selectedAccountId],
   )
 
-  const statusCounts = useMemo(() => {
-    const active = overview.bindings.filter(b => b.status !== 'archived')
-    return {
-      all: active.length,
-      published: active.filter(b => b.status === 'published').length,
-      draft_filled: active.filter(b => b.status === 'draft_filled').length,
-      planned: active.filter(b => b.status === 'planned').length,
-    }
-  }, [overview.bindings])
+  const filteredSidebarAccounts = useMemo(() => {
+    const q = sideQuery.trim().toLowerCase()
+    if (!q) return overview.accounts
+    return overview.accounts.filter(a =>
+      `${a.displayName} ${a.handle} ${a.platformName} ${a.platformShort}`.toLowerCase().includes(q),
+    )
+  }, [overview.accounts, sideQuery])
 
-  const filteredBindings = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase()
+  const activePostsSource = selectedAccount ? accountPosts : overview.posts
+
+  const filteredPosts = useMemo(() => {
+    const q = postQuery.trim().toLowerCase()
+    return activePostsSource.filter(p => {
+      if (!selectedAccount && platformFilter !== 'all' && p.platformId !== platformFilter) return false
+      if (!q) return true
+      return `${p.title} ${p.excerpt} ${p.accountName} ${p.platformName}`.toLowerCase().includes(q)
+    })
+  }, [activePostsSource, selectedAccount, platformFilter, postQuery])
+
+  const scopedBindings = useMemo(() => {
     return overview.bindings.filter(b => {
       if (b.status === 'archived') return false
       if (selectedAccountId && b.accountId !== selectedAccountId) return false
-      if (platformFilter !== 'all' && b.platformId !== platformFilter) return false
+      return true
+    })
+  }, [overview.bindings, selectedAccountId])
+
+  const statusCounts = useMemo(() => {
+    return {
+      all: scopedBindings.length,
+      published: scopedBindings.filter(b => b.status === 'published').length,
+      draft_filled: scopedBindings.filter(b => b.status === 'draft_filled').length,
+      planned: scopedBindings.filter(b => b.status === 'planned').length,
+    }
+  }, [scopedBindings])
+
+  const filteredBindings = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return scopedBindings.filter(b => {
+      if (!selectedAccountId && platformFilter !== 'all' && b.platformId !== platformFilter) return false
       if (statusFilter !== 'all' && b.status !== statusFilter) return false
       if (q) {
         const hay = `${b.workTitle} ${b.accountName} ${b.accountHandle} ${b.platformName} ${b.note}`.toLowerCase()
@@ -768,533 +1016,1505 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
       }
       return true
     })
-  }, [overview.bindings, selectedAccountId, platformFilter, statusFilter, searchQuery])
+  }, [scopedBindings, selectedAccountId, platformFilter, statusFilter, searchQuery])
 
   const { summary, schedule } = overview
   const netDelta = summary.netFollowersDelta
+  const totalOnlinePosts = useMemo(
+    () => Object.values(overview.postsCountByAccount || {}).reduce((acc, n) => acc + (Number(n) || 0), 0),
+    [overview.postsCountByAccount],
+  )
 
-  return (
-    <div className="nf-data-ws">
-      <div className="nf-data-scroll">
-        <div className="nf-data-inner">
-          {/* 1. Header */}
-          <header className="nf-data-header">
-            <div className="nf-data-title-group">
-              <div className="nf-data-title-row">
-                <h1 className="nf-data-title">数据</h1>
-                <div className="nf-data-range-seg" role="group" aria-label="统计周期">
-                  <button
-                    type="button"
-                    className={'nf-data-range-btn ' + (rangeDays === 7 ? 'is-active' : '')}
-                    onClick={() => setRangeDays(7)}
-                  >
-                    近 7 天
-                  </button>
-                  <button
-                    type="button"
-                    className={'nf-data-range-btn ' + (rangeDays === 30 ? 'is-active' : '')}
-                    onClick={() => setRangeDays(30)}
-                  >
-                    近 30 天
-                  </button>
-                </div>
-              </div>
-              <p className="nf-data-sub">
-                多平台自媒体矩阵资产、粉丝趋势快照与作品发布去向账本（独立外挂存储，零侵入本地 Markdown 文稿）
-              </p>
+  // ── Shared Sub-Renderers ──────────────────────────────────────────────────
+
+  const renderPostsWall = (postsList: ChannelPostRow[], showAccountBadge: boolean) => {
+    if (selectedAccount && loadingAccountPosts && postsList.length === 0) {
+      return (
+        <div className="nf-data-posts-grid">
+          {[0, 1, 2].map(i => (
+            <div key={i} className="nf-data-post-card is-skeleton">
+              <div className="nf-data-skel-line is-w60" />
+              <div className="nf-data-skel-line is-w90" />
+              <div className="nf-data-skel-line is-w40" />
             </div>
+          ))}
+        </div>
+      )
+    }
 
-            <div className="nf-data-head-actions">
-              <button
-                type="button"
-                className="nf-data-sched-pill"
-                title="配置 AI 每日定时自动搜集"
-                onClick={openScheduleModal}
-              >
-                <span className={'nf-data-sched-dot ' + (schedule.enabled ? 'is-on' : '')} />
-                <span>
-                  {schedule.enabled ? `定时自动搜集 · 每日 ${schedule.dailyTime}` : '定时自动搜集 · 已暂停'}
-                </span>
-                <span className="nf-data-sched-meta">
-                  ({fmtRelativeTime(schedule.lastRunAt)})
-                </span>
-              </button>
-
-              <button
-                type="button"
-                className="nf-data-btn"
-                disabled={syncing || loading}
-                onClick={() => handleRunSync()}
-              >
-                <RefreshCw size={14} className={syncing ? 'nf-data-spin' : ''} />
-                <span>{syncing ? '搜集中…' : '立即搜集'}</span>
-              </button>
-
-              <button
-                type="button"
-                className="nf-data-btn is-primary"
-                onClick={() => openAddAccountModal()}
-              >
-                <Plus size={14} />
-                <span>添加渠道账号</span>
-              </button>
-            </div>
-          </header>
-
-          {degraded && (
-            <div className="nf-data-notice" role="status">
-              <AlertCircle size={15} />
-              <span>{degraded}</span>
-              <button type="button" className="nf-data-btn is-sm" onClick={() => refresh()}>
-                重试
-              </button>
-            </div>
+    if (postsList.length === 0) {
+      return (
+        <div className="nf-data-table-empty">
+          <Sparkles size={22} opacity={0.45} />
+          <span>
+            {selectedAccount
+              ? '还没有收录到该账号的线上公开作品。点击「同步此账号」只读读取主页首屏，零风控自动沉淀到本地陈列墙。'
+              : '暂无已收录的线上作品。粘贴任一主页链接或公众号文章链接添加账号，或点击「立即搜集」即可自动沉淀首屏作品。'}
+          </span>
+          {selectedAccount && (
+            <button
+              type="button"
+              className="nf-data-btn is-sm"
+              disabled={syncingAcctId === selectedAccount.id || syncing}
+              onClick={() => handleRunSync(selectedAccount.id)}
+            >
+              <RefreshCw size={12.5} className={syncingAcctId === selectedAccount.id ? 'nf-data-spin' : ''} />
+              <span>同步首屏公开作品</span>
+            </button>
           )}
+        </div>
+      )
+    }
 
-          {/* 2. Summary Bar (4 Stat Cards) */}
-          <section className="nf-data-summary-grid" aria-label="渠道与分发核心指标">
-            <div className="nf-data-stat-card">
-              <div className="nf-data-stat-head">
-                <span>持有渠道账号</span>
-                <span className="nf-data-stat-ico"><Layers size={14} /></span>
-              </div>
-              <div className="nf-data-stat-main">
-                <span className="nf-data-stat-val">{summary.accountCount}</span>
-                <span className="nf-data-stat-unit">个账号</span>
-              </div>
-              <div className="nf-data-stat-foot">
-                覆盖 {summary.platformCount} 个内容平台 · 支持同平台多矩阵号
-              </div>
-            </div>
+    return (
+      <div className="nf-data-posts-grid">
+        {postsList.map(post => {
+          const isImporting = importingPostId === post.id
+          const isImported = Boolean(importedPostIds[post.id])
+          const dateText = fmtPostDate(post)
+          const hasMetrics = post.views > 0 || post.likes > 0 || post.comments > 0
 
-            <div className="nf-data-stat-card">
-              <div className="nf-data-stat-head">
-                <span>全网总粉丝</span>
-                <span className="nf-data-stat-ico"><Users size={14} /></span>
-              </div>
-              <div className="nf-data-stat-main">
-                <span className="nf-data-stat-val">{fmtCompact(summary.totalFollowers)}</span>
-                <span
-                  className={
-                    'nf-data-delta-pill ' +
-                    (netDelta > 0 ? 'is-up' : netDelta < 0 ? 'is-down' : '')
-                  }
-                >
-                  {netDelta > 0 && <ArrowUpRight size={12} />}
-                  {netDelta < 0 && <ArrowDownRight size={12} />}
-                  {netDelta > 0 ? `+${fmtCompact(netDelta)}` : netDelta < 0 ? fmtCompact(netDelta) : '持平'}
-                </span>
-              </div>
-              <div className="nf-data-stat-foot">
-                近 {rangeDays} 天全网粉丝净增涨跌
-              </div>
-            </div>
+          return (
+            <article key={post.id} className="nf-data-post-card">
+              <PostCoverThumb url={post.coverUrl} title={post.title} />
 
-            <div className="nf-data-stat-card">
-              <div className="nf-data-stat-head">
-                <span>已发布 / 绑定作品</span>
-                <span className="nf-data-stat-ico"><FileText size={14} /></span>
-              </div>
-              <div className="nf-data-stat-main">
-                <span className="nf-data-stat-val">{summary.publishedBindingsCount}</span>
-                <span className="nf-data-stat-unit">条已发</span>
-              </div>
-              <div className="nf-data-stat-foot">
-                累计关联 {summary.totalBoundWorksCount} 篇本地独立作品
-              </div>
-            </div>
-
-            <div className="nf-data-stat-card">
-              <div className="nf-data-stat-head">
-                <span>累计阅读播放 / 互动</span>
-                <span className="nf-data-stat-ico"><TrendingUp size={14} /></span>
-              </div>
-              <div className="nf-data-stat-main">
-                <span className="nf-data-stat-val">{fmtCompact(summary.totalViews)}</span>
-                <span className="nf-data-stat-unit">阅读/播放</span>
-              </div>
-              <div className="nf-data-stat-foot">
-                累计互动 {fmtCompact(summary.totalInteractions)}（点赞 · 评论 · 收藏 · 转发）
-              </div>
-            </div>
-          </section>
-
-          {/* 3. Channel Accounts Grid */}
-          <section className="nf-data-sec" aria-label="渠道账号矩阵">
-            <div className="nf-data-sec-head">
-              <div className="nf-data-sec-title-wrap">
-                <h2 className="nf-data-sec-title">渠道账号（{overview.accounts.length}）</h2>
-                <span className="nf-data-sec-hint">
-                  点击账号卡片可联动筛选下方作品分发表现
-                </span>
-              </div>
-              {selectedAccount && (
-                <button
-                  type="button"
-                  className="nf-data-btn is-sm"
-                  onClick={() => setSelectedAccountId('')}
-                >
-                  <X size={12} />
-                  <span>清除账号筛选：{selectedAccount.displayName}</span>
-                </button>
-              )}
-            </div>
-
-            {overview.accounts.length === 0 ? (
-              <div className="nf-data-empty-card">
-                <div className="nf-data-empty-dots">
-                  {PUBLISH_PLATFORMS.map(p => (
+              <div className="nf-data-post-body">
+                <div className="nf-data-post-meta-top">
+                  {showAccountBadge && (
                     <span
-                      key={p.id}
-                      className="nf-data-empty-chip"
+                      className="nf-data-plat-tag"
                       style={{
-                        background: `color-mix(in srgb, ${p.color} 13%, transparent)`,
-                        color: p.color,
+                        background: `color-mix(in srgb, ${post.color} 13%, transparent)`,
+                        color: post.color,
                       }}
                     >
-                      {p.short}
+                      {post.platformShort}
+                      {post.accountName ? ` · ${post.accountName}` : ''}
                     </span>
-                  ))}
+                  )}
+                  {dateText && <span className="nf-data-post-date">{dateText}</span>}
                 </div>
-                <h3>还没有登记任何自媒体渠道账号</h3>
-                <p>
-                  将你的公众号、小红书、B站、知乎、抖音、微博、X 或即刻账号加入账本（同一平台可添加多个矩阵账号），即可每日自动记录粉丝增长趋势并追踪每篇作品的发布去向。
-                </p>
-                <button
-                  type="button"
-                  className="nf-data-btn is-point"
-                  onClick={() => openAddAccountModal('xiaohongshu')}
-                >
-                  <Plus size={14} />
-                  <span>+ 添加第一个平台账号</span>
-                </button>
-              </div>
-            ) : (
-              <div className="nf-data-acct-grid">
-                {overview.accounts.map(acct => {
-                  const selected = selectedAccountId === acct.id
-                  const acctDelta = rangeDays === 7
-                    ? (acct.delta7d ?? acct.followersDelta)
-                    : (acct.delta30d ?? acct.followersDelta)
-                  const snaps = overview.snapshotsByAccount[acct.id] || []
-                  const busyOpen = openingAcctId === acct.id
-                  const busySync = syncingAcctId === acct.id
 
-                  return (
-                    <article
-                      key={acct.id}
-                      className={'nf-data-acct-card ' + (selected ? 'is-selected' : '')}
-                      onClick={() => setSelectedAccountId(prev => (prev === acct.id ? '' : acct.id))}
-                    >
-                      <div className="nf-data-acct-top">
-                        <div className="nf-data-acct-ident">
-                          <span
-                            className="nf-data-plat-avatar"
-                            style={{
-                              background: `color-mix(in srgb, ${acct.color} 14%, transparent)`,
-                              color: acct.color,
-                            }}
-                          >
-                            {(acct.platformShort || acct.platformName || '号').slice(0, 3)}
-                          </span>
-                          <div className="nf-data-acct-names">
-                            <div className="nf-data-acct-name-line">
-                              <span className="nf-data-acct-name">{acct.displayName}</span>
-                              <span
-                                className="nf-data-plat-tag"
-                                style={{
-                                  background: `color-mix(in srgb, ${acct.color} 12%, transparent)`,
-                                  color: acct.color,
-                                }}
-                              >
-                                {acct.platformShort}
-                              </span>
-                            </div>
-                            <span className="nf-data-acct-handle">
-                              {acct.handle ? `@${acct.handle}` : acct.platformName}
-                            </span>
-                          </div>
-                        </div>
-
-                        <span className={`nf-data-login-pill is-${acct.loginStatus || 'unknown'}`}>
-                          {LOGIN_LABELS[acct.loginStatus] || '待校验'}
-                        </span>
-                      </div>
-
-                      <div className="nf-data-acct-mid">
-                        <div className="nf-data-acct-fans">
-                          <span className="nf-data-acct-fans-lbl">粉丝规模</span>
-                          <div className="nf-data-acct-fans-row">
-                            <span className="nf-data-acct-fans-num">{fmtCompact(acct.followers)}</span>
-                            <span
-                              className={
-                                'nf-data-delta-pill ' +
-                                (acctDelta > 0 ? 'is-up' : acctDelta < 0 ? 'is-down' : '')
-                              }
-                            >
-                              {acctDelta > 0 ? `+${fmtCompact(acctDelta)}` : acctDelta < 0 ? fmtCompact(acctDelta) : '0'}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="nf-data-spark-wrap">
-                          <AccountSparkline
-                            snapshots={snaps}
-                            currentFollowers={acct.followers}
-                            color={acct.color}
-                          />
-                          <span className="nf-data-spark-cap">
-                            {snaps.length > 1 ? `${snaps.length} 日快照` : '趋势基线'}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="nf-data-acct-kpis">
-                        <span>已发布 <strong>{acct.publishedWorksCount}</strong> 篇</span>
-                        <span>关联去向 <strong>{acct.boundWorksCount}</strong> 条</span>
-                        <span>阅读/播放 <strong>{fmtCompact(acct.totalViews)}</strong></span>
-                      </div>
-
-                      <div className="nf-data-acct-foot" onClick={e => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          className="nf-data-open-creator"
-                          disabled={busyOpen}
-                          onClick={() => handleOpenCreatorCenter(acct)}
-                        >
-                          <span>{busyOpen ? '打开中…' : '打开创作者后台'}</span>
-                          <ExternalLink size={12} />
-                        </button>
-
-                        <div className="nf-data-acct-tools">
-                          <button
-                            type="button"
-                            className="nf-data-icon-btn"
-                            title="单独搜集此账号快照"
-                            disabled={busySync || syncing}
-                            onClick={() => handleRunSync(acct.id)}
-                          >
-                            <RefreshCw size={13.5} className={busySync ? 'nf-data-spin' : ''} />
-                          </button>
-                          <button
-                            type="button"
-                            className="nf-data-icon-btn"
-                            title="编辑账号信息与指标"
-                            onClick={() => openEditAccountModal(acct)}
-                          >
-                            <Pencil size={13.5} />
-                          </button>
-                          <button
-                            type="button"
-                            className="nf-data-icon-btn is-danger"
-                            title="移除渠道账号"
-                            onClick={() => handleDeleteAccount(acct)}
-                          >
-                            <Trash2 size={13.5} />
-                          </button>
-                        </div>
-                      </div>
-                    </article>
-                  )
-                })}
-              </div>
-            )}
-          </section>
-
-          {/* 4. Works Distribution & Performance Table */}
-          <section className="nf-data-sec" aria-label="作品分发与表现明细">
-            <div className="nf-data-sec-head">
-              <div className="nf-data-sec-title-wrap">
-                <h2 className="nf-data-sec-title">作品分发与表现明细</h2>
-                <span className="nf-data-sec-hint">
-                  点击作品标题可直接打开单篇双栏预览详情
-                </span>
-              </div>
-
-              <button
-                type="button"
-                className="nf-data-btn is-sm"
-                onClick={openCreateBindingModal}
-              >
-                <Plus size={13} />
-                <span>登记作品去向</span>
-              </button>
-            </div>
-
-            <div className="nf-data-filter-bar">
-              <div className="nf-data-tabs" role="tablist" aria-label="发布状态筛选">
-                {([
-                  ['all', '全部', statusCounts.all],
-                  ['published', '已发布', statusCounts.published],
-                  ['draft_filled', '草稿箱', statusCounts.draft_filled],
-                  ['planned', '计划发布', statusCounts.planned],
-                ] as const).map(([key, label, cnt]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    role="tab"
-                    aria-selected={statusFilter === key}
-                    className={'nf-data-tab ' + (statusFilter === key ? 'is-active' : '')}
-                    onClick={() => setStatusFilter(key)}
+                {isSafeHttpUrl(post.url) ? (
+                  <a
+                    className="nf-data-post-title"
+                    href={post.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={post.title}
                   >
-                    <span>{label}</span>
-                    <span className="nf-data-tab-cnt">{cnt}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="nf-data-filter-right">
-                {selectedAccount && (
-                  <button
-                    type="button"
-                    className="nf-data-active-acct-chip"
-                    onClick={() => setSelectedAccountId('')}
-                    title="点击取消该账号筛选"
-                  >
-                    <Filter size={11.5} />
-                    <span>{selectedAccount.platformShort} · {selectedAccount.displayName}</span>
-                    <X size={12} />
-                  </button>
+                    <span>{post.title}</span>
+                    <ExternalLink size={12} className="nf-data-post-ext-ico" />
+                  </a>
+                ) : (
+                  <div className="nf-data-post-title" title={post.title}>
+                    <span>{post.title}</span>
+                  </div>
                 )}
 
-                <select
-                  className="nf-data-select"
-                  aria-label="按平台筛选"
-                  value={platformFilter}
-                  onChange={e => setPlatformFilter(e.target.value)}
-                >
-                  <option value="all">全部平台</option>
-                  {PUBLISH_PLATFORMS.map(p => (
-                    <option key={p.id} value={p.id}>{p.name}</option>
-                  ))}
-                </select>
+                {post.excerpt && (
+                  <p className="nf-data-post-excerpt">{post.excerpt}</p>
+                )}
 
-                <label className="nf-data-search">
-                  <Search size={13} />
-                  <input
-                    type="search"
-                    placeholder="搜索作品标题或账号…"
-                    value={searchQuery}
-                    onChange={e => setSearchQuery(e.target.value)}
-                  />
-                </label>
-              </div>
-            </div>
+                {hasMetrics && (
+                  <div className="nf-data-post-metrics">
+                    {post.views > 0 && (
+                      <span><Eye size={11.5} />{fmtCompact(post.views)}</span>
+                    )}
+                    {post.likes > 0 && (
+                      <span><Heart size={11.5} />{fmtCompact(post.likes)}</span>
+                    )}
+                    {post.comments > 0 && (
+                      <span><MessageSquare size={11.5} />{fmtCompact(post.comments)}</span>
+                    )}
+                  </div>
+                )}
 
-            <div className="nf-data-table-card">
-              {filteredBindings.length === 0 ? (
-                <div className="nf-data-table-empty">
-                  <BarChart3 size={22} opacity={0.45} />
-                  <span>
-                    {overview.bindings.length === 0
-                      ? '暂无作品分发记录。你可以在作品库打开任一作品的右侧「发布去向」绑定，或点击右上方「登记作品去向」。'
-                      : '当前筛选条件下没有匹配的作品分发记录。'}
-                  </span>
+                <div className="nf-data-post-foot">
+                  {post.matchedWorkId ? (
+                    <button
+                      type="button"
+                      className="nf-data-matched-badge"
+                      title="打开关联的本地作品详情"
+                      onClick={() =>
+                        handleOpenMatchedWork(
+                          post.matchedWorkId,
+                          post.matchedSpaceId,
+                          post.matchedWorkTitle || post.title,
+                        )
+                      }
+                    >
+                      <Link2 size={12} />
+                      <span>已关联本地作品</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className={'nf-data-corpus-btn ' + (isImported ? 'is-done' : '')}
+                      disabled={isImporting}
+                      onClick={() => handleImportPostToCorpus(post)}
+                    >
+                      {isImported ? <Check size={12} /> : <BookmarkPlus size={12} />}
+                      <span>{isImporting ? '收入中…' : (isImported ? '已收入原料库' : '收入原料库')}</span>
+                    </button>
+                  )}
+
+                  {isSafeHttpUrl(post.url) && (
+                    <a
+                      className="nf-data-post-open"
+                      href={post.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span>原文</span>
+                      <ExternalLink size={11.5} />
+                    </a>
+                  )}
                 </div>
-              ) : (
-                <table className="nf-data-table">
-                  <thead>
-                    <tr>
-                      <th>作品标题</th>
-                      <th>分发渠道与账号</th>
-                      <th>状态</th>
-                      <th>线上链接</th>
-                      <th className="is-num">阅读 / 播放</th>
-                      <th className="is-num">点赞</th>
-                      <th className="is-num">评论</th>
-                      <th className="is-num">收藏</th>
-                      <th className="is-num">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredBindings.map(b => (
-                      <tr key={b.id}>
-                        <td>
-                          <button
-                            type="button"
-                            className="nf-data-work-link"
-                            onClick={() => handleOpenWorkPreview(b)}
-                            title="打开作品双栏详情预览"
-                          >
-                            <span className="nf-data-kind-tag">
-                              {WORK_KIND_LABELS[b.workKind] || '文章'}
-                            </span>
-                            <span className="nf-data-work-title">
-                              {b.workTitle || b.workId}
-                            </span>
-                          </button>
-                        </td>
-                        <td>
-                          <div className="nf-data-chan-cell">
-                            <span
-                              className="nf-data-plat-tag"
-                              style={{
-                                background: `color-mix(in srgb, ${b.color} 13%, transparent)`,
-                                color: b.color,
-                              }}
-                            >
-                              {b.platformShort}
-                            </span>
-                            <span className="nf-data-chan-acct">
-                              {b.accountName || (b.accountHandle ? `@${b.accountHandle}` : b.platformName)}
-                            </span>
-                          </div>
-                        </td>
-                        <td>
-                          <span className={`nf-data-status-pill is-${b.status}`}>
-                            {STATUS_LABELS[b.status] || b.status}
-                          </span>
-                        </td>
-                        <td>
-                          {isSafeHttpUrl(b.publishedUrl) ? (
-                            <a
-                              className="nf-data-ext-url"
-                              href={b.publishedUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              <span>线上链接</span>
-                              <ExternalLink size={12} />
-                            </a>
-                          ) : (
-                            <span className="nf-data-sec-hint">—</span>
-                          )}
-                        </td>
-                        <td className="is-num">{fmtCompact(b.views)}</td>
-                        <td className="is-num">{fmtCompact(b.likes)}</td>
-                        <td className="is-num">{fmtCompact(b.comments)}</td>
-                        <td className="is-num">{fmtCompact(b.saves)}</td>
-                        <td className="is-num">
-                          <div className="nf-data-row-acts">
-                            <button
-                              type="button"
-                              className="nf-data-icon-btn"
-                              title="编辑链接、状态与互动数据"
-                              onClick={() => openEditBindingModal(b)}
-                            >
-                              <Pencil size={13.5} />
-                            </button>
-                            <button
-                              type="button"
-                              className="nf-data-icon-btn is-danger"
-                              title="删除此条去向"
-                              onClick={() => handleDeleteBinding(b)}
-                            >
-                              <Trash2 size={13.5} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          </section>
+              </div>
+            </article>
+          )
+        })}
+      </div>
+    )
+  }
+
+  const renderBindingsSection = () => (
+    <>
+      <div className="nf-data-filter-bar">
+        <div className="nf-data-tabs" role="tablist" aria-label="发布状态筛选">
+          {([
+            ['all', '全部', statusCounts.all],
+            ['published', '已发布', statusCounts.published],
+            ['draft_filled', '草稿箱', statusCounts.draft_filled],
+            ['planned', '计划发布', statusCounts.planned],
+          ] as const).map(([key, label, cnt]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === key}
+              className={'nf-data-tab ' + (statusFilter === key ? 'is-active' : '')}
+              onClick={() => setStatusFilter(key)}
+            >
+              <span>{label}</span>
+              <span className="nf-data-tab-cnt">{cnt}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="nf-data-filter-right">
+          {!selectedAccount && (
+            <select
+              className="nf-data-select"
+              aria-label="按平台筛选"
+              value={platformFilter}
+              onChange={e => setPlatformFilter(e.target.value)}
+            >
+              <option value="all">全部平台</option>
+              {PUBLISH_PLATFORMS.map(p => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          )}
+
+          <label className="nf-data-search">
+            <Search size={13} />
+            <input
+              type="search"
+              placeholder="搜索作品标题或备注…"
+              value={searchQuery}
+              onChange={e => setSearchQuery(e.target.value)}
+            />
+          </label>
+
+          <button
+            type="button"
+            className="nf-data-btn is-sm"
+            onClick={openCreateBindingModal}
+          >
+            <Plus size={13} />
+            <span>登记去向</span>
+          </button>
         </div>
       </div>
 
-      {/* Modal 1: Auto-Collection Schedule Settings */}
+      <div className="nf-data-table-card">
+        {filteredBindings.length === 0 ? (
+          <div className="nf-data-table-empty">
+            <BarChart3 size={22} opacity={0.45} />
+            <span>
+              {scopedBindings.length === 0
+                ? '暂无作品去向绑定记录。你可以在作品库打开任一作品右侧「发布去向」绑定，或点击上方「登记去向」。'
+                : '当前筛选条件下没有匹配的作品分发记录。'}
+            </span>
+          </div>
+        ) : (
+          <table className="nf-data-table">
+            <thead>
+              <tr>
+                <th>作品标题</th>
+                {!selectedAccount && <th>分发渠道与账号</th>}
+                <th>状态</th>
+                <th>线上链接</th>
+                <th className="is-num">阅读 / 播放</th>
+                <th className="is-num">点赞</th>
+                <th className="is-num">评论</th>
+                <th className="is-num">收藏</th>
+                <th className="is-num">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredBindings.map(b => (
+                <tr key={b.id}>
+                  <td>
+                    <button
+                      type="button"
+                      className="nf-data-work-link"
+                      onClick={() => handleOpenMatchedWork(b.workId, b.spaceId, b.workTitle || b.workId)}
+                      title="打开作品双栏详情预览"
+                    >
+                      <span className="nf-data-kind-tag">
+                        {WORK_KIND_LABELS[b.workKind] || '文章'}
+                      </span>
+                      <span className="nf-data-work-title">
+                        {b.workTitle || b.workId}
+                      </span>
+                    </button>
+                  </td>
+                  {!selectedAccount && (
+                    <td>
+                      <div className="nf-data-chan-cell">
+                        <span
+                          className="nf-data-plat-tag"
+                          style={{
+                            background: `color-mix(in srgb, ${b.color} 13%, transparent)`,
+                            color: b.color,
+                          }}
+                        >
+                          {b.platformShort}
+                        </span>
+                        <span className="nf-data-chan-acct">
+                          {b.accountName || (b.accountHandle ? `@${b.accountHandle}` : b.platformName)}
+                        </span>
+                      </div>
+                    </td>
+                  )}
+                  <td>
+                    <span className={`nf-data-status-pill is-${b.status}`}>
+                      {STATUS_LABELS[b.status] || b.status}
+                    </span>
+                  </td>
+                  <td>
+                    {isSafeHttpUrl(b.publishedUrl) ? (
+                      <a
+                        className="nf-data-ext-url"
+                        href={b.publishedUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <span>线上链接</span>
+                        <ExternalLink size={12} />
+                      </a>
+                    ) : (
+                      <span className="nf-data-sec-hint">—</span>
+                    )}
+                  </td>
+                  <td className="is-num">{fmtCompact(b.views)}</td>
+                  <td className="is-num">{fmtCompact(b.likes)}</td>
+                  <td className="is-num">{fmtCompact(b.comments)}</td>
+                  <td className="is-num">{fmtCompact(b.saves)}</td>
+                  <td className="is-num">
+                    <div className="nf-data-row-acts">
+                      <button
+                        type="button"
+                        className="nf-data-icon-btn"
+                        title="编辑链接、状态与互动数据"
+                        onClick={() => openEditBindingModal(b)}
+                      >
+                        <Pencil size={13.5} />
+                      </button>
+                      <button
+                        type="button"
+                        className="nf-data-icon-btn is-danger"
+                        title="删除此条去向"
+                        onClick={() => handleDeleteBinding(b)}
+                      >
+                        <Trash2 size={13.5} />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </>
+  )
+
+  return (
+    <div className="nf-hub-layout nf-data-hub">
+      {/* Unified 240px Collapsible Secondary Sidebar */}
+      <AnimatedColumn
+        open={sidebarOpen}
+        width={sidebarWidth}
+        side="left"
+        className="nf-hub-nav"
+        ariaLabel="渠道数据导航"
+      >
+        <SecondarySidebarShell
+          title="数据"
+          offline={!isConnected}
+          primaryAction={{
+            icon: Plus,
+            title: '添加渠道账号',
+            onClick: openAddModal,
+          }}
+          onToggleCollapse={onToggleSidebar}
+          collapseTitle="收起侧边栏"
+          search={{
+            value: sideQuery,
+            onChange: setSideQuery,
+            placeholder: '搜索渠道账号…',
+          }}
+          footer={
+            <button
+              type="button"
+              className="nf-data-side-sched-btn"
+              title="配置定时自动搜集"
+              onClick={openScheduleModal}
+            >
+              <span className={'nf-data-sched-dot ' + (schedule.enabled ? 'is-on' : '')} />
+              <span className="nf-data-side-sched-text">
+                {schedule.enabled ? `每日 ${schedule.dailyTime} 自动搜集` : '定时自动搜集已暂停'}
+              </span>
+              <Clock size={12.5} opacity={0.65} />
+            </button>
+          }
+        >
+          <div className="nf-hub-nav-list nf-data-side-list">
+            {/* Top Item: 全网总盘 */}
+            <button
+              type="button"
+              className={'nf-hub-nav-item nf-data-side-overview' + (!selectedAccountId ? ' active' : '')}
+              onClick={() => setSelectedAccountId('')}
+            >
+              <span className="nf-data-side-overview-ico">
+                <Globe size={15} />
+              </span>
+              <div className="nf-data-side-item-body">
+                <span className="nf-data-side-item-title">全网总盘</span>
+                <small className="nf-data-side-item-sub">
+                  {summary.accountCount} 个账号 · {fmtCompact(summary.totalFollowers)} 粉丝
+                </small>
+              </div>
+            </button>
+
+            <div className="nf-data-side-sec-label">
+              <span>渠道账号</span>
+              <span className="nf-data-side-sec-cnt">{filteredSidebarAccounts.length}</span>
+            </div>
+
+            {filteredSidebarAccounts.length === 0 ? (
+              <div className="nf-data-side-empty">
+                {overview.accounts.length === 0 ? (
+                  <>
+                    <span>尚未添加渠道账号</span>
+                    <button type="button" className="nf-data-side-add-link" onClick={openAddModal}>
+                      + 粘贴链接一键添加
+                    </button>
+                  </>
+                ) : (
+                  <span>未找到匹配的渠道账号</span>
+                )}
+              </div>
+            ) : (
+              filteredSidebarAccounts.map(acct => {
+                const active = selectedAccountId === acct.id
+                return (
+                  <button
+                    key={acct.id}
+                    type="button"
+                    className={'nf-hub-nav-item nf-data-side-acct' + (active ? ' active' : '')}
+                    onClick={() => {
+                      setSelectedAccountId(acct.id)
+                      setWorkspaceTab('posts')
+                    }}
+                  >
+                    <AccountAvatar
+                      avatarUrl={acct.avatarUrl}
+                      label={acct.platformShort || acct.displayName}
+                      color={acct.color}
+                      size="sm"
+                    />
+                    <div className="nf-data-side-item-body">
+                      <span className="nf-data-side-item-title">{acct.displayName}</span>
+                      <small className="nf-data-side-item-sub">
+                        {acct.platformShort}
+                        {acct.handle ? ` · @${acct.handle}` : ''}
+                      </small>
+                    </div>
+                    <div className="nf-data-side-acct-right">
+                      <span className="nf-data-side-fans">{fmtCompact(acct.followers)}</span>
+                      <span
+                        className={`nf-data-health-dot is-${acct.loginStatus || 'unknown'}`}
+                        title={LOGIN_LABELS[acct.loginStatus] || '待校验'}
+                      />
+                    </div>
+                  </button>
+                )
+              })
+            )}
+          </div>
+        </SecondarySidebarShell>
+      </AnimatedColumn>
+
+      {/* Right Main Canvas Sheet */}
+      <section className="nf-hub-sheet nf-data-sheet" aria-label={selectedAccount ? selectedAccount.displayName : '全网总盘'}>
+        <div className="nf-data-scroll">
+          <div className="nf-data-inner">
+            {degraded && (
+              <div className="nf-data-notice" role="status">
+                <AlertCircle size={15} />
+                <span>{degraded}</span>
+                <button type="button" className="nf-data-btn is-sm" onClick={() => refresh()}>
+                  重试
+                </button>
+              </div>
+            )}
+
+            {!selectedAccount ? (
+              /* ═══════════════ VIEW A: 全网总盘 ═══════════════ */
+              <>
+                <header className="nf-data-header">
+                  <div className="nf-data-title-group">
+                    <div className="nf-data-title-row">
+                      {!sidebarOpen && onToggleSidebar && (
+                        <button
+                          type="button"
+                          className="nf-icon-btn"
+                          title="展开侧边栏"
+                          onClick={onToggleSidebar}
+                        >
+                          <PanelLeft size={16} />
+                        </button>
+                      )}
+                      <h1 className="nf-data-title">全网总盘</h1>
+                      <div className="nf-data-range-seg" role="group" aria-label="统计周期">
+                        <button
+                          type="button"
+                          className={'nf-data-range-btn ' + (rangeDays === 7 ? 'is-active' : '')}
+                          onClick={() => setRangeDays(7)}
+                        >
+                          近 7 天
+                        </button>
+                        <button
+                          type="button"
+                          className={'nf-data-range-btn ' + (rangeDays === 30 ? 'is-active' : '')}
+                          onClick={() => setRangeDays(30)}
+                        >
+                          近 30 天
+                        </button>
+                      </div>
+                    </div>
+                    <p className="nf-data-sub">
+                      多平台矩阵资产、零风控首屏线上作品沉淀与作品分发账本（外挂独立 SQLite，零侵入本地文稿）
+                    </p>
+                  </div>
+
+                  <div className="nf-data-head-actions">
+                    <button
+                      type="button"
+                      className="nf-data-sched-pill"
+                      title="配置 AI 每日定时自动搜集"
+                      onClick={openScheduleModal}
+                    >
+                      <span className={'nf-data-sched-dot ' + (schedule.enabled ? 'is-on' : '')} />
+                      <span>
+                        {schedule.enabled ? `每日 ${schedule.dailyTime} 自动搜集` : '自动搜集已暂停'}
+                      </span>
+                      <span className="nf-data-sched-meta">({fmtRelativeTime(schedule.lastRunAt)})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="nf-data-btn"
+                      disabled={syncing || loading}
+                      onClick={() => handleRunSync()}
+                    >
+                      <RefreshCw size={14} className={syncing ? 'nf-data-spin' : ''} />
+                      <span>{syncing ? '安全同步中…' : '立即搜集'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="nf-data-btn is-primary"
+                      onClick={openAddModal}
+                    >
+                      <Plus size={14} />
+                      <span>添加渠道账号</span>
+                    </button>
+                  </div>
+                </header>
+
+                {/* 4 Cross-Platform Summary Cards */}
+                <section className="nf-data-summary-grid" aria-label="渠道与分发核心指标">
+                  <div className="nf-data-stat-card">
+                    <div className="nf-data-stat-head">
+                      <span>持有渠道账号</span>
+                      <span className="nf-data-stat-ico"><Layers size={14} /></span>
+                    </div>
+                    <div className="nf-data-stat-main">
+                      <span className="nf-data-stat-val">{summary.accountCount}</span>
+                      <span className="nf-data-stat-unit">个账号</span>
+                    </div>
+                    <div className="nf-data-stat-foot">
+                      覆盖 {summary.platformCount} 个内容平台 · 支持单链接一键建号
+                    </div>
+                  </div>
+
+                  <div className="nf-data-stat-card">
+                    <div className="nf-data-stat-head">
+                      <span>全网总粉丝</span>
+                      <span className="nf-data-stat-ico"><Users size={14} /></span>
+                    </div>
+                    <div className="nf-data-stat-main">
+                      <span className="nf-data-stat-val">{fmtCompact(summary.totalFollowers)}</span>
+                      <span
+                        className={
+                          'nf-data-delta-pill ' +
+                          (netDelta > 0 ? 'is-up' : netDelta < 0 ? 'is-down' : '')
+                        }
+                      >
+                        {netDelta > 0 && <ArrowUpRight size={12} />}
+                        {netDelta < 0 && <ArrowDownRight size={12} />}
+                        {netDelta > 0 ? `+${fmtCompact(netDelta)}` : netDelta < 0 ? fmtCompact(netDelta) : '持平'}
+                      </span>
+                    </div>
+                    <div className="nf-data-stat-foot">
+                      近 {rangeDays} 天全网粉丝净增涨跌
+                    </div>
+                  </div>
+
+                  <div className="nf-data-stat-card">
+                    <div className="nf-data-stat-head">
+                      <span>线上作品 / 绑定去向</span>
+                      <span className="nf-data-stat-ico"><FileText size={14} /></span>
+                    </div>
+                    <div className="nf-data-stat-main">
+                      <span className="nf-data-stat-val">{totalOnlinePosts}</span>
+                      <span className="nf-data-stat-unit">篇线上沉淀</span>
+                    </div>
+                    <div className="nf-data-stat-foot">
+                      已发布去向 {summary.publishedBindingsCount} 条 · 关联 {summary.totalBoundWorksCount} 篇本地稿
+                    </div>
+                  </div>
+
+                  <div className="nf-data-stat-card">
+                    <div className="nf-data-stat-head">
+                      <span>累计阅读播放 / 互动</span>
+                      <span className="nf-data-stat-ico"><TrendingUp size={14} /></span>
+                    </div>
+                    <div className="nf-data-stat-main">
+                      <span className="nf-data-stat-val">{fmtCompact(summary.totalViews)}</span>
+                      <span className="nf-data-stat-unit">阅读/播放</span>
+                    </div>
+                    <div className="nf-data-stat-foot">
+                      累计互动 {fmtCompact(summary.totalInteractions)}（点赞 · 评论 · 收藏）
+                    </div>
+                  </div>
+                </section>
+
+                {/* Compact Account Matrix Overview */}
+                <section className="nf-data-sec" aria-label="渠道账号矩阵">
+                  <div className="nf-data-sec-head">
+                    <div className="nf-data-sec-title-wrap">
+                      <h2 className="nf-data-sec-title">渠道矩阵（{overview.accounts.length}）</h2>
+                      <span className="nf-data-sec-hint">点击任意账号进入该号专属主页与线上作品陈列墙</span>
+                    </div>
+                  </div>
+
+                  {overview.accounts.length === 0 ? (
+                    <div className="nf-data-empty-card">
+                      <div className="nf-data-empty-dots">
+                        {PUBLISH_PLATFORMS.map(p => (
+                          <span
+                            key={p.id}
+                            className="nf-data-empty-chip"
+                            style={{
+                              background: `color-mix(in srgb, ${p.color} 13%, transparent)`,
+                              color: p.color,
+                            }}
+                          >
+                            {p.short}
+                          </span>
+                        ))}
+                      </div>
+                      <h3>粘贴一条链接，3 秒建立你的创作者渠道矩阵</h3>
+                      <p>
+                        支持粘贴知乎、小红书、B站、抖音、微博、X、即刻、YouTube 主页链接，或任意一篇微信公众号文章链接；Susie 自动识别账号信息并只读沉淀首屏公开作品。
+                      </p>
+                      <button
+                        type="button"
+                        className="nf-data-btn is-point"
+                        onClick={openAddModal}
+                      >
+                        <Sparkles size={14} />
+                        <span>粘贴链接添加第一个账号</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="nf-data-acct-grid">
+                      {overview.accounts.map(acct => {
+                        const acctDelta = rangeDays === 7
+                          ? (acct.delta7d ?? acct.followersDelta)
+                          : (acct.delta30d ?? acct.followersDelta)
+                        const snaps = overview.snapshotsByAccount[acct.id] || []
+                        const postCount = overview.postsCountByAccount[acct.id] ?? acct.onlinePostsCount ?? 0
+                        const busySync = syncingAcctId === acct.id
+
+                        return (
+                          <article
+                            key={acct.id}
+                            className="nf-data-acct-card"
+                            onClick={() => {
+                              setSelectedAccountId(acct.id)
+                              setWorkspaceTab('posts')
+                            }}
+                          >
+                            <div className="nf-data-acct-top">
+                              <div className="nf-data-acct-ident">
+                                <AccountAvatar
+                                  avatarUrl={acct.avatarUrl}
+                                  label={acct.platformShort || acct.platformName || '号'}
+                                  color={acct.color}
+                                  size="md"
+                                />
+                                <div className="nf-data-acct-names">
+                                  <div className="nf-data-acct-name-line">
+                                    <span className="nf-data-acct-name">{acct.displayName}</span>
+                                    <span
+                                      className="nf-data-plat-tag"
+                                      style={{
+                                        background: `color-mix(in srgb, ${acct.color} 12%, transparent)`,
+                                        color: acct.color,
+                                      }}
+                                    >
+                                      {acct.platformShort}
+                                    </span>
+                                  </div>
+                                  <span className="nf-data-acct-handle">
+                                    {acct.handle ? `@${acct.handle}` : acct.platformName}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <span className={`nf-data-login-pill is-${acct.loginStatus || 'unknown'}`}>
+                                {LOGIN_LABELS[acct.loginStatus] || '待校验'}
+                              </span>
+                            </div>
+
+                            <div className="nf-data-acct-mid">
+                              <div className="nf-data-acct-fans">
+                                <span className="nf-data-acct-fans-lbl">粉丝规模</span>
+                                <div className="nf-data-acct-fans-row">
+                                  <span className="nf-data-acct-fans-num">{fmtCompact(acct.followers)}</span>
+                                  <span
+                                    className={
+                                      'nf-data-delta-pill ' +
+                                      (acctDelta > 0 ? 'is-up' : acctDelta < 0 ? 'is-down' : '')
+                                    }
+                                  >
+                                    {acctDelta > 0 ? `+${fmtCompact(acctDelta)}` : acctDelta < 0 ? fmtCompact(acctDelta) : '0'}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="nf-data-spark-wrap">
+                                <AccountSparkline
+                                  snapshots={snaps}
+                                  currentFollowers={acct.followers}
+                                  color={acct.color}
+                                />
+                                <span className="nf-data-spark-cap">
+                                  {snaps.length > 1 ? `${snaps.length} 日快照` : '趋势基线'}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="nf-data-acct-kpis">
+                              <span>线上作品 <strong>{postCount}</strong> 篇</span>
+                              <span>去向绑定 <strong>{acct.boundWorksCount}</strong> 条</span>
+                              <span>阅读/播放 <strong>{fmtCompact(acct.totalViews)}</strong></span>
+                            </div>
+
+                            <div className="nf-data-acct-foot" onClick={e => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                className="nf-data-open-creator"
+                                onClick={() => {
+                                  setSelectedAccountId(acct.id)
+                                  setWorkspaceTab('posts')
+                                }}
+                              >
+                                <span>进入作品陈列墙</span>
+                                <ChevronRight size={12.5} />
+                              </button>
+
+                              <div className="nf-data-acct-tools">
+                                <button
+                                  type="button"
+                                  className="nf-data-icon-btn"
+                                  title="安全同步此账号首屏"
+                                  disabled={busySync || syncing}
+                                  onClick={() => handleRunSync(acct.id)}
+                                >
+                                  <RefreshCw size={13.5} className={busySync ? 'nf-data-spin' : ''} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="nf-data-icon-btn"
+                                  title="编辑账号信息"
+                                  onClick={() => openEditAccountModal(acct)}
+                                >
+                                  <Pencil size={13.5} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="nf-data-icon-btn is-danger"
+                                  title="移除账号"
+                                  onClick={() => handleDeleteAccount(acct)}
+                                >
+                                  <Trash2 size={13.5} />
+                                </button>
+                              </div>
+                            </div>
+                          </article>
+                        )
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                {/* Recent Online Posts & Work Bindings Stream */}
+                <section className="nf-data-sec" aria-label="近期线上作品与分发账本">
+                  <div className="nf-data-sec-head">
+                    <div className="nf-data-tabs" role="tablist" aria-label="总盘内容视图切换">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={overviewStreamTab === 'posts'}
+                        className={'nf-data-tab ' + (overviewStreamTab === 'posts' ? 'is-active' : '')}
+                        onClick={() => setOverviewStreamTab('posts')}
+                      >
+                        <span>线上内容陈列墙</span>
+                        <span className="nf-data-tab-cnt">{overview.posts.length}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={overviewStreamTab === 'bindings'}
+                        className={'nf-data-tab ' + (overviewStreamTab === 'bindings' ? 'is-active' : '')}
+                        onClick={() => setOverviewStreamTab('bindings')}
+                      >
+                        <span>作品去向账本</span>
+                        <span className="nf-data-tab-cnt">{statusCounts.all}</span>
+                      </button>
+                    </div>
+
+                    {overviewStreamTab === 'posts' && (
+                      <div className="nf-data-filter-right">
+                        <select
+                          className="nf-data-select"
+                          aria-label="按平台筛选线上作品"
+                          value={platformFilter}
+                          onChange={e => setPlatformFilter(e.target.value)}
+                        >
+                          <option value="all">全部平台</option>
+                          {PUBLISH_PLATFORMS.map(p => (
+                            <option key={p.id} value={p.id}>{p.name}</option>
+                          ))}
+                        </select>
+                        <label className="nf-data-search">
+                          <Search size={13} />
+                          <input
+                            type="search"
+                            placeholder="搜索线上作品标题…"
+                            value={postQuery}
+                            onChange={e => setPostQuery(e.target.value)}
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+
+                  {overviewStreamTab === 'posts'
+                    ? renderPostsWall(filteredPosts, true)
+                    : renderBindingsSection()}
+                </section>
+              </>
+            ) : (
+              /* ═══════════════ VIEW B: 专属账号主页工作区 ═══════════════ */
+              <>
+                <div className="nf-data-acct-hero">
+                  <div className="nf-data-hero-top">
+                    <div className="nf-data-hero-left">
+                      {!sidebarOpen && onToggleSidebar && (
+                        <button
+                          type="button"
+                          className="nf-icon-btn"
+                          title="展开侧边栏"
+                          onClick={onToggleSidebar}
+                        >
+                          <PanelLeft size={16} />
+                        </button>
+                      )}
+                      <AccountAvatar
+                        avatarUrl={selectedAccount.avatarUrl}
+                        label={selectedAccount.platformShort || selectedAccount.displayName}
+                        color={selectedAccount.color}
+                        size="lg"
+                      />
+                      <div className="nf-data-hero-ident">
+                        <div className="nf-data-hero-title-row">
+                          <h1 className="nf-data-hero-name">{selectedAccount.displayName}</h1>
+                          <span
+                            className="nf-data-plat-tag"
+                            style={{
+                              background: `color-mix(in srgb, ${selectedAccount.color} 14%, transparent)`,
+                              color: selectedAccount.color,
+                            }}
+                          >
+                            {selectedAccount.platformName}
+                          </span>
+                          <span className={`nf-data-login-pill is-${selectedAccount.loginStatus || 'unknown'}`}>
+                            {LOGIN_LABELS[selectedAccount.loginStatus] || '待校验'}
+                          </span>
+                        </div>
+                        <div className="nf-data-hero-sub-row">
+                          {selectedAccount.handle && <span>@{selectedAccount.handle}</span>}
+                          {selectedAccount.homeUrl && isSafeHttpUrl(selectedAccount.homeUrl) && (
+                            <a
+                              href={selectedAccount.homeUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="nf-data-ext-url"
+                            >
+                              <span>主页链接</span>
+                              <ExternalLink size={11.5} />
+                            </a>
+                          )}
+                          <span>最近同步：{fmtRelativeTime(selectedAccount.lastSyncedAt)}</span>
+                        </div>
+                        {selectedAccount.notes && (
+                          <p className="nf-data-hero-bio">{selectedAccount.notes}</p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="nf-data-hero-actions">
+                      <button
+                        type="button"
+                        className="nf-data-btn is-primary"
+                        disabled={syncingAcctId === selectedAccount.id || syncing}
+                        onClick={() => handleRunSync(selectedAccount.id)}
+                      >
+                        <RefreshCw
+                          size={13.5}
+                          className={syncingAcctId === selectedAccount.id ? 'nf-data-spin' : ''}
+                        />
+                        <span>{syncingAcctId === selectedAccount.id ? '同步中…' : '同步此账号'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="nf-data-btn"
+                        disabled={openingAcctId === selectedAccount.id}
+                        onClick={() => handleOpenCreatorCenter(selectedAccount)}
+                      >
+                        <span>{openingAcctId === selectedAccount.id ? '打开中…' : '打开创作者后台'}</span>
+                        <ExternalLink size={13} />
+                      </button>
+
+                      <button
+                        type="button"
+                        className="nf-data-icon-btn"
+                        title="编辑账号信息"
+                        onClick={() => openEditAccountModal(selectedAccount)}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="nf-data-icon-btn is-danger"
+                        title="删除账号"
+                        onClick={() => handleDeleteAccount(selectedAccount)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {selectedAccount.loginStatus === 'expired' && (
+                    <div className="nf-data-notice" role="status">
+                      <AlertCircle size={14} />
+                      <span>登录已过期，请前往浏览器重新登录后再点击「同步此账号」（已触发零风控安全熔断，绝不重复重试）。</span>
+                      <button
+                        type="button"
+                        className="nf-data-btn is-sm"
+                        onClick={() => handleOpenCreatorCenter(selectedAccount)}
+                      >
+                        前往登录
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="nf-data-hero-metrics">
+                    <div className="nf-data-hero-metric-box">
+                      <span className="nf-data-hero-metric-lbl">粉丝规模</span>
+                      <div className="nf-data-acct-fans-row">
+                        <span className="nf-data-hero-metric-val">{fmtCompact(selectedAccount.followers)}</span>
+                        {(() => {
+                          const d = rangeDays === 7
+                            ? (selectedAccount.delta7d ?? selectedAccount.followersDelta)
+                            : (selectedAccount.delta30d ?? selectedAccount.followersDelta)
+                          return (
+                            <span
+                              className={
+                                'nf-data-delta-pill ' +
+                                (d > 0 ? 'is-up' : d < 0 ? 'is-down' : '')
+                              }
+                            >
+                              {d > 0 ? `+${fmtCompact(d)}` : d < 0 ? fmtCompact(d) : '持平'}
+                            </span>
+                          )
+                        })()}
+                      </div>
+                    </div>
+
+                    <div className="nf-data-hero-metric-box">
+                      <span className="nf-data-hero-metric-lbl">线上沉淀作品</span>
+                      <span className="nf-data-hero-metric-val">{accountPosts.length}</span>
+                    </div>
+
+                    <div className="nf-data-hero-metric-box">
+                      <span className="nf-data-hero-metric-lbl">累计阅读 / 播放</span>
+                      <span className="nf-data-hero-metric-val">{fmtCompact(selectedAccount.totalViews)}</span>
+                    </div>
+
+                    <div className="nf-data-hero-metric-box">
+                      <span className="nf-data-hero-metric-lbl">累计获赞 / 互动</span>
+                      <span className="nf-data-hero-metric-val">{fmtCompact(selectedAccount.totalInteractions)}</span>
+                    </div>
+
+                    <div className="nf-data-hero-spark">
+                      <AccountSparkline
+                        snapshots={overview.snapshotsByAccount[selectedAccount.id] || []}
+                        currentFollowers={selectedAccount.followers}
+                        color={selectedAccount.color}
+                      />
+                      <span className="nf-data-spark-cap">近 {rangeDays} 天趋势</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Account Content Wall vs Work Distribution Ledger Switcher */}
+                <section className="nf-data-sec" aria-label="账号线上内容陈列墙与去向账本">
+                  <div className="nf-data-sec-head">
+                    <div className="nf-data-tabs" role="tablist" aria-label="账号内容视图">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={workspaceTab === 'posts'}
+                        className={'nf-data-tab ' + (workspaceTab === 'posts' ? 'is-active' : '')}
+                        onClick={() => setWorkspaceTab('posts')}
+                      >
+                        <span>线上内容陈列墙</span>
+                        <span className="nf-data-tab-cnt">{accountPosts.length}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={workspaceTab === 'bindings'}
+                        className={'nf-data-tab ' + (workspaceTab === 'bindings' ? 'is-active' : '')}
+                        onClick={() => setWorkspaceTab('bindings')}
+                      >
+                        <span>作品去向账本</span>
+                        <span className="nf-data-tab-cnt">{scopedBindings.length}</span>
+                      </button>
+                    </div>
+
+                    {workspaceTab === 'posts' && (
+                      <div className="nf-data-filter-right">
+                        <label className="nf-data-search">
+                          <Search size={13} />
+                          <input
+                            type="search"
+                            placeholder="筛选本账号线上作品…"
+                            value={postQuery}
+                            onChange={e => setPostQuery(e.target.value)}
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+
+                  {workspaceTab === 'posts'
+                    ? renderPostsWall(filteredPosts, false)
+                    : renderBindingsSection()}
+                </section>
+              </>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Modal 1: Ultra-Minimal Single-Link Add Account Modal */}
+      <Dialog.Root open={addModalOpen} onOpenChange={setAddModalOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="nf-data-dialog-overlay" />
+          <Dialog.Content className="nf-data-dialog-content is-magic">
+            <div className="nf-data-dialog-head">
+              <div>
+                <Dialog.Title className="nf-data-dialog-title">添加渠道账号</Dialog.Title>
+                <Dialog.Description className="nf-data-dialog-desc">
+                  粘贴账号主页链接或任意一篇已发作品链接，自动识别平台、账号资料与首屏公开作品。
+                </Dialog.Description>
+              </div>
+              <Dialog.Close asChild>
+                <button type="button" className="nf-data-icon-btn" aria-label="关闭">
+                  <X size={15} />
+                </button>
+              </Dialog.Close>
+            </div>
+
+            {!showManualFallback ? (
+              <div className="nf-data-magic-body">
+                {/* Single Focused URL Input */}
+                <form
+                  className="nf-data-magic-input-bar"
+                  onSubmit={e => {
+                    e.preventDefault()
+                    void triggerResolveUrl(urlInput)
+                  }}
+                >
+                  <Link2 size={15} className="nf-data-magic-ico" />
+                  <input
+                    type="text"
+                    autoFocus
+                    className="nf-data-magic-input"
+                    placeholder="粘贴账号主页链接，或该账号发布的任意一篇作品链接（支持知乎、小红书、B站、抖音、微博、X、即刻、公众号文章链接…）"
+                    value={urlInput}
+                    onChange={e => {
+                      const val = e.target.value
+                      setUrlInput(val)
+                      setResolveError('')
+                      scheduleAutoResolve(val)
+                    }}
+                    onPaste={e => {
+                      const pasted = e.clipboardData?.getData('text') || ''
+                      if (pasted && looksLikeResolvableUrl(pasted)) {
+                        scheduleAutoResolve(pasted)
+                      }
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    className="nf-data-btn is-sm is-primary"
+                    disabled={resolvingUrl || !urlInput.trim()}
+                  >
+                    <Sparkles size={12.5} className={resolvingUrl ? 'nf-data-spin' : ''} />
+                    <span>{resolvingUrl ? '识别中…' : '智能识别'}</span>
+                  </button>
+                </form>
+
+                {resolveError && (
+                  <div className="nf-data-resolve-err" role="alert">
+                    <AlertCircle size={13.5} />
+                    <span>{resolveError}</span>
+                  </div>
+                )}
+
+                {/* Resolving Skeleton Preview Card */}
+                {resolvingUrl && (
+                  <div className="nf-data-resolve-skel">
+                    <div className="nf-data-resolve-skel-head">
+                      <span className="nf-data-skel-avatar" />
+                      <div className="nf-data-resolve-skel-lines">
+                        <span className="nf-data-skel-line is-w40" />
+                        <span className="nf-data-skel-line is-w60" />
+                      </div>
+                    </div>
+                    <div className="nf-data-resolve-skel-status">
+                      <Sparkles size={13} className="nf-data-spin" />
+                      <span>AI 嗅探解析中…（只读读取首屏公开信息，零风控安全检测）</span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Resolved Account Confirmation Card */}
+                {!resolvingUrl && resolvedDraft && (
+                  <div className="nf-data-confirm-card">
+                    <div className="nf-data-confirm-top">
+                      <AccountAvatar
+                        avatarUrl={resolvedDraft.avatarUrl}
+                        label={resolvedDraft.platformShort || resolvedDraft.displayName}
+                        color={resolvedDraft.color}
+                        size="lg"
+                      />
+                      <div className="nf-data-confirm-info">
+                        <div className="nf-data-confirm-name-row">
+                          {editingResolvedName ? (
+                            <input
+                              type="text"
+                              autoFocus
+                              className="nf-data-inline-name-input"
+                              value={resolvedDraft.displayName}
+                              onChange={e =>
+                                setResolvedDraft(prev => (prev ? { ...prev, displayName: e.target.value } : prev))
+                              }
+                              onBlur={() => setEditingResolvedName(false)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter' || e.key === 'Escape') setEditingResolvedName(false)
+                              }}
+                            />
+                          ) : (
+                            <>
+                              <strong className="nf-data-confirm-name">{resolvedDraft.displayName}</strong>
+                              <button
+                                type="button"
+                                className="nf-data-icon-btn is-xs"
+                                title="修改账号显示名"
+                                onClick={() => setEditingResolvedName(true)}
+                              >
+                                <Pencil size={12} />
+                              </button>
+                            </>
+                          )}
+                          <span
+                            className="nf-data-plat-tag"
+                            style={{
+                              background: `color-mix(in srgb, ${resolvedDraft.color} 14%, transparent)`,
+                              color: resolvedDraft.color,
+                            }}
+                          >
+                            {resolvedDraft.platformShort}
+                          </span>
+                        </div>
+
+                        <div className="nf-data-confirm-meta">
+                          {resolvedDraft.handle && <span>@{resolvedDraft.handle}</span>}
+                          <span className="nf-data-method-chip">
+                            {METHOD_LABELS[resolvedDraft.method] || '智能识别'}
+                            {resolvedDraft.aiEnhanced ? ' · AI 补全' : ''}
+                          </span>
+                        </div>
+
+                        {resolvedDraft.notes && (
+                          <p className="nf-data-confirm-bio">{resolvedDraft.notes}</p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="nf-data-confirm-stats">
+                      <div className="nf-data-confirm-stat">
+                        <span>粉丝</span>
+                        <strong>{fmtCompact(resolvedDraft.followers)}</strong>
+                      </div>
+                      <div className="nf-data-confirm-stat">
+                        <span>作品</span>
+                        <strong>{fmtCompact(resolvedDraft.totalPosts)}</strong>
+                      </div>
+                      <div className="nf-data-confirm-stat">
+                        <span>获赞/互动</span>
+                        <strong>{fmtCompact(resolvedDraft.totalInteractions)}</strong>
+                      </div>
+                    </div>
+
+                    {resolvedDraft.previewPosts.length > 0 && (
+                      <div className="nf-data-confirm-posts">
+                        <div className="nf-data-confirm-posts-badge">
+                          <Check size={12.5} />
+                          <span>已发现首屏 {resolvedDraft.previewPosts.length} 篇公开作品（确认后立即写入陈列墙）</span>
+                        </div>
+                        <ul className="nf-data-confirm-posts-list">
+                          {resolvedDraft.previewPosts.slice(0, 3).map((p, idx) => (
+                            <li key={p.url || idx}>
+                              <FileText size={11.5} />
+                              <span>{p.title}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {resolvedDraft.warning && (
+                      <div className="nf-data-confirm-warn">
+                        <AlertCircle size={13} />
+                        <span>{resolvedDraft.warning}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="nf-data-magic-foot">
+                  <button
+                    type="button"
+                    className="nf-data-manual-link"
+                    onClick={() => setShowManualFallback(true)}
+                  >
+                    还没有主页链接？手动登记 →
+                  </button>
+
+                  <div className="nf-data-magic-foot-acts">
+                    <Dialog.Close asChild>
+                      <button type="button" className="nf-data-btn">取消</button>
+                    </Dialog.Close>
+                    {resolvedDraft && (
+                      <button
+                        type="button"
+                        className="nf-data-btn is-primary"
+                        disabled={savingAccount}
+                        onClick={handleConfirmAddResolved}
+                      >
+                        {savingAccount ? '添加中…' : '确认添加'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* Compact Manual Fallback Form (only expanded when explicitly clicked) */
+              <form className="nf-data-form" onSubmit={handleSaveManualAccount}>
+                <div className="nf-data-field">
+                  <label>所属内容平台</label>
+                  <div className="nf-data-plat-picker">
+                    {PUBLISH_PLATFORMS.map(p => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={'nf-data-plat-opt ' + (acctForm.platformId === p.id ? 'is-picked' : '')}
+                        onClick={() => setAcctForm(f => ({ ...f, platformId: p.id }))}
+                      >
+                        <span className="nf-data-plat-dot" style={{ background: p.color }} />
+                        <span>{p.short}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="nf-data-form-row">
+                  <div className="nf-data-field">
+                    <label htmlFor="nf-manual-name">账号显示名称 *</label>
+                    <input
+                      id="nf-manual-name"
+                      className="nf-data-input"
+                      placeholder="如：思维燃烧 / 公众号主号"
+                      value={acctForm.displayName}
+                      onChange={e => setAcctForm(f => ({ ...f, displayName: e.target.value }))}
+                      required
+                    />
+                  </div>
+                  <div className="nf-data-field">
+                    <label htmlFor="nf-manual-handle">账号标识 / @Handle</label>
+                    <input
+                      id="nf-manual-handle"
+                      className="nf-data-input"
+                      placeholder="选填"
+                      value={acctForm.handle}
+                      onChange={e => setAcctForm(f => ({ ...f, handle: e.target.value }))}
+                    />
+                  </div>
+                </div>
+
+                <div className="nf-data-form-row">
+                  <div className="nf-data-field">
+                    <label htmlFor="nf-manual-fans">当前粉丝数</label>
+                    <input
+                      id="nf-manual-fans"
+                      type="number"
+                      min={0}
+                      className="nf-data-input"
+                      value={acctForm.followers}
+                      onChange={e => setAcctForm(f => ({ ...f, followers: e.target.value }))}
+                    />
+                  </div>
+                  <div className="nf-data-field">
+                    <label htmlFor="nf-manual-notes">定位备注</label>
+                    <input
+                      id="nf-manual-notes"
+                      className="nf-data-input"
+                      placeholder="选填"
+                      value={acctForm.notes}
+                      onChange={e => setAcctForm(f => ({ ...f, notes: e.target.value }))}
+                    />
+                  </div>
+                </div>
+
+                <div className="nf-data-magic-foot">
+                  <button
+                    type="button"
+                    className="nf-data-manual-link"
+                    onClick={() => setShowManualFallback(false)}
+                  >
+                    ← 返回单链接智能识别
+                  </button>
+                  <div className="nf-data-magic-foot-acts">
+                    <Dialog.Close asChild>
+                      <button type="button" className="nf-data-btn">取消</button>
+                    </Dialog.Close>
+                    <button type="submit" className="nf-data-btn is-primary" disabled={savingAccount}>
+                      {savingAccount ? '保存中…' : '确认登记'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Modal 2: Edit Existing Channel Account */}
+      <Dialog.Root open={editModalOpen} onOpenChange={setEditModalOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="nf-data-dialog-overlay" />
+          <Dialog.Content className="nf-data-dialog-content">
+            <div className="nf-data-dialog-head">
+              <div>
+                <Dialog.Title className="nf-data-dialog-title">编辑渠道账号</Dialog.Title>
+                <Dialog.Description className="nf-data-dialog-desc">
+                  修改账号显示名称、主页链接或手动校准核心指标。
+                </Dialog.Description>
+              </div>
+              <Dialog.Close asChild>
+                <button type="button" className="nf-data-icon-btn" aria-label="关闭">
+                  <X size={15} />
+                </button>
+              </Dialog.Close>
+            </div>
+
+            <form className="nf-data-form" onSubmit={handleSaveManualAccount}>
+              <div className="nf-data-form-row">
+                <div className="nf-data-field">
+                  <label htmlFor="nf-edit-name">账号显示名称 *</label>
+                  <input
+                    id="nf-edit-name"
+                    className="nf-data-input"
+                    value={acctForm.displayName}
+                    onChange={e => setAcctForm(f => ({ ...f, displayName: e.target.value }))}
+                    required
+                  />
+                </div>
+                <div className="nf-data-field">
+                  <label htmlFor="nf-edit-handle">账号标识 / @Handle</label>
+                  <input
+                    id="nf-edit-handle"
+                    className="nf-data-input"
+                    value={acctForm.handle}
+                    onChange={e => setAcctForm(f => ({ ...f, handle: e.target.value }))}
+                  />
+                </div>
+              </div>
+
+              <div className="nf-data-field">
+                <label htmlFor="nf-edit-url">主页 / 作品参考链接</label>
+                <input
+                  id="nf-edit-url"
+                  type="url"
+                  className="nf-data-input"
+                  placeholder="https://..."
+                  value={acctForm.homeUrl}
+                  onChange={e => setAcctForm(f => ({ ...f, homeUrl: e.target.value }))}
+                />
+              </div>
+
+              <div className="nf-data-form-row is-metrics">
+                <div className="nf-data-field">
+                  <label htmlFor="nf-edit-fans">当前粉丝</label>
+                  <input
+                    id="nf-edit-fans"
+                    type="number"
+                    min={0}
+                    className="nf-data-input"
+                    value={acctForm.followers}
+                    onChange={e => setAcctForm(f => ({ ...f, followers: e.target.value }))}
+                  />
+                </div>
+                <div className="nf-data-field">
+                  <label htmlFor="nf-edit-posts">累计作品</label>
+                  <input
+                    id="nf-edit-posts"
+                    type="number"
+                    min={0}
+                    className="nf-data-input"
+                    value={acctForm.totalPosts}
+                    onChange={e => setAcctForm(f => ({ ...f, totalPosts: e.target.value }))}
+                  />
+                </div>
+                <div className="nf-data-field">
+                  <label htmlFor="nf-edit-views">阅读/播放</label>
+                  <input
+                    id="nf-edit-views"
+                    type="number"
+                    min={0}
+                    className="nf-data-input"
+                    value={acctForm.totalViews}
+                    onChange={e => setAcctForm(f => ({ ...f, totalViews: e.target.value }))}
+                  />
+                </div>
+                <div className="nf-data-field">
+                  <label htmlFor="nf-edit-inter">获赞/互动</label>
+                  <input
+                    id="nf-edit-inter"
+                    type="number"
+                    min={0}
+                    className="nf-data-input"
+                    value={acctForm.totalInteractions}
+                    onChange={e => setAcctForm(f => ({ ...f, totalInteractions: e.target.value }))}
+                  />
+                </div>
+              </div>
+
+              <div className="nf-data-form-row">
+                <div className="nf-data-field">
+                  <label htmlFor="nf-edit-login">后台登录态</label>
+                  <select
+                    id="nf-edit-login"
+                    className="nf-data-input"
+                    value={acctForm.loginStatus}
+                    onChange={e => setAcctForm(f => ({ ...f, loginStatus: e.target.value as any }))}
+                  >
+                    <option value="unknown">待校验</option>
+                    <option value="ready">已登录</option>
+                    <option value="expired">登录已过期</option>
+                  </select>
+                </div>
+                <div className="nf-data-field">
+                  <label htmlFor="nf-edit-notes">简介 / 备注</label>
+                  <input
+                    id="nf-edit-notes"
+                    className="nf-data-input"
+                    value={acctForm.notes}
+                    onChange={e => setAcctForm(f => ({ ...f, notes: e.target.value }))}
+                  />
+                </div>
+              </div>
+
+              <div className="nf-data-dialog-foot">
+                <Dialog.Close asChild>
+                  <button type="button" className="nf-data-btn">取消</button>
+                </Dialog.Close>
+                <button type="submit" className="nf-data-btn is-primary" disabled={savingAccount}>
+                  {savingAccount ? '保存中…' : '保存修改'}
+                </button>
+              </div>
+            </form>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Modal 3: Auto-Collection Schedule Settings */}
       <Dialog.Root open={scheduleModalOpen} onOpenChange={setScheduleModalOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="nf-data-dialog-overlay" />
@@ -1303,7 +2523,7 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
               <div>
                 <Dialog.Title className="nf-data-dialog-title">定时自动搜集设置</Dialog.Title>
                 <Dialog.Description className="nf-data-dialog-desc">
-                  Susie 每日在后台以严格只读方式刷新各平台粉丝与作品快照，绝不触发发布操作，也绝不改动本地文稿。
+                  Susie 严格采用串行排队与首屏只读策略（账号间自动随机间隔 15–30 秒，遇登录拦截立即熔断跳过），绝不触发风控或改动本地文稿。
                 </Dialog.Description>
               </div>
               <Dialog.Close asChild>
@@ -1316,12 +2536,12 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
             <form className="nf-data-form" onSubmit={handleSaveSchedule}>
               <div className="nf-data-switch-row">
                 <div className="nf-data-switch-info">
-                  <span className="nf-data-switch-title">启用 AI 每日定时自动搜集</span>
-                  <span className="nf-data-switch-sub">优先复用本机 ego lite 登录态提取创作者中心与公开主页指标</span>
+                  <span className="nf-data-switch-title">启用每日零风控首屏自动搜集</span>
+                  <span className="nf-data-switch-sub">每日增量同步粉丝趋势与首屏公开作品，按账号串行平滑执行</span>
                 </div>
                 <Toggle
                   checked={schedDraft.enabled}
-                  label="启用 AI 每日定时自动搜集"
+                  label="启用每日零风控首屏自动搜集"
                   onChange={(v: boolean) => setSchedDraft(s => ({ ...s, enabled: v }))}
                 />
               </div>
@@ -1346,7 +2566,7 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
                     value={schedDraft.intervalMinutes}
                     onChange={e => setSchedDraft(s => ({ ...s, intervalMinutes: Number(e.target.value) || 1440 }))}
                   >
-                    <option value={1440}>每日一次（24 小时）</option>
+                    <option value={1440}>每日一次（推荐 · 零风控）</option>
                     <option value={720}>每 12 小时</option>
                     <option value={360}>每 6 小时</option>
                   </select>
@@ -1368,7 +2588,12 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
               </div>
 
               <div className="nf-data-sched-log">
-                <div>最近执行：{schedule.lastRunAt ? `${new Date(schedule.lastRunAt).toLocaleString('zh-CN', { hour12: false })}（${fmtRelativeTime(schedule.lastRunAt)}）` : '尚未自动执行'}</div>
+                <div>
+                  最近执行：
+                  {schedule.lastRunAt
+                    ? `${new Date(schedule.lastRunAt).toLocaleString('zh-CN', { hour12: false })}（${fmtRelativeTime(schedule.lastRunAt)}）`
+                    : '尚未自动执行'}
+                </div>
                 {schedule.lastSummary && <div>执行摘要：{schedule.lastSummary}</div>}
               </div>
 
@@ -1385,168 +2610,7 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
         </Dialog.Portal>
       </Dialog.Root>
 
-      {/* Modal 2: Create / Edit Channel Account */}
-      <Dialog.Root open={accountModalOpen} onOpenChange={setAccountModalOpen}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="nf-data-dialog-overlay" />
-          <Dialog.Content className="nf-data-dialog-content">
-            <div className="nf-data-dialog-head">
-              <div>
-                <Dialog.Title className="nf-data-dialog-title">
-                  {acctForm.id ? '编辑渠道账号' : '添加自媒体渠道账号'}
-                </Dialog.Title>
-                <Dialog.Description className="nf-data-dialog-desc">
-                  同一平台可添加多个不同定位的账号（例如主号与垂类矩阵号）。
-                </Dialog.Description>
-              </div>
-              <Dialog.Close asChild>
-                <button type="button" className="nf-data-icon-btn" aria-label="关闭">
-                  <X size={15} />
-                </button>
-              </Dialog.Close>
-            </div>
-
-            <form className="nf-data-form" onSubmit={handleSaveAccount}>
-              <div className="nf-data-field">
-                <label>所属内容平台</label>
-                <div className="nf-data-plat-picker">
-                  {PUBLISH_PLATFORMS.map(p => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={'nf-data-plat-opt ' + (acctForm.platformId === p.id ? 'is-picked' : '')}
-                      onClick={() => setAcctForm(f => ({ ...f, platformId: p.id }))}
-                    >
-                      <span className="nf-data-plat-dot" style={{ background: p.color }} />
-                      <span>{p.short}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="nf-data-form-row">
-                <div className="nf-data-field">
-                  <label htmlFor="nf-acct-name">账号显示名称 *</label>
-                  <input
-                    id="nf-acct-name"
-                    className="nf-data-input"
-                    placeholder="如：思维燃烧 / 读书矩阵号"
-                    value={acctForm.displayName}
-                    onChange={e => setAcctForm(f => ({ ...f, displayName: e.target.value }))}
-                    required
-                  />
-                </div>
-                <div className="nf-data-field">
-                  <label htmlFor="nf-acct-handle">账号标识 / @Handle</label>
-                  <input
-                    id="nf-acct-handle"
-                    className="nf-data-input"
-                    placeholder="如：susie_notes（选填）"
-                    value={acctForm.handle}
-                    onChange={e => setAcctForm(f => ({ ...f, handle: e.target.value }))}
-                  />
-                </div>
-              </div>
-
-              <div className="nf-data-field">
-                <label htmlFor="nf-acct-url">公开主页链接（用于只读自动采集粉丝与阅读数据，选填）</label>
-                <input
-                  id="nf-acct-url"
-                  type="url"
-                  className="nf-data-input"
-                  placeholder="https://..."
-                  value={acctForm.homeUrl}
-                  onChange={e => setAcctForm(f => ({ ...f, homeUrl: e.target.value }))}
-                />
-              </div>
-
-              <div className="nf-data-form-row is-metrics">
-                <div className="nf-data-field">
-                  <label htmlFor="nf-acct-fans">当前粉丝数</label>
-                  <input
-                    id="nf-acct-fans"
-                    type="number"
-                    min={0}
-                    className="nf-data-input"
-                    value={acctForm.followers}
-                    onChange={e => setAcctForm(f => ({ ...f, followers: e.target.value }))}
-                  />
-                </div>
-                <div className="nf-data-field">
-                  <label htmlFor="nf-acct-posts">累计作品数</label>
-                  <input
-                    id="nf-acct-posts"
-                    type="number"
-                    min={0}
-                    className="nf-data-input"
-                    value={acctForm.totalPosts}
-                    onChange={e => setAcctForm(f => ({ ...f, totalPosts: e.target.value }))}
-                  />
-                </div>
-                <div className="nf-data-field">
-                  <label htmlFor="nf-acct-views">累计阅读/播放</label>
-                  <input
-                    id="nf-acct-views"
-                    type="number"
-                    min={0}
-                    className="nf-data-input"
-                    value={acctForm.totalViews}
-                    onChange={e => setAcctForm(f => ({ ...f, totalViews: e.target.value }))}
-                  />
-                </div>
-                <div className="nf-data-field">
-                  <label htmlFor="nf-acct-inter">累计获赞/互动</label>
-                  <input
-                    id="nf-acct-inter"
-                    type="number"
-                    min={0}
-                    className="nf-data-input"
-                    value={acctForm.totalInteractions}
-                    onChange={e => setAcctForm(f => ({ ...f, totalInteractions: e.target.value }))}
-                  />
-                </div>
-              </div>
-
-              <div className="nf-data-form-row">
-                <div className="nf-data-field">
-                  <label htmlFor="nf-acct-login">后台登录态标记</label>
-                  <select
-                    id="nf-acct-login"
-                    className="nf-data-input"
-                    value={acctForm.loginStatus}
-                    onChange={e => setAcctForm(f => ({ ...f, loginStatus: e.target.value as any }))}
-                  >
-                    <option value="unknown">待校验</option>
-                    <option value="ready">已登录就绪</option>
-                    <option value="expired">需重新登录</option>
-                  </select>
-                </div>
-                <div className="nf-data-field">
-                  <label htmlFor="nf-acct-notes">账号定位备注</label>
-                  <input
-                    id="nf-acct-notes"
-                    className="nf-data-input"
-                    placeholder="如：深度长文首发号"
-                    value={acctForm.notes}
-                    onChange={e => setAcctForm(f => ({ ...f, notes: e.target.value }))}
-                  />
-                </div>
-              </div>
-
-              <div className="nf-data-dialog-foot">
-                <Dialog.Close asChild>
-                  <button type="button" className="nf-data-btn">取消</button>
-                </Dialog.Close>
-                <button type="submit" className="nf-data-btn is-primary" disabled={savingAccount}>
-                  {savingAccount ? '保存中…' : (acctForm.id ? '保存修改' : '添加账号')}
-                </button>
-              </div>
-            </form>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-
-      {/* Modal 3: Create / Quick-Edit Work Binding */}
+      {/* Modal 4: Create / Quick-Edit Work Binding */}
       <Dialog.Root open={bindingModalOpen} onOpenChange={setBindingModalOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="nf-data-dialog-overlay" />
@@ -1557,7 +2621,7 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
                   {bindForm.id ? '更新作品分发链接与表现' : '登记作品发布去向'}
                 </Dialog.Title>
                 <Dialog.Description className="nf-data-dialog-desc">
-                  记录单篇作品在目标平台/账号的发布状态、线上链接与阅读互动指标。
+                  记录单篇本地作品在目标平台/账号的发布状态、线上链接与阅读互动指标。
                 </Dialog.Description>
               </div>
               <Dialog.Close asChild>
@@ -1632,7 +2696,8 @@ export function DataWorkspaceView(_props: DataWorkspaceViewProps) {
                     <option value="">（仅指定平台，不绑定具体账号）</option>
                     {overview.accounts.map(a => (
                       <option key={a.id} value={a.id}>
-                        {a.platformShort} · {a.displayName}{a.handle ? ` (@${a.handle})` : ''}
+                        {a.platformShort} · {a.displayName}
+                        {a.handle ? ` (@${a.handle})` : ''}
                       </option>
                     ))}
                   </select>
