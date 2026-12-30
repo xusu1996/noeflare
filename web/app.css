@@ -7,22 +7,8 @@
 [hidden] { display: none !important; }
 
 :root {
-  color-scheme: light;
-  --sidebar-bg: #f3f1ec;
-  --sidebar-hover: rgba(33, 33, 31, 0.055);
-  --sidebar-active: #ffffff;
   --sidebar-w: 236px;
   --chat-w: 360px;
-}
-:root[data-theme="night"] {
-  color-scheme: dark;
-  --sidebar-bg: #1c1b18;
-  --sidebar-hover: rgba(255, 255, 255, 0.06);
-  --sidebar-active: #272521;
-  --shadow-pop: 0 16px 48px #0008;
-  --dot-ai: #9c9ea6;
-  --dot-web: #c4a178;
-  --dot-screen: #d4624c;
 }
 
 html, body {

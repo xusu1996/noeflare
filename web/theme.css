@@ -1,33 +1,67 @@
+/* ==========================================================================
+   Susie Design Tokens — Single Source of Truth (web/theme.css)
+   Surface Elevation (L0..L4) · Semantic Ink & Brand · Status · Shadows
+   See DESIGN.md for visual contract & anti-drift rules.
+   ========================================================================== */
+
 :root,
 [data-theme="ink"] {
-  --paper: #faf9f6;
-  --card: #f4f0ea;
-  --pale: #f0eee9;
-  --panel: #ffffff;
-  --surface-recessed: color-mix(in srgb, var(--pale) 52%, transparent);
-  --surface-well: color-mix(in srgb, var(--pale) 88%, transparent);
+  color-scheme: light;
+
+  /* ── Canonical Surface Elevation (L0 -> L4) ───────────────────────────── */
+  --bg-rail: #ebe8e1;                                        /* L0: outer primary & utility rails */
+  --bg-shell: #f5f4f0;                                       /* L1: window chrome & secondary sidebar */
+  --bg-canvas: #ffffff;                                      /* L2: floating main sheet (ONLY bg for primary pages) */
+  --bg-subtle: #f6f5f1;                                      /* L3: secondary wells, inputs, recessed cards inside canvas */
+  --bg-overlay: #ffffff;                                     /* L4: modals, popovers, cascading menus */
+  --bg-hover: rgba(33, 33, 31, 0.055);
+  --bg-active: #ffffff;
+
+  /* ── Floating Sheet Geometry & Elevation ──────────────────────────────── */
+  --sheet-border: color-mix(in srgb, var(--line) 82%, transparent);
+  --sheet-radius: 14px;
+  --sheet-shadow: 0 2px 10px rgba(20, 20, 18, 0.045);
+
+  /* ── Legacy Surface Tokens (kept for backward compatibility) ──────────── */
+  --paper: #faf9f6;                                          /* @deprecated for main sheet bg — use --bg-canvas */
+  --panel: #ffffff;                                          /* @deprecated for main sheet bg — use --bg-canvas */
+  --card: #f4f0ea;                                           /* @deprecated for main sheet bg — use --bg-subtle */
+  --pale: #f0eee9;                                           /* @deprecated for main sheet bg — use --bg-subtle */
+  --surface-recessed: color-mix(in srgb, var(--pale) 52%, transparent); /* @deprecated — prefer --bg-subtle */
+  --surface-well: color-mix(in srgb, var(--pale) 88%, transparent);     /* @deprecated — prefer --bg-subtle */
   --glass: rgba(255, 255, 255, 0.86);
+
+  /* ── Borders & Dividers ───────────────────────────────────────────────── */
   --line: #e4e2dc;
   --line-soft: rgba(33, 33, 31, 0.065);
 
+  /* ── Text & Ink Hierarchy ─────────────────────────────────────────────── */
   --ink: #21211f;
   --accent: #3d3d38;
   --muted: #706f67;
   --faint: #9e9d95;
 
+  /* ── Brand Vermilion Accent ───────────────────────────────────────────── */
   --point: #a23f2b;
   --point-soft: rgba(162, 63, 43, 0.11);
   --point-border: rgba(162, 63, 43, 0.30);
 
+  /* ── Semantic Status Colors ───────────────────────────────────────────── */
   --note-bg: rgba(151, 98, 56, 0.08);
   --note-fg: #755336;
   --ok-bg: #e7f3ec;
   --ok-fg: #266041;
+  --warn-bg: rgba(217, 119, 6, 0.11);
+  --warn-fg: #b45309;
+  --danger-bg: rgba(220, 38, 38, 0.10);
+  --danger-fg: #b91c1c;
 
+  /* ── Source Indicator Dots ────────────────────────────────────────────── */
   --dot-screen: #a23f2b;
   --dot-ai: #45474e;
   --dot-web: #8a6a4a;
 
+  /* ── Typography ───────────────────────────────────────────────────────── */
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif;
   --font-mono: "SFMono-Regular", Menlo, Monaco, "Cascadia Mono", Consolas, monospace;
 
@@ -35,11 +69,13 @@
   --fw-medium: 500;
   --fw-semibold: 600;
 
+  /* ── Elevation Shadows ────────────────────────────────────────────────── */
   --shadow-card: 0 1px 2px rgba(21, 26, 50, 0.035);
   --shadow-lift: 0 6px 18px rgba(21, 26, 50, 0.075);
   --shadow-pop: 0 16px 42px rgba(21, 26, 50, 0.14), 0 2px 8px rgba(21, 26, 50, 0.06);
   --shadow-pill: 0 2px 12px rgba(21, 26, 50, 0.055), 0 1px 2px rgba(21, 26, 50, 0.035);
 
+  /* ── Motion ───────────────────────────────────────────────────────────── */
   --dur-fast: .14s;
   --dur-base: .18s;
   --lift-y: -1.5px;
@@ -47,26 +83,74 @@
 }
 
 [data-theme="night"] {
-  --paper: #171715;
-  --card: #21201d;
-  --pale: #272622;
-  --panel: #23221f;
+  color-scheme: dark;
+
+  /* ── Canonical Surface Elevation (L0 -> L4) ───────────────────────────── */
+  --bg-rail: #11100e;
+  --bg-shell: #171614;
+  --bg-canvas: #1f1e1b;
+  --bg-subtle: #262521;
+  --bg-overlay: #282723;
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-active: #272521;
+
+  /* ── Floating Sheet Geometry & Elevation ──────────────────────────────── */
+  --sheet-border: rgba(255, 255, 255, 0.08);
+  --sheet-shadow: 0 4px 18px rgba(0, 0, 0, 0.36);
+
+  /* ── Legacy Surface Tokens ────────────────────────────────────────────── */
+  --paper: #171715;                                          /* @deprecated for main sheet bg — use --bg-canvas */
+  --panel: #23221f;                                          /* @deprecated for main sheet bg — use --bg-canvas */
+  --card: #21201d;                                           /* @deprecated for main sheet bg — use --bg-subtle */
+  --pale: #272622;                                           /* @deprecated for main sheet bg — use --bg-subtle */
   --surface-recessed: color-mix(in srgb, var(--pale) 56%, transparent);
   --surface-well: color-mix(in srgb, var(--paper) 58%, var(--pale));
   --glass: rgba(35, 34, 31, 0.90);
+
+  /* ── Borders & Dividers ───────────────────────────────────────────────── */
   --line: #31302b;
   --line-soft: rgba(255, 255, 255, 0.065);
+
+  /* ── Text & Ink Hierarchy ─────────────────────────────────────────────── */
   --ink: #f2f0ea;
   --accent: #d2cfc6;
   --muted: #939188;
   --faint: #6c6a62;
+
+  /* ── Brand Vermilion Accent ───────────────────────────────────────────── */
   --point: #d4624c;
   --point-soft: rgba(212, 98, 76, 0.18);
   --point-border: rgba(212, 98, 76, 0.44);
+
+  /* ── Semantic Status Colors ───────────────────────────────────────────── */
   --note-bg: rgba(196, 165, 128, 0.12);
   --note-fg: #d4b48c;
   --ok-bg: rgba(74, 163, 118, 0.18);
   --ok-fg: #7fd4a6;
+  --warn-bg: rgba(245, 158, 11, 0.16);
+  --warn-fg: #fbbf24;
+  --danger-bg: rgba(239, 68, 68, 0.16);
+  --danger-fg: #f87171;
+
+  /* ── Source Indicator Dots ────────────────────────────────────────────── */
+  --dot-screen: #d4624c;
+  --dot-ai: #9c9ea6;
+  --dot-web: #c4a178;
+
+  /* ── Elevation Shadows ────────────────────────────────────────────────── */
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28);
   --shadow-lift: 0 8px 22px rgba(0, 0, 0, 0.42);
+  --shadow-pop: 0 16px 48px #0008;
+}
+
+/* ── Backward-Compatible Legacy Aliases (resolve per active theme) ──────── */
+:root,
+[data-theme="ink"],
+[data-theme="night"] {
+  --rail-bg: var(--bg-rail);
+  --shell-bg: var(--bg-shell);
+  --sheet-bg: var(--bg-canvas);
+  --sidebar-bg: var(--bg-shell);
+  --sidebar-hover: var(--bg-hover);
+  --sidebar-active: var(--bg-active);
 }

@@ -8,19 +8,6 @@
   --left-rail-w: 68px;
   --right-rail-w: 46px;
   --inspector-w: 396px;
-  --rail-bg: #ebe8e1;
-  --shell-bg: #f5f4f0;
-  --sheet-bg: var(--panel);
-  --sheet-border: color-mix(in srgb, var(--line) 82%, transparent);
-  --sheet-radius: 14px;
-  --sheet-shadow: 0 2px 10px rgba(20, 20, 18, 0.045);
-}
-:root[data-theme="night"] {
-  --rail-bg: #11100e;
-  --shell-bg: #171614;
-  --sheet-bg: #1f1e1b;
-  --sheet-border: rgba(255, 255, 255, 0.08);
-  --sheet-shadow: 0 4px 18px rgba(0, 0, 0, 0.36);
 }
 
 /* ---- Left Primary Icon Rail (68px, deeper tonal step vs secondary column, zero hard line) ---- */
@@ -986,7 +973,7 @@ body.platform-darwin .nf-left-rail {
   flex-direction: column;
   margin: 8px 0;
   border-radius: var(--sheet-radius);
-  background: var(--sheet-bg);
+  background: var(--bg-canvas);
   border: 1px solid var(--sheet-border);
   box-shadow: var(--sheet-shadow);
   overflow: hidden;
