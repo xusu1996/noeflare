@@ -124,6 +124,50 @@ export interface AccountSnapshot {
   source: string
 }
 
+export interface ChannelPost {
+  id: string
+  accountId: string
+  platformId: string
+  remotePostId: string
+  url: string
+  title: string
+  excerpt: string
+  coverUrl: string
+  publishedAt: number
+  publishedLabel: string
+  views: number
+  likes: number
+  comments: number
+  saves: number
+  matchedWorkId: string
+  matchedSpaceId: string
+  firstSeenAt: number
+  lastSyncedAt: number
+}
+
+export interface UpsertChannelPostInput {
+  id?: string
+  remotePostId?: string
+  remote_post_id?: string
+  url: string
+  title: string
+  excerpt?: string
+  coverUrl?: string
+  cover_url?: string
+  publishedAt?: number
+  published_at?: number
+  publishedLabel?: string
+  published_label?: string
+  views?: number
+  likes?: number
+  comments?: number
+  saves?: number
+  matchedWorkId?: string
+  matched_work_id?: string
+  matchedSpaceId?: string
+  matched_space_id?: string
+}
+
 export interface CollectionSchedule {
   enabled: boolean
   dailyTime: string
@@ -280,6 +324,30 @@ export class MediaLedger extends Service {
         source TEXT DEFAULT 'auto'
       );
       CREATE UNIQUE INDEX IF NOT EXISTS idx_account_snapshots_acct_date ON account_snapshots(account_id, date_key);
+
+      CREATE TABLE IF NOT EXISTS channel_posts (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        platform_id TEXT NOT NULL,
+        remote_post_id TEXT DEFAULT '',
+        url TEXT NOT NULL,
+        title TEXT NOT NULL,
+        excerpt TEXT DEFAULT '',
+        cover_url TEXT DEFAULT '',
+        published_at INTEGER DEFAULT 0,
+        published_label TEXT DEFAULT '',
+        views INTEGER DEFAULT 0,
+        likes INTEGER DEFAULT 0,
+        comments INTEGER DEFAULT 0,
+        saves INTEGER DEFAULT 0,
+        matched_work_id TEXT DEFAULT '',
+        matched_space_id TEXT DEFAULT '',
+        first_seen_at INTEGER NOT NULL,
+        last_synced_at INTEGER NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_channel_posts_account_url ON channel_posts(account_id, url);
+      CREATE INDEX IF NOT EXISTS idx_channel_posts_account ON channel_posts(account_id);
+      CREATE INDEX IF NOT EXISTS idx_channel_posts_platform ON channel_posts(platform_id);
     `)
 
     const schemaRow = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get() as {value?: string} | undefined
@@ -496,6 +564,7 @@ export class MediaLedger extends Service {
     // Unlink bindings cleanly so historical work publish records & URLs stay intact
     db.prepare('UPDATE work_bindings SET account_id = ?, updated_at = ? WHERE account_id = ?').run('', ts, cleanId)
     db.prepare('DELETE FROM account_snapshots WHERE account_id = ?').run(cleanId)
+    db.prepare('DELETE FROM channel_posts WHERE account_id = ?').run(cleanId)
     const res = db.prepare('DELETE FROM channel_accounts WHERE id = ?').run(cleanId)
     return Number(res.changes || 0) > 0
   }
@@ -791,5 +860,165 @@ export class MediaLedger extends Service {
       `)
       .run(cleanId, String(spaceId || '').trim(), JSON.stringify(deduped), ts)
     return deduped
+  }
+
+  // ── Permanent Local Online Posts (`channel_posts`) ────────────────────────
+
+  private toChannelPost(r: any): ChannelPost {
+    return {
+      id: String(r.id),
+      accountId: String(r.account_id),
+      platformId: String(r.platform_id),
+      remotePostId: String(r.remote_post_id || ''),
+      url: String(r.url || ''),
+      title: String(r.title || ''),
+      excerpt: String(r.excerpt || ''),
+      coverUrl: String(r.cover_url || ''),
+      publishedAt: clampNonNegInt(r.published_at, 0),
+      publishedLabel: String(r.published_label || ''),
+      views: clampNonNegInt(r.views, 0),
+      likes: clampNonNegInt(r.likes, 0),
+      comments: clampNonNegInt(r.comments, 0),
+      saves: clampNonNegInt(r.saves, 0),
+      matchedWorkId: String(r.matched_work_id || ''),
+      matchedSpaceId: String(r.matched_space_id || ''),
+      firstSeenAt: clampNonNegInt(r.first_seen_at, 0),
+      lastSyncedAt: clampNonNegInt(r.last_synced_at, 0),
+    }
+  }
+
+  getChannelPost(id: string): ChannelPost | null {
+    const cleanId = String(id || '').trim()
+    if (!cleanId) return null
+    const row = this.db().prepare('SELECT * FROM channel_posts WHERE id = ?').get(cleanId) as any
+    return row ? this.toChannelPost(row) : null
+  }
+
+  listChannelPosts(opts: {accountId?: string, platformId?: string, limit?: number} = {}): ChannelPost[] {
+    const where: string[] = []
+    const args: any[] = []
+    if (opts.accountId) {
+      where.push('account_id = ?')
+      args.push(String(opts.accountId).trim())
+    }
+    if (opts.platformId) {
+      where.push('platform_id = ?')
+      args.push(String(opts.platformId).trim())
+    }
+    const limit = Math.max(1, Math.min(1000, clampNonNegInt(opts.limit, 200) || 200))
+    const sql = `
+      SELECT * FROM channel_posts
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY CASE WHEN published_at > 0 THEN published_at ELSE first_seen_at END DESC, last_synced_at DESC, id DESC
+      LIMIT ?
+    `
+    const rows = this.db().prepare(sql).all(...args, limit) as any[]
+    return rows.map(r => this.toChannelPost(r))
+  }
+
+  upsertChannelPosts(accountId: string, platformId: string, posts: UpsertChannelPostInput[]): ChannelPost[] {
+    const cleanAcctId = String(accountId || '').trim()
+    const cleanPlatId = String(platformId || '').trim()
+    if (!cleanAcctId) fail('E_INVALID', '缺少线上作品所属 accountId')
+    if (!cleanPlatId) fail('E_INVALID', '缺少线上作品所属 platformId')
+    if (!Array.isArray(posts) || posts.length === 0) return []
+
+    const db = this.db()
+    const ts = now()
+    const stmt = db.prepare(`
+      INSERT INTO channel_posts (
+        id, account_id, platform_id, remote_post_id, url, title, excerpt, cover_url,
+        published_at, published_label, views, likes, comments, saves,
+        matched_work_id, matched_space_id, first_seen_at, last_synced_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(account_id, url) DO UPDATE SET
+        platform_id = excluded.platform_id,
+        remote_post_id = CASE WHEN excluded.remote_post_id != '' THEN excluded.remote_post_id ELSE channel_posts.remote_post_id END,
+        title = CASE WHEN excluded.title != '' THEN excluded.title ELSE channel_posts.title END,
+        excerpt = CASE WHEN excluded.excerpt != '' THEN excluded.excerpt ELSE channel_posts.excerpt END,
+        cover_url = CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE channel_posts.cover_url END,
+        published_at = CASE WHEN excluded.published_at > 0 THEN excluded.published_at ELSE channel_posts.published_at END,
+        published_label = CASE WHEN excluded.published_label != '' THEN excluded.published_label ELSE channel_posts.published_label END,
+        views = CASE WHEN excluded.views > 0 THEN excluded.views ELSE channel_posts.views END,
+        likes = CASE WHEN excluded.likes > 0 THEN excluded.likes ELSE channel_posts.likes END,
+        comments = CASE WHEN excluded.comments > 0 THEN excluded.comments ELSE channel_posts.comments END,
+        saves = CASE WHEN excluded.saves > 0 THEN excluded.saves ELSE channel_posts.saves END,
+        matched_work_id = CASE WHEN excluded.matched_work_id != '' THEN excluded.matched_work_id ELSE channel_posts.matched_work_id END,
+        matched_space_id = CASE WHEN excluded.matched_space_id != '' THEN excluded.matched_space_id ELSE channel_posts.matched_space_id END,
+        last_synced_at = excluded.last_synced_at
+    `)
+    const selectByAcctUrl = db.prepare('SELECT * FROM channel_posts WHERE account_id = ? AND url = ?')
+
+    const seenUrls = new Set<string>()
+    const saved: ChannelPost[] = []
+
+    for (const raw of posts.slice(0, 100)) {
+      const url = String(raw?.url || '').trim().slice(0, 2000)
+      const title = String(raw?.title || '').trim().slice(0, 300)
+      if (!url || !title) continue
+      if (seenUrls.has(url)) continue
+      seenUrls.add(url)
+
+      const id = raw?.id && /^[\w:-]{3,64}$/.test(String(raw.id)) ? String(raw.id) : shortId('cpost')
+      const remotePostId = String(raw?.remotePostId ?? raw?.remote_post_id ?? '').trim().slice(0, 128)
+      const excerpt = String(raw?.excerpt || '').trim().slice(0, 600)
+      const coverUrl = String(raw?.coverUrl ?? raw?.cover_url ?? '').trim().slice(0, 2000)
+      const publishedAt = clampNonNegInt(raw?.publishedAt ?? raw?.published_at, 0)
+      const publishedLabel = String(raw?.publishedLabel ?? raw?.published_label ?? '').trim().slice(0, 64)
+      const views = clampNonNegInt(raw?.views, 0)
+      const likes = clampNonNegInt(raw?.likes, 0)
+      const comments = clampNonNegInt(raw?.comments, 0)
+      const saves = clampNonNegInt(raw?.saves, 0)
+      const matchedWorkId = String(raw?.matchedWorkId ?? raw?.matched_work_id ?? '').trim().slice(0, 128)
+      const matchedSpaceId = String(raw?.matchedSpaceId ?? raw?.matched_space_id ?? '').trim().slice(0, 128)
+
+      stmt.run(
+        id,
+        cleanAcctId,
+        cleanPlatId,
+        remotePostId,
+        url,
+        title,
+        excerpt,
+        coverUrl,
+        publishedAt,
+        publishedLabel,
+        views,
+        likes,
+        comments,
+        saves,
+        matchedWorkId,
+        matchedSpaceId,
+        ts,
+        ts,
+      )
+      const row = selectByAcctUrl.get(cleanAcctId, url) as any
+      if (row) saved.push(this.toChannelPost(row))
+    }
+
+    return saved
+  }
+
+  linkChannelPostToWork(postId: string, workId: string, spaceId = ''): ChannelPost | null {
+    const cleanPostId = String(postId || '').trim()
+    if (!cleanPostId) return null
+    const cleanWorkId = String(workId || '').trim().slice(0, 128)
+    const cleanSpaceId = String(spaceId || '').trim().slice(0, 128)
+    const res = this.db()
+      .prepare('UPDATE channel_posts SET matched_work_id = ?, matched_space_id = ?, last_synced_at = ? WHERE id = ?')
+      .run(cleanWorkId, cleanSpaceId, now(), cleanPostId)
+    if (!res.changes) return null
+    return this.getChannelPost(cleanPostId)
+  }
+
+  countPostsByAccount(): Record<string, number> {
+    const rows = this.db()
+      .prepare('SELECT account_id, COUNT(*) AS cnt FROM channel_posts GROUP BY account_id')
+      .all() as Array<{account_id?: string, cnt?: number}>
+    const out: Record<string, number> = {}
+    for (const r of rows) {
+      if (r?.account_id) out[String(r.account_id)] = clampNonNegInt(r.cnt, 0)
+    }
+    return out
   }
 }
