@@ -1,77 +1,183 @@
-import React from 'react'
-import { MessageSquare, PanelLeft, X, Check, Send, Star } from 'lucide-react'
-import { IconCorpus } from './AppIcon.jsx'
+import React, { useMemo, useState, useSyncExternalStore } from 'react'
+import { PanelLeft, Check, Send, Star, Sparkles, X } from 'lucide-react'
 import { ErrorBoundary } from './Primitives.jsx'
+import { ProposalCard } from './ChatWidgets.jsx'
 import { desk as d } from './services/desk.js'
+import { noe } from './hearth.js'
+import { store, subscribe as subscribeNoe, readVersion as readNoeVersion } from './noe-store.js'
 import { useWorkbenchSelector } from './workbench/store.js'
 import { EditorFindBar } from './components/EditorFindBar.tsx'
 import { EditorSelectionBubble } from './components/EditorSelectionBubble.tsx'
+import { EditorMemoryMention } from './components/EditorMemoryMention.tsx'
 import { fmtShortcut } from './platform.js'
 
-const CorpusSheetCount = React.memo(function CorpusSheetCount() {
-  const count = useWorkbenchSelector(() => d.corpus.length)
-  return <span className="nf-ed-corpus-count">{count} 条</span>
+const RECENT_ACCEPTED_WINDOW_MS = 10 * 60 * 1000
+
+/**
+ * In-place Diff Proposal Overlay inside `#studio`.
+ * Subscribes to `noe-store` proposals for the active work so inline micro-edits
+ * (`agent.micro`) and partner `work_propose` cards can be accepted, rejected, or
+ * undone directly on the writing canvas with zero nested chat drawers.
+ */
+const StudioProposalOverlay = React.memo(function StudioProposalOverlay() {
+  const noeVer = useSyncExternalStore(subscribeNoe, readNoeVersion, readNoeVersion)
+  const activeWorkId = useWorkbenchSelector(() => d.current?.hlink?.id || noe.activeArticleId || '')
+  const [dismissedIds, setDismissedIds] = useState(() => new Set())
+
+  const items = useMemo(() => {
+    void noeVer
+    if (!activeWorkId || !store.proposals?.size) return []
+    const now = Date.now()
+    const recentId = store.recent?.id
+    const out = []
+    for (const p of store.proposals.values()) {
+      if (!p || p.target?.kind !== 'work') continue
+      if (p.target.workId !== activeWorkId) continue
+      if (p.status === 'pending') {
+        out.push(p)
+        continue
+      }
+      if (p.status === 'accepted' && !dismissedIds.has(p.id)) {
+        const isRecent = recentId === p.id || (typeof p.resolvedAt === 'number' && now - p.resolvedAt < RECENT_ACCEPTED_WINDOW_MS)
+        if (isRecent) out.push(p)
+      }
+    }
+    out.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    return out
+  }, [noeVer, activeWorkId, dismissedIds])
+
+  if (!items.length) return null
+
+  const pendingCount = items.filter(p => p.status === 'pending').length
+
+  return (
+    <aside
+      className="nf-ed-proposal-float noe-ui"
+      aria-label="原位改稿建议"
+      style={{
+        position: 'absolute',
+        top: 56,
+        right: 16,
+        zIndex: 21,
+        width: 'min(392px, calc(100% - 32px))',
+        maxHeight: 'calc(100% - 76px)',
+        overflowY: 'auto',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+        padding: 10,
+        borderRadius: 14,
+        background: 'color-mix(in srgb, var(--panel) 94%, transparent)',
+        backdropFilter: 'blur(18px)',
+        WebkitBackdropFilter: 'blur(18px)',
+        border: '1px solid var(--line)',
+        boxShadow: 'var(--shadow-pop)',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          padding: '2px 4px',
+          fontSize: 12,
+          fontWeight: 500,
+          color: 'var(--ink)',
+        }}
+      >
+        <Sparkles size={13} style={{ color: 'var(--point)', flexShrink: 0 }} />
+        <span>改稿建议</span>
+        <span
+          style={{
+            fontSize: 11,
+            color: 'var(--muted)',
+            background: 'var(--pale)',
+            borderRadius: 999,
+            padding: '0 7px',
+            fontVariantNumeric: 'tabular-nums',
+          }}
+        >
+          {pendingCount > 0 ? `${pendingCount} 条待处理` : '可撤销'}
+        </span>
+      </div>
+
+      {items.map(p => (
+        <div key={p.id} style={{ position: 'relative' }}>
+          {p.status === 'accepted' && (
+            <button
+              type="button"
+              title="收起此卡片"
+              aria-label="收起已采纳的建议卡片"
+              onClick={() => setDismissedIds(prev => {
+                const next = new Set(prev)
+                next.add(p.id)
+                return next
+              })}
+              style={{
+                position: 'absolute',
+                top: 8,
+                right: 8,
+                zIndex: 2,
+                width: 22,
+                height: 22,
+                borderRadius: 6,
+                display: 'grid',
+                placeItems: 'center',
+                color: 'var(--muted)',
+              }}
+            >
+              <X size={12} />
+            </button>
+          )}
+          <div style={{ margin: 0 }}>
+            <ProposalCard data={p} />
+          </div>
+        </div>
+      ))}
+    </aside>
+  )
 })
 
 /**
  * Memoized React host for the TipTap editor studio pane (`#studio`).
- * Preserves every existing DOM id, toolbar button, find/replace bar, grip handle,
- * symmetrical left `对话匣` sheet + right `语料匣` sheet, and uncontrolled ProseMirror mount (`#body`)
- * so React re-renders never overwrite live editing state or IME composition.
+ * Pure distraction-free canvas preserving every core editor DOM id, toolbar button,
+ * find/replace bar, grip handle, in-place proposal overlay, `@` memory mention popover,
+ * inline selection micro-edit bubble, and uncontrolled ProseMirror mount (`#body`).
  */
 export const EditorStudioPane = React.memo(function EditorStudioPane({
   sidebarOpen = true,
   hideSidebarToggle = false,
   onOpenSidebar,
-  sessionOpen = false,
-  sessionCount = 0,
-  sessionRunning = false,
-  onToggleSession,
-  SessionSheetComp = null,
-  corpusOpen = false,
-  onToggleCorpus,
-  onCloseCorpus,
-  CorpusDrawerComp = null,
   isRevisionTask = false,
   isDerivedPerspective = false,
   onPromoteToMain,
   onCompleteWork,
 }) {
+  const showSidebarToggle = !sidebarOpen && !hideSidebarToggle
+
   return (
     <section id="studio" aria-label="文章编辑区">
       <div id="mini" className="nf-ed-floatbar">
-        <div className="nf-ed-capsule" id="editorLeftTools" role="toolbar" aria-label="对话匣与插入排版">
-          {!sidebarOpen && !hideSidebarToggle && (
-            <button
-              type="button"
-              className="nf-ed-side-toggle"
-              title={`展开侧边栏 (${fmtShortcut('⌘\\')})`}
-              aria-label="展开侧边栏"
-              onClick={onOpenSidebar}
-            >
-              <PanelLeft size={14} />
-            </button>
+        <div className="nf-ed-capsule" id="editorLeftTools" role="toolbar" aria-label="插入与排版">
+          {showSidebarToggle && (
+            <>
+              <button
+                type="button"
+                className="nf-ed-side-toggle"
+                title={`展开侧边栏 (${fmtShortcut('⌘\\')})`}
+                aria-label="展开侧边栏"
+                onClick={onOpenSidebar}
+              >
+                <PanelLeft size={14} />
+              </button>
+              <span className="nf-ed-sep" aria-hidden="true" />
+            </>
           )}
-          <button
-            id="sessionBoxBtn"
-            type="button"
-            className={'nf-ed-corpus-btn nf-ed-session-btn' + (sessionOpen ? ' on' : '') + (sessionRunning ? ' is-running' : '')}
-            title={`展开或收起当前创作页的对话匣 (${fmtShortcut('⌘L')})`}
-            aria-expanded={!!sessionOpen}
-            onClick={onToggleSession}
-          >
-            <MessageSquare size={13} />
-            <span>对话匣</span>
-            {sessionRunning
-              ? <i className="nf-ed-session-dot" aria-label="生成中" />
-              : (sessionCount > 0 && <em className="nf-ed-session-cnt">{sessionCount}</em>)}
-          </button>
-          <span className="nf-ed-sep" aria-hidden="true" />
           <button id="switch" hidden title="切换文章"><span>未命名</span></button>
           <button id="edFmt" title="文本格式 (T)" aria-label="文本格式">
             <span className="nf-ed-t">T</span>
           </button>
-          <button id="edAdd" title="插入图片、表格、提示框、代码块、语料或 AI 内容块 (/)" aria-label="插入内容">
+          <button id="edAdd" title="插入图片、表格、提示框、代码块、记忆或 AI 内容块 (/)" aria-label="插入内容">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M12 5v14M5 12h14" />
             </svg>
@@ -106,17 +212,6 @@ export const EditorStudioPane = React.memo(function EditorStudioPane({
               <circle cx="12" cy="12" r="1.7" />
               <circle cx="18.5" cy="12" r="1.7" />
             </svg>
-          </button>
-          <button
-            id="corpusBoxBtn"
-            type="button"
-            className={'nf-ed-corpus-btn' + (corpusOpen ? ' on' : '')}
-            title="展开或收起当前文稿的悬浮语料匣（支持直接拖拽入正文）"
-            aria-expanded={!!corpusOpen}
-            onClick={onToggleCorpus}
-          >
-            <IconCorpus size={13} />
-            <span>语料匣</span>
           </button>
           <button
             id="publishWorkBtn"
@@ -166,45 +261,9 @@ export const EditorStudioPane = React.memo(function EditorStudioPane({
 
       <EditorFindBar />
 
-      {sessionOpen && SessionSheetComp && (
-        <ErrorBoundary name="对话匣">
-          {SessionSheetComp}
-        </ErrorBoundary>
-      )}
-
-      {corpusOpen && CorpusDrawerComp && (
-        <aside
-          id="library"
-          className="nf-ed-corpus-sheet"
-          aria-label="语料匣"
-          onKeyDown={e => {
-            if (e.key === 'Escape') {
-              e.stopPropagation()
-              onCloseCorpus?.()
-            }
-          }}
-        >
-          <div className="nf-ed-corpus-sheet-head">
-            <IconCorpus size={14} />
-            <span>语料匣</span>
-            <CorpusSheetCount />
-            <button
-              type="button"
-              className="nf-ed-corpus-close"
-              title="收起语料匣 (Esc)"
-              aria-label="收起语料匣"
-              onClick={onCloseCorpus}
-            >
-              <X size={14} />
-            </button>
-          </div>
-          <div className="nf-ed-corpus-sheet-body">
-            <ErrorBoundary name="语料匣">
-              <CorpusDrawerComp />
-            </ErrorBoundary>
-          </div>
-        </aside>
-      )}
+      <ErrorBoundary name="改稿建议">
+        <StudioProposalOverlay />
+      </ErrorBoundary>
 
       <div id="canvas">
         <article>
@@ -216,6 +275,7 @@ export const EditorStudioPane = React.memo(function EditorStudioPane({
         </article>
       </div>
       <EditorSelectionBubble />
+      <EditorMemoryMention />
       <div id="caret" hidden />
     </section>
   )

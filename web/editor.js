@@ -9,7 +9,8 @@ import {closeHistory} from '@tiptap/pm/history'
 import { fmtShortcut } from './platform.js'
 import {toMarkdown,fromMarkdown,plainText} from './markdown.js'
 import {$,all,el,button,action,toast,report,openMenu,closeMenu,getMenuMode,handleSuggestKey,dialog} from './ui.js'
-import {updateEditorBubble,hideEditorBubble} from './components/EditorSelectionBubble.tsx'
+import {updateEditorBubble,hideEditorBubble,isEditorBubbleInteracting} from './components/EditorSelectionBubble.tsx'
+import {openEditorMemoryMention,closeEditorMemoryMention,isEditorMemoryMentionOpen,handleEditorMemoryMentionKey} from './components/EditorMemoryMention.tsx'
 import {openEditorFindBar,closeEditorFindBar,isEditorFindBarOpen,rescanEditorFindBar} from './components/EditorFindBar.tsx'
 
 const fmtTimecode = sec => {
@@ -316,7 +317,7 @@ export function createStudio(api){
  }
  function source(on){
   if(on===editingMD)return
-  closeMenu();suggestion=null;hideEditorBubble();grip.hidden=true;hideSearch();closeInlineAI()
+  closeMenu();closeEditorMemoryMention();suggestion=null;hideEditorBubble(true);grip.hidden=true;hideSearch();closeInlineAI()
   if(on){
    mdBase=work().doc
    raw.value=toMarkdown(mdBase)
@@ -515,8 +516,8 @@ export function createStudio(api){
   editorLoadGen++
   if(editor)editor.destroy()
   editingMD=false;body.hidden=false;raw.hidden=true;inlinePluginKey=null
-  $('#md').classList.remove('on');hideSearch();closeMenu()
-  bubble.hidden=true;grip.hidden=true;block=null;suggestion=null
+  $('#md').classList.remove('on');hideSearch();closeMenu();closeEditorMemoryMention()
+  hideEditorBubble(true);grip.hidden=true;block=null;suggestion=null
   const d=work();title.value=d.title
   editor=new Editor({
    element:body,content:d.doc,enableContentCheck:true,injectCSS:false,
@@ -525,7 +526,7 @@ export function createStudio(api){
      link:{openOnClick:false,autolink:false,linkOnPaste:false,protocols:['https','http']}}),
     Citation.configure({resolve:hasCorpus}),ImageBlock,Callout,SimpleTable,SimpleTableRow,SimpleTableHeader,SimpleTableCell,
     TaskList,TaskItem.configure({nested:true}),Highlight,
-    Placeholder.configure({placeholder:'写下第一句，输入 / 插入内容，@ 引用语料',showOnlyCurrent:false})
+    Placeholder.configure({placeholder:'写下第一句，输入 / 插入内容，@ 调取记忆',showOnlyCurrent:false})
    ],
    editorProps:{
     scrollMargin:{top:60,bottom:112,left:8,right:8},scrollThreshold:{top:12,bottom:88,left:0,right:0},
@@ -543,6 +544,7 @@ export function createStudio(api){
     },
     handleKeyDown(_v,e){
      if(e.isComposing||e.keyCode===229)return false
+     if(handleEditorMemoryMentionKey(e))return true
      if(handleSuggestKey(e))return true
      if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();link();return true}
      return false
@@ -560,8 +562,12 @@ export function createStudio(api){
     if(isEditorFindBarOpen())rescanEditorFindBar(ed)
     if(!ed.view.composing)queueMicrotask(suggest)
    },
-   onSelectionUpdate:()=>{if(getMenuMode()==='suggest')closeMenu();requestAnimationFrame(showBubble)},
-   onBlur:()=>{hideEditorBubble()}
+   onSelectionUpdate:()=>{
+    if(getMenuMode()==='suggest')closeMenu()
+    if(isEditorMemoryMentionOpen()&&!editor.view.composing)queueMicrotask(suggest)
+    if(!isEditorBubbleInteracting())requestAnimationFrame(showBubble)
+   },
+   onBlur:()=>{if(!isEditorBubbleInteracting())hideEditorBubble()}
   })
   editor.registerPlugin(makeScriptTimecodePlugin(work, () => api.rate?.() || 240))
   editor.view.dom.addEventListener('compositionend',()=>setTimeout(suggest,10))
@@ -645,9 +651,17 @@ export function createStudio(api){
  })
 
  // Orthogonal left capsule: T (paragraph typography only) | + (insert blocks & AI only)
+ const triggerAtMention=()=>{
+  source(false)
+  const {$from}=editor.state.selection
+  const pre=$from.parent.textBetween(0,$from.parentOffset,'',' ')
+  const prefix=pre.length&&!/\s$/.test(pre)?' @':'@'
+  editor.chain().focus().insertContent(prefix).run()
+  suggest()
+ }
  const insertBlocks=[
   ['AI 原地生成内容…',()=>openInlineAI(),'✨'],
-  ['引用语料…',()=>{source(false);editor.chain().focus().insertContent('@').run();suggest()},'@'],
+  ['调取记忆…',triggerAtMention,'@'],
   null,
   ['插入图片…',()=>insertImageMenu($('#edAdd')),'图'],
   ['插入表格 (3×3)',()=>insertTable(3,3),'表'],
@@ -803,7 +817,7 @@ export function createStudio(api){
    ['复制一段',()=>dispatch(editor.state.tr.insert(b.pos,b.node),b.pos+1)],
    ['删除段落',()=>dispatch(editor.state.tr.delete(b.pos,b.pos+b.node.nodeSize),b.pos),null,'danger']],false,'block')
  })
- canvas.addEventListener('scroll',()=>{hideEditorBubble();grip.hidden=true;closeMenu()})
+ canvas.addEventListener('scroll',()=>{if(!isEditorBubbleInteracting())hideEditorBubble();closeEditorMemoryMention();grip.hidden=true;closeMenu()})
  tail.onclick=()=>{editor.view.focus();editor.commands.setTextSelection(editor.state.doc.content.size-1);editor.commands.scrollIntoView()}
  async function link(){
   const existing=editor.getAttributes('link').href||''
@@ -824,12 +838,80 @@ export function createStudio(api){
   source(false)
   openMenu(anchor,formats.map(([s,f,k])=>[s,()=>f(editor.chain().focus()).run(),k]),anchor===$('#editOptions'))
  }
- function suggest(){
-  if(!editor.isFocused||editor.view.composing||editingMD)return
-  const {empty,$from}=editor.state.selection
+ function stripCorpusMarksFromJSON(node){
+  if(!node||typeof node!=='object')return node
+  if(Array.isArray(node.marks)){
+   node.marks=node.marks.filter(m=>m?.type!=='corpusMark'&&m?.type!=='shijuMark')
+   if(!node.marks.length)delete node.marks
+  }
+  if(Array.isArray(node.content))node.content.forEach(stripCorpusMarksFromJSON)
+  return node
+ }
+ function insertMemoryPlain(item,fallbackStart,fallbackEnd){
+  if(!editor||editor.isDestroyed)return
+  const rawText=typeof item==='string'?item:(item?.text||item?.content||'')
+  const cleanText=String(rawText).replace(/\s*\[@q-[0-9a-z]{4,32}\]/gi,'').trim()
+  if(!cleanText)return
+  source(false)
+  const {state}=editor
+  const {$from}=state.selection
   const pre=$from.parent.textBetween(0,$from.parentOffset,'',' ')
-  const m=pre.match(/(?:^|\s)(\/)([^/\s]{0,14})$/)||pre.match(/(@)([^@\s]{0,30})$/)
-  if(!empty||!m||$from.parent.type.spec.code){
+  const liveMatch=pre.match(/(?:^|\s)@([^@\s]{0,40})$/)
+  const maxPos=state.doc.content.size
+  let start=Math.max(0,Math.min(maxPos,fallbackStart))
+  let end=Math.max(start,Math.min(maxPos,fallbackEnd))
+  if(liveMatch){
+   end=$from.pos
+   start=Math.max(0,end-liveMatch[1].length-1)
+  }
+  const hasBlockMd=/\n\s*\n|^\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|```)/m.test(cleanText)
+  if(hasBlockMd){
+   const parsed=stripCorpusMarksFromJSON(fromMarkdown(cleanText))
+   const blocksJson=Array.isArray(parsed?.content)?parsed.content:[]
+   if(blocksJson.length){
+    editor.chain().focus().deleteRange({from:start,to:end}).insertContent(blocksJson).run()
+    return
+   }
+  }
+  const chunks=cleanText.split(/\r?\n/)
+  const nodes=[]
+  chunks.forEach((v,i)=>{
+   if(i)nodes.push(state.schema.nodes.hardBreak.create())
+   if(v)nodes.push(state.schema.text(v))
+  })
+  if(!nodes.length)return
+  const tr=state.tr.replaceWith(start,end,nodes)
+  dispatch(tr,start+nodes.reduce((n,x)=>n+x.nodeSize,0))
+ }
+ function suggest(){
+  if(!editor||editor.isDestroyed)return
+  if(editingMD){closeEditorMemoryMention();return}
+  if(!editor.isFocused||editor.view.composing)return
+  const {empty,$from}=editor.state.selection
+  if(!empty||$from.parent.type.spec.code){
+   if(getMenuMode()==='suggest')closeMenu()
+   closeEditorMemoryMention()
+   return
+  }
+  const pre=$from.parent.textBetween(0,$from.parentOffset,'',' ')
+  const atMatch=pre.match(/(?:^|\s)@([^@\s]{0,40})$/)
+  if(atMatch){
+   if(getMenuMode()==='suggest')closeMenu()
+   const query=atMatch[1],end=$from.pos,start=end-query.length-1
+   suggestion={from:start,to:end}
+   const coords=editor.view.coordsAtPos(end)
+   openEditorMemoryMention({
+    top:coords.bottom+6,
+    left:coords.left,
+    anchorTop:coords.top,
+    query,
+    onSelect:item=>insertMemoryPlain(item,start,end),
+   })
+   return
+  }
+  closeEditorMemoryMention()
+  const m=pre.match(/(?:^|\s)(\/)([^/\s]{0,14})$/)
+  if(!m){
    if(getMenuMode()==='suggest')closeMenu()
    return
   }
@@ -843,21 +925,42 @@ export function createStudio(api){
    ['提示框',()=>{remove().run();insertCallout()},'块'],
    ['代码块',()=>remove().toggleCodeBlock().run(),'{}'],
    ['分隔线',()=>remove().setHorizontalRule().run(),'—'],
-   ['引用语料',()=>remove().insertContent('@').run(),'@']
+   ['调取记忆',()=>{remove().insertContent('@').run();suggest()},'@']
   ]
-  const items=m[1]==='@'?api.quotes().filter(q=>[q.text,q.note,q.source].join(' ').toLowerCase().includes(key)).slice(0,15)
-   .map(q=>[q.text,()=>insert(q,{inline:start,to:end}),q.source]):
-   [...slashExtras,...formats.map(([s,f,k])=>[s,()=>f(remove()).run(),k])].filter(([s,,k])=>(s+k).toLowerCase().includes(key))
+  const items=[...slashExtras,...formats.map(([s,f,k])=>[s,()=>f(remove()).run(),k])].filter(([s,,k])=>(s+k).toLowerCase().includes(key))
   if(!items.length){closeMenu();return}
   openMenu(editor.view.coordsAtPos(end),items,false,'suggest')
  }
+ function snapshotEditorSelection(){
+  if(!editor||editor.isDestroyed)return null
+  const {from,to,empty}=editor.state.selection
+  if(empty)return null
+  const doc=editor.state.doc
+  const text=doc.textBetween(from,to,'\n')
+  const paragraphTexts=[]
+  const paragraphIndices=[]
+  let blockIdx=0
+  doc.forEach((node,pos)=>{
+   const chunk=toMarkdown({type:'doc',content:[node.toJSON()]}).trim()
+   if(!chunk)return
+   const span=['bulletList','orderedList','taskList','blockquote','codeBlock'].includes(node.type.name)?1:chunk.split(/\n{2,}/).length
+   if(to>pos&&from<pos+node.nodeSize){
+    const txt=node.textContent.trim()
+    if(txt)paragraphTexts.push(txt)
+    for(let i=0;i<span;i++)paragraphIndices.push(blockIdx+i)
+   }
+   blockIdx+=span
+  })
+  return {text,from,to,paragraphTexts,paragraphIndices,noHeading:!!work()?.noHeading}
+ }
  function showBubble(){
+  if(isEditorBubbleInteracting())return
   if(!editor?.isFocused||editor.state.selection.empty||editingMD||isEditorFindBarOpen()){hideEditorBubble();return}
   const sel=window.getSelection()
   if(!sel?.rangeCount){hideEditorBubble();return}
   const rect=sel.getRangeAt(0).getBoundingClientRect()
   if(!rect.width){hideEditorBubble();return}
-  const estW=320
+  const estW=370
   const top=Math.max(4,rect.top>canvas.getBoundingClientRect().top+48?rect.top-43:rect.bottom+6)
   const left=Math.max(4,Math.min(innerWidth-estW-5,rect.left+rect.width/2-estW/2))
   updateEditorBubble({
@@ -886,9 +989,11 @@ export function createStudio(api){
    },
    onLink:()=>link(),
    onAsk:()=>window.dispatchEvent(new Event('ask-selection')),
+   snapshotSelection:snapshotEditorSelection,
+   onRefocusEditor:()=>editor?.view?.focus(),
   })
  }
- document.addEventListener('mouseup',()=>requestAnimationFrame(showBubble))
+ document.addEventListener('mouseup',()=>{if(!isEditorBubbleInteracting())requestAnimationFrame(showBubble)})
  function outline(){
   source(false)
   const rows=[]

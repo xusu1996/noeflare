@@ -1,21 +1,17 @@
 import React from 'react'
 import { IconCorpus } from '../AppIcon.jsx'
-import { CorpusDrawer } from '../CorpusDrawer.jsx'
 import { GalleryView } from '../GalleryView.jsx'
 import { fmtShortcut } from '../platform.js'
 import { registerUIPlugin } from '../workbench/registry.js'
 
 registerUIPlugin({
   id: 'ui-plugin-corpus-drawer',
-  name: '统一原料库与抽屉',
-  description: '注册「原料库」导航、写作台右侧原料抽屉插槽、全屏原料总库视图、引用核查工具与对话轨迹入库徽章。',
-  slots: ['sidebar.nav', 'canvas.drawer', 'full.view', 'chat.trace', 'work.menu', 'editor.tool'],
+  name: '统一原料库与视图',
+  description: '注册「原料库」导航、全屏原料总库视图、引用核查工具与对话轨迹入库徽章。',
+  slots: ['sidebar.nav', 'full.view', 'chat.trace', 'work.menu', 'editor.tool'],
   kernelPlugins: ['plugin-corpus-cite'],
   nav: [
     { id: 'corpus', label: '原料库', order: 20, icon: IconCorpus, mode: 'corpus', matchModes: ['corpus'], countKey: 'corpus' },
-  ],
-  canvasDrawers: [
-    { id: 'corpus', label: '原料', icon: IconCorpus, component: CorpusDrawer },
   ],
   fullViews: [
     { mode: 'corpus', component: GalleryView },
