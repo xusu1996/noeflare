@@ -44,7 +44,7 @@ async function runBuild() {
   const art = (type, state) => read(`${assets}/svg/${type}/ember/noeflare-${type}-ember-${state}.svg`)
   const productCssFiles = [
     'theme', 'library', 'editor', 'noe', 'gallery',
-    'components/reader', 'components/creation', 'components/shell-rails', 'components/data-workspace', 'app', 'sidebar', 'chat-trace', 'canvas-panes', 'settings', 'overlays'
+    'components/reader', 'components/creation', 'components/shell-rails', 'components/data-workspace', 'components/memory-stream', 'app', 'sidebar', 'chat-trace', 'canvas-panes', 'settings', 'overlays'
   ].map(n => ({ file: `web/${n}.css`, css: read(`web/${n}.css`) }))
 
   validateDesignTokens(productCssFiles)

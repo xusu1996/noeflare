@@ -1,0 +1,1844 @@
+/* ==========================================================================
+   Memory Stream & Immersive Preview Lightbox (web/components/memory-stream.css)
+   100% Semantic Theme Tokens from web/theme.css (ink & night themes)
+   ========================================================================== */
+
+body.nf-mem-dragging,
+body.nf-mem-dragging * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: grabbing !important;
+}
+
+.nf-mem-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ── Left Tag Navigation ─────────────────────────────────────────────────── */
+.nf-mem-nav-list {
+  gap: 3px;
+}
+
+.nf-mem-nav-item {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.nf-mem-nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nf-mem-nav-count {
+  font-size: 11.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.nf-mem-nav-item.active .nf-mem-nav-count {
+  color: var(--point);
+}
+
+.nf-mem-nav-sec-label {
+  padding: 14px 10px 4px;
+  font-size: 11px;
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.04em;
+  color: var(--faint);
+  text-transform: uppercase;
+}
+
+.nf-mem-nav-empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--faint);
+}
+
+.nf-mem-nav-empty code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-hover);
+  color: var(--muted);
+}
+
+/* ── Main Stage (inherits --bg-canvas from .nf-hub-sheet) ────────────────── */
+.nf-mem-stage {
+  position: relative;
+}
+
+.nf-mem-topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 24px 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.nf-mem-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.nf-mem-heading {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: var(--fw-semibold);
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nf-mem-filter-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--point);
+  background: var(--point-soft);
+  border: 1px solid var(--point-border);
+  transition: background-color var(--dur-fast) ease;
+}
+
+.nf-mem-filter-clear:hover {
+  background: color-mix(in srgb, var(--point) 18%, transparent);
+}
+
+.nf-mem-topbar-count {
+  font-size: 12px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.nf-mem-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: min(290px, 42vw);
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line-soft);
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+
+.nf-mem-search-box:focus-within {
+  background: var(--bg-canvas);
+  border-color: var(--point-border);
+}
+
+.nf-mem-search-ico {
+  flex: none;
+  color: var(--faint);
+  margin-right: 7px;
+}
+
+.nf-mem-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font: 12.5px var(--font-sans);
+}
+
+.nf-mem-search-input::placeholder {
+  color: var(--faint);
+}
+
+.nf-mem-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+
+.nf-mem-search-clear:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+/* ── Scrollable Canvas ───────────────────────────────────────────────────── */
+.nf-mem-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
+.nf-mem-canvas-inner {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 20px 26px 88px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+/* ── Flomo-Style Quick Capture Composer ──────────────────────────────────── */
+.nf-mem-composer {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 15px 17px 12px;
+  border-radius: 15px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--dur-base) ease, background-color var(--dur-base) ease, box-shadow var(--dur-base) ease;
+}
+
+.nf-mem-composer:focus-within {
+  background: var(--bg-canvas);
+  border-color: var(--point-border);
+  box-shadow: var(--shadow-lift);
+}
+
+.nf-mem-composer.is-file-drop {
+  background: var(--point-soft);
+  border-color: var(--point);
+  border-style: dashed;
+}
+
+.nf-mem-composer-input {
+  width: 100%;
+  min-height: 66px;
+  max-height: 240px;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font: 14.5px/1.68 var(--font-sans);
+  letter-spacing: -0.005em;
+}
+
+.nf-mem-composer-input::placeholder {
+  color: var(--faint);
+}
+
+.nf-mem-composer-uploads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.nf-mem-upload-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.nf-mem-upload-chip.is-image {
+  width: 64px;
+  height: 64px;
+  padding: 0;
+}
+
+.nf-mem-upload-chip:not(.is-image) {
+  padding: 6px 26px 6px 10px;
+  max-width: 220px;
+}
+
+.nf-mem-upload-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.nf-mem-upload-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nf-mem-upload-rm {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-overlay);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-card);
+  opacity: 0.9;
+}
+
+.nf-mem-upload-rm:hover {
+  color: var(--danger-fg);
+  border-color: var(--danger-fg);
+}
+
+.nf-mem-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.nf-mem-composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.nf-mem-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--muted);
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.nf-mem-tool-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.nf-mem-composer-live-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-left: 6px;
+}
+
+.nf-mem-live-tag {
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--point-soft);
+  color: var(--point);
+}
+
+.nf-mem-composer-submit-wrap {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
+}
+
+.nf-mem-composer-hint {
+  font-size: 11.5px;
+  color: var(--faint);
+  font-family: var(--font-mono);
+}
+
+.nf-mem-send-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 9px;
+  font: 500 12.5px var(--font-sans);
+  background: var(--point);
+  color: var(--bg-canvas);
+  transition: opacity var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.nf-mem-send-btn:not(:disabled):hover {
+  opacity: 0.92;
+  transform: translateY(-0.5px);
+}
+
+.nf-mem-send-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+/* ── Error & Empty States ────────────────────────────────────────────────── */
+.nf-mem-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+  font-size: 13px;
+}
+
+.nf-mem-error-banner button {
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: var(--bg-canvas);
+  color: var(--ink);
+  font-size: 12px;
+  border: 1px solid var(--line);
+}
+
+.nf-mem-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 64px 20px;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.nf-mem-empty-ico {
+  color: var(--faint);
+  margin-bottom: 4px;
+}
+
+.nf-mem-empty-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: var(--fw-medium);
+  color: var(--ink);
+}
+
+.nf-mem-empty-sub {
+  margin: 0;
+  max-width: 420px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--faint);
+}
+
+/* ── Polymorphic Adaptive Memory Cards ───────────────────────────────────── */
+.nf-mem-wall .nf-masonry-wall > * {
+  margin-bottom: 16px;
+}
+
+.nf-mem-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px 16px 13px;
+  border-radius: 14px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line-soft);
+  box-shadow: var(--shadow-card);
+  color: var(--ink);
+  cursor: pointer;
+  outline: none;
+  transition:
+    transform var(--dur-base) var(--ease-settle),
+    box-shadow var(--dur-base) ease,
+    border-color var(--dur-base) ease,
+    background-color var(--dur-base) ease,
+    opacity var(--dur-fast) ease;
+}
+
+.nf-mem-card:hover {
+  background: var(--bg-canvas);
+  border-color: var(--line);
+  box-shadow: var(--shadow-lift);
+  transform: translateY(-1px);
+}
+
+.nf-mem-card:focus-visible {
+  border-color: var(--point-border);
+  box-shadow: 0 0 0 2px var(--point-soft);
+}
+
+/* Card hover action trigger */
+.nf-mem-card-more {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 3;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--bg-overlay) 86%, transparent);
+  border: 1px solid transparent;
+  opacity: 0;
+  transition: opacity var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.nf-mem-card:hover .nf-mem-card-more,
+.nf-mem-card:focus-within .nf-mem-card-more {
+  opacity: 1;
+}
+
+.nf-mem-card-more:hover {
+  background: var(--bg-overlay);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+/* Short quote card */
+.nf-mem-card.is-short {
+  padding: 16px 17px 13px;
+}
+
+.nf-mem-card.is-quote .nf-mem-short-text {
+  font-size: 15px;
+  line-height: 1.72;
+  color: var(--ink);
+  letter-spacing: -0.006em;
+}
+
+.nf-mem-short-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.66;
+  color: var(--accent);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.nf-mem-card-title {
+  margin: 0 0 6px;
+  padding-right: 22px;
+  font-size: 14.5px;
+  font-weight: var(--fw-semibold);
+  line-height: 1.42;
+  color: var(--ink);
+  letter-spacing: -0.012em;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.nf-mem-card-excerpt {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Long doc paper card */
+.nf-mem-card.is-doc {
+  background: var(--bg-canvas);
+  border-color: var(--line);
+  padding: 17px 18px 14px;
+}
+
+.nf-mem-doc-title {
+  margin: 0 0 9px;
+  padding-right: 22px;
+  font-size: 15.5px;
+  font-weight: var(--fw-semibold);
+  line-height: 1.42;
+  letter-spacing: -0.018em;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.nf-mem-doc-excerpt {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.68;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Media card */
+.nf-mem-card.is-media {
+  padding: 10px 10px 13px;
+}
+
+.nf-mem-card.is-media .nf-mem-card-foot {
+  padding: 0 6px;
+}
+
+.nf-mem-media-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nf-mem-media-hero {
+  width: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-canvas);
+  border: 1px solid var(--line-soft);
+}
+
+.nf-mem-media-hero img {
+  width: 100%;
+  max-height: 280px;
+  object-fit: cover;
+  display: block;
+}
+
+.nf-mem-media-grid {
+  display: grid;
+  gap: 4px;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.nf-mem-media-grid.is-two {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.nf-mem-media-grid.is-multi {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.nf-mem-media-cell {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.nf-mem-media-cell img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.nf-mem-media-more-count {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: var(--fw-semibold);
+  color: var(--bg-canvas);
+  background: color-mix(in srgb, var(--ink) 52%, transparent);
+}
+
+.nf-mem-media-video-tile {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-rail);
+  border: 1px solid var(--line-soft);
+}
+
+.nf-mem-media-video-tile video {
+  width: 100%;
+  max-height: 210px;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+}
+
+.nf-mem-video-play-chip {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 16px);
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: color-mix(in srgb, var(--bg-overlay) 88%, transparent);
+  color: var(--ink);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--line-soft);
+}
+
+.nf-mem-video-play-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nf-mem-media-audio-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--line-soft);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.nf-mem-media-audio-pill svg {
+  color: var(--point);
+  flex: none;
+}
+
+.nf-mem-media-audio-pill span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nf-mem-media-audio-pill small {
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+.nf-mem-media-caption {
+  padding: 2px 6px 0;
+}
+
+/* Composite Layered Stack Card */
+.nf-mem-card.is-composite {
+  background: var(--bg-canvas);
+  border-color: var(--line);
+  margin-bottom: 24px;
+  box-shadow:
+    var(--shadow-card),
+    0 5px 0 -2px var(--bg-subtle),
+    0 5px 0 -1px var(--line),
+    0 10px 0 -4px var(--bg-subtle),
+    0 10px 0 -3px color-mix(in srgb, var(--line) 82%, transparent);
+}
+
+.nf-mem-card.is-composite:hover {
+  box-shadow:
+    var(--shadow-lift),
+    0 6px 0 -2px var(--bg-subtle),
+    0 6px 0 -1px var(--line),
+    0 12px 0 -4px var(--bg-subtle),
+    0 12px 0 -3px color-mix(in srgb, var(--line) 82%, transparent);
+}
+
+.nf-mem-comp-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.nf-mem-comp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-right: 22px;
+}
+
+.nf-mem-comp-head .nf-mem-card-title {
+  margin: 0;
+  padding-right: 0;
+}
+
+.nf-mem-comp-label {
+  font-size: 12.5px;
+  font-weight: var(--fw-medium);
+  color: var(--muted);
+}
+
+.nf-mem-comp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: var(--fw-medium);
+  color: var(--point);
+  background: var(--point-soft);
+  border: 1px solid var(--point-border);
+}
+
+.nf-mem-comp-slices {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.nf-mem-comp-slice {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line-soft);
+}
+
+.nf-mem-comp-slice-thumb {
+  width: 36px;
+  height: 36px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex: none;
+  border: 1px solid var(--line-soft);
+}
+
+.nf-mem-comp-slice-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.nf-mem-comp-slice-text p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--accent);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.nf-mem-comp-slice-text p.is-muted {
+  color: var(--faint);
+}
+
+.nf-mem-comp-more-hint {
+  font-size: 11.5px;
+  color: var(--faint);
+  padding-left: 2px;
+}
+
+/* Card footer */
+.nf-mem-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+  min-height: 20px;
+}
+
+.nf-mem-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nf-mem-card-tag {
+  font-size: 11.5px;
+  line-height: 1.35;
+  padding: 1px 6px;
+  border-radius: 6px;
+  color: var(--muted);
+  background: var(--bg-hover);
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.nf-mem-card-tag:hover {
+  background: var(--point-soft);
+  color: var(--point);
+}
+
+.nf-mem-card-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  font-size: 11.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── iOS-Style Physical Drag-to-Merge States ─────────────────────────────── */
+.nf-mem-card.is-drag-source {
+  opacity: 0.34;
+  border-style: dashed;
+  border-color: var(--line);
+  transform: scale(0.985);
+}
+
+.nf-mem-card.is-merge-hover {
+  border-color: color-mix(in srgb, var(--point) 40%, var(--line));
+}
+
+.nf-mem-card.is-merge-armed {
+  background: var(--point-soft);
+  border-color: var(--point-border);
+  box-shadow: 0 0 0 2px var(--point-border), var(--shadow-lift);
+  transform: scale(1.015);
+  z-index: 4;
+}
+
+.nf-mem-merge-pill {
+  position: absolute;
+  top: -12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: var(--fw-medium);
+  background: var(--point);
+  color: var(--bg-canvas);
+  box-shadow: var(--shadow-pill);
+  pointer-events: none;
+  animation: nfMemPopPill 160ms var(--ease-settle);
+}
+
+@keyframes nfMemPopPill {
+  from { opacity: 0; transform: translateX(-50%) translateY(4px) scale(0.92); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+}
+
+.nf-mem-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 960;
+  pointer-events: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-height: 148px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-overlay) 92%, transparent);
+  border: 1px solid var(--point-border);
+  box-shadow: var(--shadow-pop);
+  backdrop-filter: blur(10px);
+  overflow: hidden;
+  will-change: transform;
+}
+
+.nf-mem-drag-ghost.is-armed {
+  border-color: var(--point);
+}
+
+.nf-mem-drag-ghost-thumb {
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex: none;
+}
+
+.nf-mem-drag-ghost-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.nf-mem-drag-ghost-pill {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 4px;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--point-soft);
+  color: var(--point);
+}
+
+.nf-mem-drag-ghost-body p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* ── Floating Merge Undo Bar ─────────────────────────────────────────────── */
+.nf-mem-undo-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 999px;
+  background: var(--bg-overlay);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-pop);
+  animation: nfMemUndoIn 180ms var(--ease-settle);
+}
+
+@keyframes nfMemUndoIn {
+  from { opacity: 0; transform: translateX(-50%) translateY(10px) scale(0.96); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+}
+
+.nf-mem-undo-bar > svg {
+  color: var(--point);
+  flex: none;
+}
+
+.nf-mem-undo-msg {
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+
+.nf-mem-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: var(--fw-medium);
+  background: var(--point-soft);
+  color: var(--point);
+  border: 1px solid var(--point-border);
+  transition: background-color var(--dur-fast) ease;
+}
+
+.nf-mem-undo-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--point) 20%, transparent);
+}
+
+.nf-mem-undo-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+
+.nf-mem-undo-close:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+/* ── Radix Dialog Immersive Preview Lightbox ─────────────────────────────── */
+.nf-mem-modal-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 910;
+  background: color-mix(in srgb, var(--ink) 24%, transparent);
+  backdrop-filter: blur(4px);
+  animation: nfMemShadeIn 140ms ease;
+}
+
+[data-theme="night"] .nf-mem-modal-shade {
+  background: color-mix(in srgb, var(--bg-rail) 68%, transparent);
+}
+
+@keyframes nfMemShadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.nf-mem-modal {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  z-index: 911;
+  width: min(760px, 100vw - 36px);
+  max-height: min(860px, 100dvh - 56px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 16px;
+  background: var(--bg-overlay);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-pop);
+  outline: none;
+  animation: nfMemModalIn 180ms var(--ease-settle);
+}
+
+.nf-mem-modal.is-composite {
+  width: min(820px, 100vw - 36px);
+}
+
+@keyframes nfMemModalIn {
+  from { opacity: 0; transform: scale(0.97) translateY(6px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.nf-mem-modal-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px 11px 20px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--bg-overlay);
+}
+
+.nf-mem-modal-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.nf-mem-modal-stack-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: var(--fw-medium);
+  color: var(--point);
+  background: var(--point-soft);
+  border: 1px solid var(--point-border);
+}
+
+.nf-mem-modal-time,
+.nf-mem-modal-chars {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.nf-mem-modal-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.nf-mem-modal-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 31px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font: 500 12.5px var(--font-sans);
+  color: var(--muted);
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.nf-mem-modal-ghost-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.nf-mem-modal-desk-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 31px;
+  padding: 0 13px;
+  border-radius: 8px;
+  font: 500 12.5px var(--font-sans);
+  color: var(--point);
+  background: var(--point-soft);
+  border: 1px solid var(--point-border);
+  transition: background-color var(--dur-fast) ease;
+}
+
+.nf-mem-modal-desk-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--point) 19%, transparent);
+}
+
+.nf-mem-modal-save-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 8px;
+  font: 500 12.5px var(--font-sans);
+  background: var(--point);
+  color: var(--bg-canvas);
+}
+
+.nf-mem-modal-save-btn:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.nf-mem-modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 31px;
+  height: 31px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.nf-mem-modal-close:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.nf-mem-modal-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 20px;
+  font-size: 12.5px;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+}
+
+.nf-mem-modal-alert button {
+  text-decoration: underline;
+  font-weight: var(--fw-medium);
+}
+
+.nf-mem-modal-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  outline: none;
+}
+
+.nf-mem-modal-inner {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 26px 28px 42px;
+}
+
+.nf-mem-modal-loading {
+  padding: 40px 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.nf-mem-modal-h1 {
+  margin: 0 0 18px;
+  font-size: 22px;
+  font-weight: var(--fw-semibold);
+  line-height: 1.4;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.nf-mem-modal-prose {
+  font-size: 15px;
+  line-height: 1.82;
+  color: var(--ink);
+  word-break: break-word;
+  user-select: text;
+}
+
+.nf-mem-modal-prose.is-child {
+  font-size: 14px;
+  line-height: 1.74;
+}
+
+.nf-mem-modal-prose p {
+  margin: 0 0 14px;
+}
+
+.nf-mem-modal-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.nf-mem-modal-prose h1,
+.nf-mem-modal-prose h2,
+.nf-mem-modal-prose h3 {
+  margin: 18px 0 8px;
+  font-weight: var(--fw-semibold);
+  line-height: 1.4;
+}
+
+.nf-mem-modal-prose blockquote {
+  margin: 12px 0;
+  padding: 6px 14px;
+  border-left: 3px solid var(--point-border);
+  background: var(--bg-subtle);
+  border-radius: 0 8px 8px 0;
+  color: var(--accent);
+}
+
+.nf-mem-modal-prose pre {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line-soft);
+  overflow-x: auto;
+  font: 12.5px/1.6 var(--font-mono);
+}
+
+.nf-mem-modal-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+}
+
+.nf-mem-modal-prose pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.nf-mem-modal-prose ul,
+.nf-mem-modal-prose ol {
+  margin: 8px 0 14px;
+  padding-left: 22px;
+}
+
+.nf-mem-modal-prose a {
+  color: var(--point);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.nf-mem-modal-prose hr {
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  margin: 18px 0;
+}
+
+.nf-mem-modal-empty-text {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--faint);
+}
+
+/* Modal Media Stage */
+.nf-mem-modal-media {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+
+.nf-mem-modal-media.is-compact {
+  margin-bottom: 14px;
+}
+
+.nf-mem-modal-img-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nf-mem-modal-img-frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+  max-height: min(440px, 50dvh);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line-soft);
+}
+
+.nf-mem-modal-media.is-compact .nf-mem-modal-img-frame {
+  max-height: 300px;
+}
+
+.nf-mem-modal-img {
+  max-width: 100%;
+  max-height: min(440px, 50dvh);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+}
+
+.nf-mem-modal-media.is-compact .nf-mem-modal-img {
+  max-height: 300px;
+}
+
+.nf-mem-modal-img-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-overlay);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-card);
+}
+
+.nf-mem-modal-img-nav.is-prev { left: 10px; }
+.nf-mem-modal-img-nav.is-next { right: 10px; }
+
+.nf-mem-modal-img-count {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: var(--bg-overlay);
+  color: var(--ink);
+  border: 1px solid var(--line-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.nf-mem-modal-thumbs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 0;
+}
+
+.nf-mem-modal-thumb {
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  overflow: hidden;
+  padding: 0;
+  border: 2px solid transparent;
+  background: var(--bg-subtle);
+  flex: none;
+}
+
+.nf-mem-modal-thumb.is-active {
+  border-color: var(--point);
+}
+
+.nf-mem-modal-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.nf-mem-modal-video-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nf-mem-modal-video {
+  width: 100%;
+  max-height: min(400px, 46dvh);
+  border-radius: 12px;
+  background: var(--bg-rail);
+  border: 1px solid var(--line-soft);
+  display: block;
+}
+
+.nf-mem-modal-media-cap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.nf-mem-modal-audio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line-soft);
+}
+
+.nf-mem-modal-audio-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+  color: var(--ink);
+}
+
+.nf-mem-modal-audio-head svg {
+  color: var(--point);
+}
+
+.nf-mem-modal-audio {
+  width: 100%;
+  height: 36px;
+}
+
+/* Inline Editor inside Lightbox */
+.nf-mem-modal-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nf-mem-modal-title-input {
+  width: 100%;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font: 600 16px/1.4 var(--font-sans);
+  outline: none;
+}
+
+.nf-mem-modal-title-input:focus {
+  border-color: var(--point-border);
+  background: var(--bg-canvas);
+}
+
+.nf-mem-modal-body-input {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font: 14.5px/1.75 var(--font-sans);
+  resize: vertical;
+  outline: none;
+}
+
+.nf-mem-modal-body-input:focus {
+  border-color: var(--point-border);
+  background: var(--bg-canvas);
+}
+
+.nf-mem-modal-edit-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nf-mem-modal-edit-hint {
+  font-size: 12px;
+  color: var(--faint);
+  font-family: var(--font-mono);
+}
+
+.nf-mem-modal-edit-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Tag Editor Bar inside Lightbox */
+.nf-mem-modal-foot-bar {
+  margin-top: 26px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.nf-mem-modal-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.nf-mem-modal-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 7px 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--bg-subtle);
+  color: var(--accent);
+  border: 1px solid var(--line-soft);
+}
+
+.nf-mem-modal-tag svg {
+  color: var(--faint);
+}
+
+.nf-mem-modal-tag-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  color: var(--faint);
+}
+
+.nf-mem-modal-tag-del:hover {
+  background: var(--bg-hover);
+  color: var(--danger-fg);
+}
+
+.nf-mem-modal-tag-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--muted);
+  border: 1px dashed var(--line);
+  transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.nf-mem-modal-tag-add:hover {
+  border-color: var(--point-border);
+  color: var(--point);
+}
+
+.nf-mem-modal-tag-input {
+  height: 25px;
+  width: 124px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--point-border);
+  background: var(--bg-canvas);
+  color: var(--ink);
+  font-size: 12px;
+  outline: none;
+}
+
+/* Composite Lightbox Children List */
+.nf-mem-modal-comp-title-edit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.nf-mem-modal-comp-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.nf-mem-modal-comp-hint {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.nf-mem-child-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nf-mem-child-drop-line {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--point);
+  margin: -4px 4px;
+}
+
+.nf-mem-child-card {
+  position: relative;
+  border-radius: 13px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--line-soft);
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+
+.nf-mem-child-card:hover {
+  border-color: var(--line);
+}
+
+.nf-mem-child-card.is-dragging {
+  z-index: 20;
+  background: var(--bg-overlay);
+  border-color: var(--point-border);
+  box-shadow: var(--shadow-pop);
+  opacity: 0.94;
+  pointer-events: none;
+}
+
+.nf-mem-child-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px 8px 10px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.nf-mem-child-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--faint);
+  cursor: grab;
+  touch-action: none;
+}
+
+.nf-mem-child-grip:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.nf-mem-child-idx {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: var(--fw-semibold);
+  color: var(--point);
+}
+
+.nf-mem-child-time {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+.nf-mem-child-acts {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nf-mem-child-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.nf-mem-child-icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.nf-mem-child-icon-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.nf-mem-child-extract-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: var(--fw-medium);
+  color: var(--muted);
+  background: var(--bg-canvas);
+  border: 1px solid var(--line-soft);
+  transition: border-color var(--dur-fast) ease, color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+
+.nf-mem-child-extract-btn:hover:not(:disabled) {
+  color: var(--point);
+  border-color: var(--point-border);
+  background: var(--point-soft);
+}
+
+.nf-mem-child-body {
+  padding: 13px 16px 15px;
+}
+
+.nf-mem-child-title {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+}
+
+.nf-mem-child-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 10px;
+}
+
+.nf-mem-child-tag {
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  color: var(--muted);
+}
