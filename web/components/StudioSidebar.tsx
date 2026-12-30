@@ -281,11 +281,11 @@ export function StudioSidebar({
         onClick: async () => {
           const extra = kids.length > 0 ? `以及旗下的 ${kids.length} 份衍生页面` : ''
           const ok = await dialog(
-            isRev ? '放弃此次修订？' : '删除这份草稿？',
+            isRev ? '放弃此次精修？' : '删除这份草稿？',
             isRev
-              ? `将销毁《${target.title}》的临时修订副本${extra}与过程对话，作品库中的原成品完好保留。`
-              : `将删除草稿《${target.title}》${extra}及全部过程对话。`,
-            isRev ? '放弃修订' : '确认删除'
+              ? `将从创作台移除《${target.title}》的临时副本${extra}，「记忆流」原卡片不受影响。`
+              : `将从创作台移除草稿《${target.title}》${extra}及未处理的改稿建议。`,
+            isRev ? '放弃精修' : '确认删除'
           )
           if (!ok) return
           await host.works.delete(target)
@@ -350,7 +350,7 @@ export function StudioSidebar({
         onClick: () => onCheckoutRevision?.(r.targetSpaceId, r.targetWorkId, r.title),
       },
       {
-        label: '在作品库中查看',
+        label: '在记忆流中查看',
         icon: 'folder-open',
         onClick: () => onOpenWorksGallery?.(r.targetSpaceId),
       },
@@ -361,7 +361,7 @@ export function StudioSidebar({
     e.stopPropagation()
     run(async () => {
       await host.workbench.clearCompleted()
-      toast('已清空最近交付回执（作品库成品不受影响）')
+      toast('已清空最近收口记录（记忆流内容不受影响）')
     })
   }
 

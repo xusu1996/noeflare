@@ -1017,7 +1017,129 @@ export class MemoryStore extends Service {
       const base = this.rowToBlockBase(fresh)
       const ts = now()
       const nextTitle = (doc.title || base.title || '未命名记忆').trim()
-      const nextBody = String(doc.body ?? '')
+      const cleanDeskMarkdown = (raw: string): string => {
+        return String(raw ?? '')
+          .replace(/\r\n?/g, '\n')
+          .replace(/&#32;|&nbsp;/gi, ' ')
+          .replace(/^[ \t]*<br\s*\/?>[ \t]*$/gim, '')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim()
+      }
+      const stripLeadingDocH1 = (raw: string, title: string): string => {
+        const cleaned = cleanDeskMarkdown(raw)
+        if (!cleaned) return ''
+        const m = cleaned.match(/^#\s+([^\n]+)(?:\n+([\s\S]*))?$/)
+        if (!m) return cleaned
+        const h1 = m[1].trim()
+        const rest = (m[2] ?? '').trim()
+        if (!rest) return cleaned
+        const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase()
+        if (!title || norm(h1) === norm(title)) return rest
+        return cleaned
+      }
+
+      // Composite card: split by `---` horizontal rules and reverse-sync EVERY child block in-place!
+      if (base.blockKind === 'composite' && base.childrenIds.length > 0) {
+        const stripped = stripLeadingDocH1(doc.body, nextTitle)
+        const rawSegments = stripped
+          ? stripped.split(/\n+[ \t]*(?:---|\*\*\*|___)[ \t]*(?:\n+|$)/).map(s => cleanDeskMarkdown(s)).filter(Boolean)
+          : []
+        const segments = rawSegments.length > 0 ? rawSegments : [stripped || nextTitle]
+        const prevChildIds = [...base.childrenIds]
+        const nextChildIds: string[] = []
+        const db = this.db()
+
+        for (let i = 0; i < segments.length; i++) {
+          const segBody = segments[i]
+          if (i < prevChildIds.length) {
+            const cid = prevChildIds[i]
+            const cRow = this.getRow(cid)
+            if (cRow && !cRow.archived) {
+              await this.syncSingleChildContent(cRow, segBody, ts)
+              nextChildIds.push(cid)
+              continue
+            }
+          }
+          // User added an extra `---` section in Creation Studio -> create a new child block
+          const newChildId = shortId('mem')
+          const cTags = normalizeMemoryTags(extractHashtagsFromBody(segBody))
+          const cKind = inferBlockKind({body: segBody, media: [], childrenIds: [], sourceOrigin: 'memory'})
+          const cTitle = deriveTitle(undefined, segBody, [], cKind)
+          const cPreview = makeBodyPreview(segBody)
+          const written = await this.writeNewManagedMd({
+            id: newChildId,
+            blockKind: cKind,
+            title: cTitle,
+            createdAt: ts,
+            updatedAt: ts,
+            tags: cTags,
+            source: 'memory',
+            children: [],
+          }, segBody)
+          db.prepare(`
+            INSERT INTO memory_blocks (
+              id, block_kind, title, body_preview, rel_path, abs_path,
+              media_json, children_ids_json, parent_id, tags_json, source_meta_json,
+              embedding_blob, active_work_id, created_at, updated_at, archived
+            ) VALUES (?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?, ?, NULL, NULL, ?, ?, 0)
+          `).run(
+            newChildId,
+            cKind,
+            cTitle,
+            cPreview,
+            written.relPath,
+            written.absPath,
+            base.id,
+            JSON.stringify(cTags),
+            JSON.stringify({origin: 'memory', managedMd: true, lastDeskSyncAt: ts}),
+            ts,
+            ts,
+          )
+          nextChildIds.push(newChildId)
+        }
+
+        // Archive trailing children removed in Creation Studio
+        for (let i = segments.length; i < prevChildIds.length; i++) {
+          db.prepare('UPDATE memory_blocks SET archived = 1, parent_id = NULL, updated_at = ? WHERE id = ?').run(ts, prevChildIds[i])
+        }
+
+        const childBlocks = this.loadChildrenSummarySync(nextChildIds)
+        const nextTags = normalizeMemoryTags([...base.tags, ...childBlocks.flatMap(c => c.tags)])
+        const nextPreview = this.buildCompositeSummaryPreview(childBlocks)
+        const nextMeta: Record<string, any> = {
+          ...base.sourceMeta,
+          lastDeskSyncAt: ts,
+        }
+        if (opts.completed && opts.deliveredWorkId) {
+          nextMeta.deliveredWorkId = opts.deliveredWorkId
+          nextMeta.destSpaceId = opts.destSpaceId || ''
+        }
+
+        db.prepare(`
+          UPDATE memory_blocks SET
+            title = ?, body_preview = ?, children_ids_json = ?, tags_json = ?,
+            source_meta_json = ?, active_work_id = ?, updated_at = ?
+          WHERE id = ?
+        `).run(
+          nextTitle,
+          nextPreview,
+          JSON.stringify(nextChildIds),
+          JSON.stringify(nextTags),
+          JSON.stringify(nextMeta),
+          opts.completed ? null : fresh.active_work_id,
+          ts,
+          base.id,
+        )
+        await this.rewriteCompositeManifest(base.id, nextChildIds, nextTitle, base.createdAt, ts, nextTags)
+        this.emitChanged({action: 'syncFromDesk', id: base.id, workId: doc.id, completed: opts.completed})
+        return
+      }
+
+      const rawOriginalBody = await this.readFullBodyForRow(fresh, base).catch(() => '')
+      const origHadH1 = /^#\s+/.test(rawOriginalBody.trim())
+      const nextBody = origHadH1
+        ? cleanDeskMarkdown(doc.body)
+        : stripLeadingDocH1(doc.body, nextTitle)
       const nextPreview = makeBodyPreview(nextBody)
       const nextTags = normalizeMemoryTags([...base.tags, ...extractHashtagsFromBody(nextBody)])
       const nextMeta: Record<string, any> = {
@@ -1048,7 +1170,7 @@ export class MemoryStore extends Service {
         // Preserve original work's frontmatter while syncing updated body
         const raw = await readFile(absPath, 'utf8').catch(() => '')
         const parsed = splitFrontMatter(raw)
-        const rebuilt = (parsed.front ? parsed.front.toString() : '') + nextBody
+        const rebuilt = (parsed.front ? parsed.front.toString() : '') + (String(doc.body ?? '').trimEnd() + '\n')
         await atomicWrite(absPath, rebuilt)
       } else {
         // Materialize native `.md` inside memory slot directory so synced body is durably on disk
@@ -1066,6 +1188,10 @@ export class MemoryStore extends Service {
         absPath = written.absPath
         nextMeta.managedMd = true
         delete nextMeta.fullBody
+      }
+
+      if (nextMeta.corpusId && typeof (this.ctx.corpus as any)?.update === 'function') {
+        await (this.ctx.corpus as any).update(String(nextMeta.corpusId), {text: nextBody}).catch(() => {})
       }
 
       this.db().prepare(`
@@ -1086,6 +1212,111 @@ export class MemoryStore extends Service {
       )
       this.emitChanged({action: 'syncFromDesk', id: base.id, workId: doc.id, completed: opts.completed})
     })
+  }
+
+  private async syncSingleChildContent(cRow: MemoryRow, nextBody: string, ts: number): Promise<void> {
+    const base = this.rowToBlockBase(cRow)
+    const nextTags = normalizeMemoryTags([...base.tags, ...extractHashtagsFromBody(nextBody)])
+    const nextTitle = deriveTitle(undefined, nextBody, base.media, base.blockKind) || base.title
+    const nextPreview = makeBodyPreview(nextBody)
+    const nextMeta: Record<string, any> = {
+      ...base.sourceMeta,
+      lastDeskSyncAt: ts,
+    }
+    let relPath = base.relPath
+    let absPath = base.absPath
+
+    if (absPath && /\.(md|markdown)$/i.test(absPath) && nextMeta.managedMd === true) {
+      const mdText = serializeMemoryMarkdown({
+        id: base.id,
+        blockKind: base.blockKind,
+        title: nextTitle,
+        createdAt: base.createdAt,
+        updatedAt: ts,
+        tags: nextTags,
+        source: String(nextMeta.source || nextMeta.origin || 'memory'),
+        children: [],
+      }, nextBody)
+      await atomicWrite(absPath, mdText)
+    } else if (nextMeta.origin === 'work' && absPath && existsSync(absPath)) {
+      const raw = await readFile(absPath, 'utf8').catch(() => '')
+      const parsed = splitFrontMatter(raw)
+      const rebuilt = (parsed.front ? parsed.front.toString() : '') + (nextBody.trimEnd() + '\n')
+      await atomicWrite(absPath, rebuilt)
+    } else {
+      const written = await this.writeNewManagedMd({
+        id: base.id,
+        blockKind: base.blockKind,
+        title: nextTitle,
+        createdAt: base.createdAt,
+        updatedAt: ts,
+        tags: nextTags,
+        source: String(nextMeta.source || nextMeta.origin || 'memory'),
+        children: [],
+      }, nextBody)
+      relPath = written.relPath
+      absPath = written.absPath
+      nextMeta.managedMd = true
+      delete nextMeta.fullBody
+    }
+
+    if (nextMeta.corpusId && typeof (this.ctx.corpus as any)?.update === 'function') {
+      await (this.ctx.corpus as any).update(String(nextMeta.corpusId), {text: nextBody}).catch(() => {})
+    }
+
+    this.db().prepare(`
+      UPDATE memory_blocks SET
+        title = ?, body_preview = ?, rel_path = ?, abs_path = ?,
+        tags_json = ?, source_meta_json = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      nextTitle,
+      nextPreview,
+      relPath,
+      absPath,
+      JSON.stringify(nextTags),
+      JSON.stringify(nextMeta),
+      ts,
+      base.id,
+    )
+  }
+
+  getLinkedBlockIdByWorkId(workId: string): string | null {
+    if (this.disposed || !workId) return null
+    try {
+      const row = this.db()
+        .prepare('SELECT id FROM memory_blocks WHERE active_work_id = ? AND archived = 0 LIMIT 1')
+        .get(workId) as {id: string} | undefined
+      return row?.id || null
+    } catch {
+      return null
+    }
+  }
+
+  hasActiveDeskLink(workId: string): boolean {
+    return this.getLinkedBlockIdByWorkId(workId) !== null
+  }
+
+  async completeDeskWork(workId: string, doc: {id: string, title: string, body: string}): Promise<string | null> {
+    if (this.disposed || !workId) return null
+    const linked = this.db()
+      .prepare('SELECT * FROM memory_blocks WHERE active_work_id = ? AND archived = 0')
+      .all(workId) as MemoryRow[]
+    if (!linked.length) return null
+    for (const row of linked) {
+      await this.syncDeskDocBackToBlock(row, doc, {completed: true})
+    }
+    return linked[0].id
+  }
+
+  async ingestCompletedWork(spaceId: string, workId: string): Promise<MemoryBlock | null> {
+    if (this.disposed || !spaceId || !workId) return null
+    const sp = await this.ctx.spaces.get(spaceId).catch(() => null)
+    const catRow = await this.ctx.catalog.byId(spaceId, workId).catch(() => null)
+    if (!sp || !catRow) return null
+    const block = await this.upsertFromWorkRow(spaceId, sp.name, sp.path, catRow, {fromMigration: false})
+    if (block) this.emitChanged({action: 'work_sync', id: block.id, workId})
+    return block
   }
 
   // ── Disk Persistence Helpers ──────────────────────────────────────────────
@@ -1870,18 +2101,33 @@ export class MemoryStore extends Service {
       }
 
       // Pure verbatim assembly (zero AI rewriting)
+      const deskTitle = (block.title || '未命名文稿').trim()
+      const stripRedundantH1 = (text: string): string => {
+        const clean = String(text || '').replace(/\r\n?/g, '\n').trim()
+        const m = clean.match(/^#\s+([^\n]+)(?:\n+([\s\S]*))?$/)
+        if (!m) return clean
+        const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase()
+        if (norm(m[1]) === norm(deskTitle) && (m[2] ?? '').trim()) {
+          return (m[2] ?? '').trim()
+        }
+        return clean
+      }
       let assembledBody: string
       if (block.blockKind === 'composite' && Array.isArray(block.children) && block.children.length > 0) {
-        assembledBody = block.children
-          .map(ch => (ch.body || ch.title || '').trim())
+        const parts = block.children
+          .map((ch, idx) => {
+            const raw = (ch.body || ch.title || '').trim()
+            return idx === 0 ? stripRedundantH1(raw) : raw
+          })
           .filter(Boolean)
-          .join('\n\n---\n\n')
+        assembledBody = `# ${deskTitle}\n\n` + parts.join('\n\n---\n\n')
       } else {
-        assembledBody = block.body || block.title || ''
+        const raw = (block.body || block.title || '').trim()
+        assembledBody = /^#\s/.test(raw) ? raw : `# ${deskTitle}\n\n${raw}`
       }
 
       const doc = await this.ctx.works.create(WORKBENCH_SPACE_ID, {
-        title: block.title || '未命名文稿',
+        title: deskTitle,
         kind: 'article',
         body: assembledBody,
         topic: block.tags[0] || undefined,

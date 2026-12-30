@@ -91,6 +91,17 @@ export class Policy extends Service {
     if (decision === 'deny') return false
     // Delegated subagents have no interactive session UI: fail closed immediately on 'ask' instead of hanging.
     if (t.subagentTmpOnly) return false
+    // Background dispatched `task_run` workers also have no foreground chat UI: never hijack the user's
+    // screen with surprise approval modals from an invisible background task.
+    if (t.sessionId) {
+      const sess = await this.ctx.sessions.read(t.spaceId, t.sessionId).catch(() => null)
+      if (sess?.header?.kind === 'task_run') {
+        if (t.policy === 'managed' && (def.name === 'fs.list' || def.name === 'fs.read' || def.name === 'fs.search')) {
+          return true
+        }
+        return false
+      }
+    }
     const scopeKey = this.resolveSessionGrantKey(def, args, t)
     const answer = await this.ctx.host.ask('approval', {
       sessionId: t.sessionId, runId: t.runId, spaceId: t.spaceId, tool: def.name, callId,

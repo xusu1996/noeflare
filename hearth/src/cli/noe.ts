@@ -3181,16 +3181,35 @@ rl.on('line', line => {
         && reordered16.children?.[1]?.body === verbatimB16
         && reordered16.children?.[2]?.body === verbatimA16
 
-      // 16d. openOnDesk (composite verbatim join with \n\n---\n\n) + reverse sync on work.write & work.complete
+      // 16d. openOnDesk (composite verbatim join with \n\n---\n\n) + cross-space partner work.propose + reverse sync on work.write & work.complete
       const deskRes16: any = await k16.call('memory.block.openOnDesk', {blockId: comp1Id})
       const deskDoc16: any = await k16.call('work.read', {spaceId: deskRes16.spaceId, workId: deskRes16.workId})
       const expectedJoin16 = [verbatimD16, verbatimB16, verbatimA16].join('\n\n---\n\n')
       const deskJoinedVerbatim16 = deskRes16.spaceId === 'workbench:default'
         && deskDoc16.body.includes(expectedJoin16)
 
-      // Edit on workbench -> verify reverse sync updates composite block's title, bodyPreview, updatedAt & .md body
+      // Partner cross-space `work.propose` (without passing spaceId) targeting workbench:default work must succeed!
+      const partnerPropCtx16 = {
+        spaceId: 'partner:yunzhi',
+        workId: null,
+        sessionId: 'ss_yunzhi_prop16',
+        runId: 'r_yunzhi_prop16',
+        policy: 'draft' as const,
+        signal: new AbortController().signal,
+        notify: () => {},
+      }
+      const partnerPropRes16 = await k16.ctx.tools.execute({
+        id: 'tc_wprop16',
+        name: 'work.propose',
+        args: {workId: deskRes16.workId, newTitle: '跨空间改标题', rationale: '仅修改标题'},
+      }, partnerPropCtx16)
+      const crossSpaceProposeOk16 = partnerPropRes16.ok
+        && partnerPropRes16.result?.spaceId === 'workbench:default'
+        && partnerPropRes16.result?.newTitle === '跨空间改标题'
+
+      // Edit on workbench -> verify reverse sync updates composite block AND EVERY child block (`01 / 02 / 03`)!
       const syncedTitle16 = '案头修订后的组合稿标题'
-      const syncedBody16 = `# ${syncedTitle16}\n\n案头顺手润色后的第一段正文。\n\n保留原始灵感脉络。\n`
+      const syncedBody16 = `# ${syncedTitle16}\n\n案头顺手润色后的第一段正文。\n\n---\n\n第二块修订内容。\n\n---\n\n第三块修订内容。\n`
       await k16.call('work.write', {
         spaceId: deskRes16.spaceId,
         workId: deskRes16.workId,
@@ -3198,17 +3217,23 @@ rl.on('line', line => {
         expectVersion: deskDoc16.version,
       })
       const compAfterDeskWrite: any = await k16.call('memory.stream.get', {id: comp1Id})
-      const reverseSyncWriteOk16 = compAfterDeskWrite.title === syncedTitle16
+      const reverseSyncWriteOk16 = crossSpaceProposeOk16
+        && compAfterDeskWrite.title === syncedTitle16
         && compAfterDeskWrite.bodyPreview.includes('案头顺手润色后的第一段正文')
-        && compAfterDeskWrite.body.includes('案头顺手润色后的第一段正文')
         && compAfterDeskWrite.activeWorkId === deskRes16.workId
-        && readFileSync(compAfterDeskWrite.absPath, 'utf8').includes('案头顺手润色后的第一段正文')
+        && compAfterDeskWrite.children?.length === 3
+        && compAfterDeskWrite.children[0]?.body === '案头顺手润色后的第一段正文。'
+        && compAfterDeskWrite.children[1]?.body === '第二块修订内容。'
+        && compAfterDeskWrite.children[2]?.body === '第三块修订内容。'
 
-      // Complete on workbench -> verify final sync & activeWorkId cleared
-      await k16.call('work.complete', {spaceId: deskRes16.spaceId, workId: deskRes16.workId, targetSpaceId: sp16.id})
+      // Complete on workbench -> verify in-place sync back to Memory Card with ZERO duplicate card created
+      const countBeforeComplete16 = ((await k16.call('memory.stream.list', {})) as any).total
+      const completeRes16: any = await k16.call('work.complete', {spaceId: deskRes16.spaceId, workId: deskRes16.workId, targetSpaceId: sp16.id})
       const compAfterComplete: any = await k16.call('memory.stream.get', {id: comp1Id})
+      const countAfterComplete16 = ((await k16.call('memory.stream.list', {})) as any).total
       const reverseSyncCompleteOk16 = compAfterComplete.activeWorkId === null
-        && Boolean(compAfterComplete.sourceMeta?.deliveredWorkId)
+        && completeRes16?.syncedMemoryBlockId === comp1Id
+        && countAfterComplete16 === countBeforeComplete16
 
       // Extract children: first extract leaves 2 children, second extract triggers automatic <=1 unwrap!
       const ext1_16: any = await k16.call('memory.block.extractChild', {compositeId: comp1Id, childId: cardD16.id})

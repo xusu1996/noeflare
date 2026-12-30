@@ -117,9 +117,29 @@ function renderInlineNodes(text: string, keyPrefix: string): React.ReactNode[] {
   return nodes
 }
 
+function isRedundantTitle(title: string | undefined, bodyText: string): boolean {
+  const norm = (s: string) => String(s || '')
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/[`*_~>]/g, '')
+    .replace(/&#32;|&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+  const t = norm(title || '')
+  if (!t) return true
+  const body = String(bodyText || '').replace(/\r\n/g, '\n').trim()
+  if (!body) return false
+  const firstNonEmpty = body.split('\n').find(l => l.trim() && !/^[ \t]*<br\s*\/?>[ \t]*$/i.test(l)) || ''
+  return t === norm(body) || t === norm(firstNonEmpty)
+}
+
 function MemoryMarkdownProse({ source, className }: { source: string; className: string }) {
   const elements = useMemo(() => {
-    const raw = String(source || '').replace(/\r\n/g, '\n').trim()
+    const raw = String(source || '')
+      .replace(/\r\n/g, '\n')
+      .replace(/&#32;|&nbsp;/gi, ' ')
+      .replace(/^[ \t]*<br\s*\/?>[ \t]*$/gim, '')
+      .trim()
     if (!raw) return []
     const lines = raw.split('\n')
     const out: React.ReactNode[] = []
@@ -999,7 +1019,7 @@ export function MemoryCardPreviewModal({
                     </div>
                   ) : (
                     <>
-                      {block.title && (
+                      {block.title && !isRedundantTitle(block.title, singleBodyText) && (
                         <h1 className="nf-mem-modal-h1">{block.title}</h1>
                       )}
                       {singleBodyText ? (
@@ -1151,7 +1171,7 @@ export function MemoryCardPreviewModal({
                               {child.media?.length > 0 && (
                                 <ModalMediaGallery media={child.media} compact />
                               )}
-                              {child.title && (
+                              {child.title && !isRedundantTitle(child.title, childText) && (
                                 <h3 className="nf-mem-child-title">{child.title}</h3>
                               )}
                               {childText ? (

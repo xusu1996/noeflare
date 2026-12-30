@@ -76,8 +76,11 @@ export function AppShell() {
   }) // 'partner' | 'work' | 'memory' | 'data' | 'roster' | 'extensions' | 'automation'
   const setMode = useCallback(next => {
     setModeRaw(prev => {
-      const resolved = typeof next === 'function' ? next(prev) : next
-      return normalizeMode(resolved)
+      const resolved = normalizeMode(typeof next === 'function' ? next(prev) : next)
+      if (prev === 'work' && resolved !== 'work') {
+        void d.flush?.()
+      }
+      return resolved
     })
   }, [])
   const [activePartnerId, setActivePartnerId] = useState('noe')
@@ -219,7 +222,7 @@ export function AppShell() {
     if (!cur) return false
     const rootId = cur.parent || cur.id
     const root = tasks.find(w => w.id === rootId) || cur
-    return !!root?.checkoutRef
+    return !!(root?.checkoutRef || root?.linkedMemoryBlockId)
   })
 
   const workbenchTasks = useWorkbenchSelector(() => noe.workbenchTasks)
@@ -1003,10 +1006,13 @@ export function AppShell() {
       setCorpusOpen(false)
       openWorksGallery('')
       const cnt = res?.deliveredCount || 1
-      const nSess = res?.removedSessions || 0
-      toast(cnt > 1
-        ? `已交付《${title}》等 ${cnt} 页至作品库，并销毁 ${nSess} 条过程对话`
-        : (nSess > 0 ? `已交付《${title}》至作品库，并销毁 ${nSess} 条过程对话` : `已交付《${title}》至作品库`))
+      if (res?.syncedMemoryBlockId) {
+        toast(`已将《${title}》同步回「记忆流」并从创作台收起`)
+      } else {
+        toast(cnt > 1
+          ? `已将《${title}》等 ${cnt} 页收入「记忆流」`
+          : `《${title}》已收入「记忆流」`)
+      }
     } finally {
       completingWorksRef.current.delete(lockKey)
     }
@@ -1017,11 +1023,11 @@ export function AppShell() {
     const wid = workIdArg || activeWorkRef.current.workId
     const title = titleArg || activeWorkRef.current.title || '未命名文稿'
     if (!noe.connected) {
-      toast('内核尚未连接，暂时无法交付')
+      toast('内核尚未连接，暂时无法完成收口')
       return
     }
     if (!wid) {
-      toast('当前没有可交付的创作任务')
+      toast('当前没有可收口的创作任务')
       return
     }
     const tasks = noe.workbenchTasks || []
@@ -1029,7 +1035,7 @@ export function AppShell() {
     const rootId = (cur?.parent && tasks.some(w => w.id === cur.parent)) ? cur.parent : wid
     const root = tasks.find(w => w.id === rootId) || cur
     const kids = sid === WORKBENCH_SPACE_ID ? tasks.filter(w => w.parent === rootId && w.id !== rootId) : []
-    const isRev = !!root?.checkoutRef
+    const isRev = !!(root?.checkoutRef || root?.linkedMemoryBlockId)
     if (kids.length > 0 && root) {
       const pages = [{ ...root, isPrimary: true }, ...kids.map(k => ({ ...k, isPrimary: false }))]
       setCompleteGroupState({
@@ -1041,13 +1047,12 @@ export function AppShell() {
       })
       return
     }
-    const destName = noe.getDefaultSpace?.()?.name || noe.space?.name || '作品库'
     const ok = await dialog(
-      isRev ? '完成这次修订？' : '完成这次创作？',
+      isRev ? '完成精修并收起案头？' : '完成创作并收入记忆流？',
       isRev
-        ? `《${title}》的新版本将覆盖更新作品库中的原成品。\n\n本次修订产生的过程对话、改稿建议与中间快照将被永久销毁（已收入语料库的素材不受影响）。`
-        : `《${title}》将作为成品交付至「${destName}」（作品库）。\n\n本次创作产生的所有过程对话、改稿建议与草稿将被永久销毁（已收入语料库的素材不受影响）。`,
-      isRev ? '更新成品并清理' : '交付入库'
+        ? `将把《${title}》的最新修改同步回「记忆流」原卡片。\n\n确认后会从创作台「正在打磨」列表收起，并清理未处理的临时改稿建议。`
+        : `《${title}》将正式沉淀至「记忆流」（同时保存为本地 Markdown 文件）。\n\n确认后会从创作台「正在打磨」列表收起，并清理未处理的临时改稿建议。`,
+      isRev ? '同步并收起' : '收入记忆流'
     )
     if (!ok) return
     await executeCompleteWork(sid, wid, title, null)

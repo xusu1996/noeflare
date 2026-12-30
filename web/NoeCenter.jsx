@@ -71,6 +71,20 @@ function extractDispatchHandles(steps) {
 
 function buildCenterBlocks(events) {
   if (!Array.isArray(events) || !events.length) return []
+  const dispatchedTaskIds = new Set()
+  const receiptByTaskId = new Map()
+  for (const ev of events) {
+    if (!ev) continue
+    if (ev.type === 'tool' && isPartnerDispatchTool(ev.name) && Array.isArray(ev.result?.results)) {
+      for (const item of ev.result.results) {
+        const tid = String(item?.taskId || item?.taskSessionId || item?.sessionId || '').trim()
+        if (tid) dispatchedTaskIds.add(tid)
+      }
+    } else if (ev.type === 'task.receipt') {
+      const tid = String(ev.taskId || ev.taskSessionId || '').trim()
+      if (tid) receiptByTaskId.set(tid, ev)
+    }
+  }
   const out = []
   let chunk = []
   const flushChunk = () => {
@@ -81,10 +95,13 @@ function buildCenterBlocks(events) {
   for (let i = 0; i < events.length; i++) {
     const ev = events[i]
     if (ev?.type === 'task.receipt') {
+      const tid = String(ev.taskId || ev.taskSessionId || '').trim()
+      // Skip duplicate standalone receipt card when the original partner.dispatch card already renders this taskId
+      if (tid && dispatchedTaskIds.has(tid)) continue
       flushChunk()
       out.push({
         kind: 'task_receipt',
-        key: `trc-${ev.seq || ev.taskId || ev.taskSessionId || i}-${i}`,
+        key: `trc-${ev.seq || tid || i}-${i}`,
         ev,
       })
       continue
@@ -92,24 +109,25 @@ function buildCenterBlocks(events) {
     chunk.push(ev)
   }
   flushChunk()
-  return out
+  return { blocks: out, receiptByTaskId }
 }
 
-function DispatchProgressCard({ item, onOpenSwarmPanel }) {
+function DispatchProgressCard({ item, receipt, onOpenSwarmPanel }) {
   const taskId = String(item?.taskId || item?.taskSessionId || item?.sessionId || '').trim()
   const live = taskId ? store.partnerTasks?.get(taskId) : null
-  const partnerId = live?.partnerId || item?.partnerId || ''
+  const merged = live || receipt || null
+  const partnerId = merged?.partnerId || item?.partnerId || ''
   const matchedPartner = partnerId
     ? (noe.partners || []).find(p => p.id === partnerId)
     : null
-  const partnerName = live?.partnerName || item?.partnerName || matchedPartner?.name || partnerId || '专职伙伴'
+  const partnerName = merged?.partnerName || item?.partnerName || matchedPartner?.name || partnerId || '专职伙伴'
   const partnerAvatar = live?.partnerAvatar || item?.partnerAvatar || matchedPartner?.avatar || 'core'
-  const engineId = live?.engineId || item?.engineId || matchedPartner?.engineId || 'hearth-native'
+  const engineId = merged?.engineId || item?.engineId || matchedPartner?.engineId || 'hearth-native'
   const engineLabel = ENGINE_SHORT_NAMES[engineId] || engineId
-  const status = live?.status || item?.status || (item?.ok === false ? 'error' : 'done')
-  const title = live?.title || item?.title || '后台派单任务'
+  const status = merged?.status || item?.status || (item?.ok === false ? 'error' : 'done')
+  const title = merged?.title || item?.title || '后台派单任务'
   const summary = live?.error
-    || live?.summary
+    || merged?.summary
     || item?.error
     || item?.summary
     || (status === 'running' ? '正在后台执行…' : status === 'cancelled' ? '已手动停止' : status === 'error' ? '执行遇到异常' : '已完成并回传')
@@ -321,90 +339,103 @@ function WorkspacePicker({ sessionMeta, spaceId, sessionId, disabled }) {
   }
 
   return (
-    <Popover.Root open={open} onOpenChange={v => { if (!disabled) { setOpen(v); if (!v) setQuery('') } }}>
-      <Popover.Trigger asChild>
-        <button
-          type="button"
-          className={'nf-sandbox-pill' + (isMounted ? ' is-mounted' : '')}
-          disabled={disabled}
-          title={isMounted ? `当前工作区：${sessionMeta.mountedPath}` : '当前使用独立临时空间，点击切换或添加工作区'}
-          aria-label={`工作区：${shortDir}`}
-        >
-          <FolderOpen size={12.5} />
-          <span>{shortDir}</span>
-          <ChevronDown size={11} className="nf-pill-chev" />
-        </button>
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content side="top" align="start" sideOffset={8} className="nf-ws-pop">
-          {savedWorkspaces.length > 0 && (
-            <div className="nf-ws-search">
-              <Search size={13} />
-              <input
-                type="text"
-                value={query}
-                onChange={e => setQuery(e.target.value)}
-                placeholder="搜索工作区"
-              />
-            </div>
-          )}
-
-          <div className="nf-ws-list">
-            {(!qLower || '临时空间'.includes(qLower)) && (
-              <button
-                type="button"
-                className={'nf-ws-row' + (!isMounted ? ' active' : '')}
-                onClick={selectTempSpace}
-              >
-                <FolderOpen size={14} className="nf-ws-ico" />
-                <div className="nf-ws-meta">
-                  <span className="nf-ws-name">临时空间</span>
-                  <span className="nf-ws-sub">默认隔离 · 删对话自动清理</span>
-                </div>
-                {!isMounted && <Check size={13} className="nf-ws-check" />}
-              </button>
+    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      <Popover.Root open={open} onOpenChange={v => { if (!disabled) { setOpen(v); if (!v) setQuery('') } }}>
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            className={'nf-sandbox-pill' + (isMounted ? ' is-mounted' : '')}
+            disabled={disabled}
+            title={isMounted ? `当前工作区：${sessionMeta.mountedPath}` : '当前使用独立临时空间，点击切换或添加工作区'}
+            aria-label={`工作区：${shortDir}`}
+          >
+            <FolderOpen size={12.5} />
+            <span>{shortDir}</span>
+            <ChevronDown size={11} className="nf-pill-chev" />
+          </button>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content side="top" align="start" sideOffset={8} className="nf-ws-pop">
+            {savedWorkspaces.length > 0 && (
+              <div className="nf-ws-search">
+                <Search size={13} />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={e => setQuery(e.target.value)}
+                  placeholder="搜索工作区"
+                />
+              </div>
             )}
 
-            {visibleWorkspaces.map(ws => {
-              const active = isMounted && String(ws.path || '').replace(/[\\/]+$/, '').toLowerCase() === mountedPathNorm.toLowerCase()
-              return (
-                <div key={ws.path} className={'nf-ws-row-wrap' + (active ? ' active' : '')}>
-                  <button
-                    type="button"
-                    className="nf-ws-row"
-                    title={ws.path}
-                    onClick={() => selectWorkspace(ws)}
-                  >
-                    <FolderOpen size={14} className="nf-ws-ico" />
-                    <span className="nf-ws-name">{ws.name}</span>
-                    {active && <Check size={13} className="nf-ws-check" />}
-                  </button>
-                  <button
-                    type="button"
-                    className="nf-ws-rm"
-                    title="从列表移出（不删除本机文件）"
-                    aria-label={`移出工作区 ${ws.name}`}
-                    onClick={e => handleRemoveWorkspace(e, ws)}
-                  >
-                    <X size={11.5} />
-                  </button>
-                </div>
-              )
-            })}
-          </div>
+            <div className="nf-ws-list">
+              {(!qLower || '临时空间'.includes(qLower)) && (
+                <button
+                  type="button"
+                  className={'nf-ws-row' + (!isMounted ? ' active' : '')}
+                  onClick={selectTempSpace}
+                >
+                  <FolderOpen size={14} className="nf-ws-ico" />
+                  <div className="nf-ws-meta">
+                    <span className="nf-ws-name">临时空间</span>
+                    <span className="nf-ws-sub">默认隔离 · 删对话自动清理</span>
+                  </div>
+                  {!isMounted && <Check size={13} className="nf-ws-check" />}
+                </button>
+              )}
 
-          <div className="nf-ws-sep" />
-          <button type="button" className="nf-ws-add" onClick={handleAddWorkspace}>
-            <Plus size={13.5} />
-            <span>添加工作区…</span>
-          </button>
-          <button type="button" className="nf-ws-add" onClick={handleImportProject}>
-            <FolderInput size={13.5} />
-            <span>导入已有项目目录…</span>
-          </button>
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
+              {visibleWorkspaces.map(ws => {
+                const active = isMounted && String(ws.path || '').replace(/[\\/]+$/, '').toLowerCase() === mountedPathNorm.toLowerCase()
+                return (
+                  <div key={ws.path} className={'nf-ws-row-wrap' + (active ? ' active' : '')}>
+                    <button
+                      type="button"
+                      className="nf-ws-row"
+                      title={ws.path}
+                      onClick={() => selectWorkspace(ws)}
+                    >
+                      <FolderOpen size={14} className="nf-ws-ico" />
+                      <span className="nf-ws-name">{ws.name}</span>
+                      {active && <Check size={13} className="nf-ws-check" />}
+                    </button>
+                    <button
+                      type="button"
+                      className="nf-ws-rm"
+                      title="从列表移出（不删除本机文件）"
+                      aria-label={`移出工作区 ${ws.name}`}
+                      onClick={e => handleRemoveWorkspace(e, ws)}
+                    >
+                      <X size={11.5} />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+
+            <div className="nf-ws-sep" />
+            <button type="button" className="nf-ws-add" onClick={handleAddWorkspace}>
+              <Plus size={13.5} />
+              <span>添加工作区…</span>
+            </button>
+            <button type="button" className="nf-ws-add" onClick={handleImportProject}>
+              <FolderInput size={13.5} />
+              <span>导入已有项目目录…</span>
+            </button>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+
+      <button
+        type="button"
+        className="nf-sandbox-pill"
+        disabled={disabled}
+        title="选择本机已有项目目录（自动识别 .git / AGENTS.md / CLAUDE.md）并挂载为当前对话工作区"
+        onClick={handleImportProject}
+      >
+        <FolderInput size={12.5} />
+        <span>导入项目目录</span>
+      </button>
+    </div>
   )
 }
 
@@ -543,7 +574,10 @@ export function NoeCenter({
   // Only show loading skeleton when the session actually has saved turns waiting to read (never flash blank for 0-turn partners)
   const isSessionLoading = connected && !!activeSessionId && !r?.readError && !working && events.length === 0 && expectedTurns > 0 && !r?.loadedOnce
   const isCenteredHome = !working && !isSessionLoading && events.length === 0 && !r?.readError && !r?.pendingText
-  const groupedBlocks = useMemo(() => buildCenterBlocks(events), [events])
+  const { blocks: groupedBlocks, receiptByTaskId } = useMemo(() => {
+    const built = buildCenterBlocks(events)
+    return Array.isArray(built) ? { blocks: built, receiptByTaskId: new Map() } : built
+  }, [events])
   const turnAnchors = useMemo(() => {
     const out = []
     for (let i = 0; i < groupedBlocks.length; i++) {
@@ -959,8 +993,8 @@ export function NoeCenter({
           rows={isCenteredHome ? 3 : 2}
           placeholder={
             isCenteredHome
-              ? `随时提问，@ 引用语料，/ 调用技能…`
-              : `继续和 ${partner.name} 对话，输入 @ 引用语料，/ 调用技能…`
+              ? `随时提问，@ 调取记忆，/ 调用技能…`
+              : `继续和 ${partner.name} 对话，输入 @ 调取记忆，/ 调用技能…`
           }
           value={draft.text}
           readOnly={!!draft.pending}
@@ -971,7 +1005,7 @@ export function NoeCenter({
 
         <div className="nf-composer-bar">
           <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={e => { addImageFiles(e.target.files).catch(report); e.target.value = '' }} />
-          <Btn icon={Plus} label="附加语料、图片或网页 (@)" on={openAttachMenu} disabled={working} />
+          <Btn icon={Plus} label="附加记忆、图片或网页 (@)" on={openAttachMenu} disabled={working} />
           <PolicyPicker disabled={working} />
           <i style={{ flex: 1 }} />
           {(() => {
@@ -1149,6 +1183,7 @@ export function NoeCenter({
                                 <DispatchProgressCard
                                   key={`${b.key}-${handle.key}`}
                                   item={handle}
+                                  receipt={receiptByTaskId.get(handle.taskId)}
                                   onOpenSwarmPanel={openSwarmBoard}
                                 />
                               ))}
@@ -1173,6 +1208,7 @@ export function NoeCenter({
                                 <DispatchProgressCard
                                   key={`${b.key}-${handle.key}`}
                                   item={handle}
+                                  receipt={receiptByTaskId.get(handle.taskId)}
                                   onOpenSwarmPanel={openSwarmBoard}
                                 />
                               ))}

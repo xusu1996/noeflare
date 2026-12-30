@@ -824,7 +824,9 @@ async function prepare() {
     mark(x); d.dirty(); await d.flush()
   }
   if (x.herror) throw Error(x.herror)
-  if (!x.hlink || x !== d.current || x.hlink.spaceId !== noe.space.id) throw Error('请打开当前空间中的稿件')
+  if (!x.hlink || x !== d.current || (x.hlink.spaceId !== WORKBENCH_SPACE_ID && x.hlink.spaceId !== noe.space?.id)) {
+    throw Error('请打开当前空间中的稿件')
+  }
   if (!x.hlink.id) throw Error('文稿尚未保存')
   const { from, to, empty } = d.studio.editor.state.selection
   const pm = selectionDoc(), selection = pm.textBetween(from, to, '\n')
@@ -916,8 +918,12 @@ async function start() {
     refreshInbox().catch(() => {}),
   ]).catch(() => {})
   on('work/changed', ev => {
-    if (ev.spaceId !== noe.space?.id) return
-    later()
+    if (ev.spaceId !== WORKBENCH_SPACE_ID && ev.spaceId !== noe.space?.id) return
+    if (ev.spaceId === WORKBENCH_SPACE_ID) {
+      refreshWorkbench().catch(() => {})
+    } else {
+      later()
+    }
     if (ev.reason !== 'delete') refreshWork(ev.workId, ev.spaceId).catch(report)
   })
   on('corpus/changed', () => loadCorpus().catch(() => {}))

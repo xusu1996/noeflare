@@ -876,7 +876,7 @@ export const partnersPlugin = {
 
     const dispatchAssignments = async (
       assignments: Array<{partnerId: string, title?: string, instruction: string, deliverToInbox?: boolean}>,
-      origin: {spaceId: string, sessionId?: string | null, dispatchedBy?: string},
+      origin: {spaceId: string, sessionId?: string | null, dispatchedBy?: string, policy?: 'suggest' | 'draft' | 'managed'},
       opts?: {wait?: boolean},
     ) => {
       const list = await ensureRegistry()
@@ -951,7 +951,7 @@ export const partnersPlugin = {
             text: item.instruction,
             engineId: target.engineId || 'hearth-native',
             ...(target.route ? {route: target.route} : {}),
-            maxSteps: 12,
+            ...(origin.policy ? {policy: origin.policy} : {}),
           })
           const ts = now()
           const engineId = started.engineId || target.engineId || 'hearth-native'
@@ -1107,7 +1107,6 @@ export const partnersPlugin = {
         text: instruction,
         engineId,
         ...(partner?.route ? {route: partner.route} : {}),
-        maxSteps: 12,
       })
       const ts = now()
       const nextRec: PartnerTaskRecord = {
@@ -1253,6 +1252,7 @@ export const partnersPlugin = {
         spaceId: String(p?.spaceId || 'partner:noe'),
         sessionId: typeof p?.sessionId === 'string' ? p.sessionId : null,
         dispatchedBy: typeof p?.dispatchedBy === 'string' ? p.dispatchedBy : 'noe',
+        ...(p?.policy === 'suggest' || p?.policy === 'draft' || p?.policy === 'managed' ? {policy: p.policy} : {}),
       }, {wait: p?.wait === true})
     }, '由主协调者向专职伙伴非阻塞派发独立后台工单会话（默认立即返回运行句柄并异步回执）')
 
@@ -1293,6 +1293,7 @@ export const partnersPlugin = {
           spaceId: t.spaceId,
           sessionId: t.sessionId,
           dispatchedBy: callerId,
+          policy: t.policy,
         }, {wait: args.wait === true})
       },
       summarize: a => {

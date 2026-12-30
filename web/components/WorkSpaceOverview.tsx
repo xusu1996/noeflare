@@ -484,14 +484,14 @@ export function CompleteGroupModal({
         }}
       >
         <div className="nf-wso-modal-head">
-          <strong>{isRevision ? '完成修订' : '完成创作'}：《{rootTitle || '未命名文稿'}》</strong>
+          <strong>{isRevision ? '完成精修' : '完成创作'}：《{rootTitle || '未命名文稿'}》</strong>
           <button type="button" className="nf-wso-icon-btn" onClick={onClose} aria-label="关闭">
             <X size={15} />
           </button>
         </div>
 
         <p className="nf-wso-modal-desc">
-          勾选要归档到「{destName || '作品库'}」的页面；未勾选的试写草稿与全部过程对话、改稿建议和临时快照将被永久销毁（已收入语料库的素材不受影响）。
+          勾选要收入「记忆流」的页面；确认后将从创作台「正在打磨」收起并清理未处理的临时改稿建议（已保存在记忆流中的卡片不受影响）。
         </p>
 
         <div className="nf-wso-check-list">
@@ -516,7 +516,7 @@ export function CompleteGroupModal({
           <button type="button" className="soft" onClick={onClose}>再看看</button>
           <button type="submit" className="nf-wso-primary-btn" disabled={!checkedIds.length}>
             <Check size={14} />
-            <span>{isRevision ? '更新成品并清理' : `归档 ${checkedIds.length} 页并清理`}</span>
+            <span>{isRevision ? '同步并收起' : `收入记忆流 (${checkedIds.length} 页)`}</span>
           </button>
         </div>
       </form>

@@ -17,6 +17,40 @@ async function resolveTargetSpaceId(ctx: Context, currentSpaceId: string, argSpa
   return first!.id
 }
 
+/**
+ * Resolve which space owns a specific `workId` (especially when a partner in `partner:*`
+ * reads, proposes edits to, or derives from a draft in `workbench:default` or a mounted space).
+ */
+async function resolveSpaceForWork(
+  ctx: Context,
+  currentSpaceId: string,
+  argSpaceId: string | undefined,
+  workId: string,
+): Promise<string> {
+  const explicit = typeof argSpaceId === 'string' ? argSpaceId.trim() : ''
+  if (explicit && !isPartnerSpaceId(explicit)) {
+    const hit = await ctx.works.read(explicit, workId).catch(() => null)
+    if (hit) return explicit
+  }
+  if (!isPartnerSpaceId(currentSpaceId)) {
+    const hit = await ctx.works.read(currentSpaceId, workId).catch(() => null)
+    if (hit) return currentSpaceId
+  }
+  // Check managed Creation Studio (`workbench:default`) first for partner cross-space operations
+  const wbHit = await ctx.works.read(WORKBENCH_SPACE_ID, workId).catch(() => null)
+  if (wbHit) return WORKBENCH_SPACE_ID
+  // Fallback: scan available mounted spaces
+  const spaces = await ctx.spaces.list().catch(() => [])
+  for (const s of spaces) {
+    if (!s.available || s.id === currentSpaceId || s.id === explicit) continue
+    const hit = await ctx.works.read(s.id, workId).catch(() => null)
+    if (hit) return s.id
+  }
+  return explicit && !isPartnerSpaceId(explicit)
+    ? explicit
+    : (isPartnerSpaceId(currentSpaceId) ? WORKBENCH_SPACE_ID : currentSpaceId)
+}
+
 const str = (v: any, name: string) => {
   if (typeof v !== 'string' || !v) fail('E_INVALID', `缺少参数 ${name}`)
   return v as string
@@ -225,6 +259,7 @@ export const workspaceWorksPlugin = {
       const checkouts = desk.checkouts || {}
       const order = Array.isArray(desk.order) ? desk.order : []
       const orderMap = new Map(order.map((id, i) => [id, i]))
+      const memSvc = ctx.get('memoryStream' as any, true) as any
       const tasks = (list.items || [])
         .filter(r => r.rel !== 'AGENTS.md' && r.rel !== 'NOEFLARE.md')
         .map(r => {
@@ -235,6 +270,7 @@ export const workspaceWorksPlugin = {
             : manualStage === 'later'
               ? 'later'
               : 'active'
+          const linkedMemoryBlockId = memSvc?.getLinkedBlockIdByWorkId?.(r.id) || null
           return {
             ...r,
             spaceId: WORKBENCH_SPACE_ID,
@@ -242,6 +278,7 @@ export const workspaceWorksPlugin = {
             hasPendingProposal,
             taskStage,
             checkoutRef: checkouts[r.id] || null,
+            linkedMemoryBlockId,
           }
         })
         .sort((a, b) => {
@@ -438,8 +475,64 @@ export const workspaceWorksPlugin = {
 
           const wbDesk = await ctx.spaces.desk(WORKBENCH_SPACE_ID)
           const checkoutRef = wbDesk.checkouts?.[rootId] || wbDesk.checkouts?.[draft.id] || null
-          const spaces = (await ctx.spaces.list()).filter(s => s.available)
+          const memSvc = ctx.get('memoryStream' as any, true) as any
+          const linkedMemId: string | null = (!saveAsNew && !checkoutRef && memSvc?.getLinkedBlockIdByWorkId)
+            ? (memSvc.getLinkedBlockIdByWorkId(rootId) || null)
+            : null
           const hasKeepIds = Array.isArray(p?.keepIds) && p.keepIds.length > 0
+
+          // In-place Memory Stream sync: when this workbench draft was opened from an existing Memory Card
+          // via `[在创作台打开]`, sync changes back to that card without creating a duplicate file under 作品/.
+          if (linkedMemId && !hasKeepIds && childRows.length === 0) {
+            await memSvc.completeDeskWork(rootId, draft)
+            const bodyNoHeading = String(draft.body || '').replace(/^\s*#\s+[^\n]+(?:\n+|$)/, '').replace(/\s+/g, ' ').trim()
+            const receipt: CompletedReceipt = {
+              id: shortId('rc'),
+              title: draft.title || '未命名',
+              excerpt: bodyNoHeading.slice(0, 120),
+              completedAt: now(),
+              targetSpaceId: 'memory',
+              targetSpaceName: '记忆流',
+              targetWorkId: linkedMemId,
+              targetRel: '',
+            }
+            let removedSessions = 0
+            let removedProposals = 0
+            if (draft.rel) {
+              const pAbs = await ctx.spaces.resolve(WORKBENCH_SPACE_ID, draft.rel).catch(() => '')
+              if (pAbs) await rm(pAbs, {force: true}).catch(() => {})
+            }
+            await ctx.catalog.sync(WORKBENCH_SPACE_ID, true).catch(() => {})
+            const [sRes, pRes] = await Promise.all([
+              ctx.sessions.purgeWork(WORKBENCH_SPACE_ID, rootId),
+              ctx.proposals.purgeWork(WORKBENCH_SPACE_ID, rootId),
+              ctx.works.purgeVersions(WORKBENCH_SPACE_ID, rootId),
+            ])
+            removedSessions += sRes?.removedSessions || 0
+            removedProposals += pRes?.removedProposals || 0
+            await ctx.spaces.deskUpdate(WORKBENCH_SPACE_ID, d => {
+              d.items = d.items.filter(x => x.workId !== rootId)
+              d.pinned = d.pinned.filter(x => x !== rootId)
+              if (Array.isArray(d.order)) d.order = d.order.filter(id => id !== rootId)
+              if (d.stages) delete d.stages[rootId]
+              if (d.checkouts) delete d.checkouts[rootId]
+              d.completed = [
+                receipt,
+                ...(d.completed || []).filter(r => r.targetWorkId !== linkedMemId),
+              ].slice(0, 30)
+            }).catch(() => {})
+            ctx.emit('work/completed' as any, {
+              spaceId: WORKBENCH_SPACE_ID,
+              workId: rootId,
+              title: draft.title,
+              deliveredWorkId: linkedMemId,
+              destSpaceId: 'memory',
+              syncedMemoryBlockId: linkedMemId,
+            })
+            return {work: draft, syncedMemoryBlockId: linkedMemId, deliveredCount: 1, receipt, removedSessions, removedProposals}
+          }
+
+          const spaces = (await ctx.spaces.list()).filter(s => s.available)
           const keepSet = hasKeepIds ? new Set(p.keepIds.map((x: any) => String(x))) : new Set([rootId])
 
           let delivered: any = null
@@ -574,6 +667,9 @@ export const workspaceWorksPlugin = {
               ...(d.completed || []).filter(r => !(r.targetSpaceId === destSpaceId && r.targetWorkId === delivered.id)),
             ].slice(0, 30)
           }).catch(() => {})
+          if (memSvc?.ingestCompletedWork && destSpaceId && delivered?.id) {
+            await memSvc.ingestCompletedWork(destSpaceId, delivered.id).catch(() => {})
+          }
           ctx.emit('work/completed' as any, {
             spaceId: WORKBENCH_SPACE_ID,
             workId: rootId,
@@ -777,8 +873,8 @@ export const workspaceWorksPlugin = {
         },
       },
       async run(args, t) {
-        const spaceId = await resolveTargetSpaceId(ctx, t.spaceId, args.spaceId)
         const targetId = needWork(t, args.workId)
+        const spaceId = await resolveSpaceForWork(ctx, t.spaceId, args.spaceId, targetId)
         if (targetId !== t.workId) {
           const perms = (await ctx.settings.get()).permissions
           if (perms && perms.allowWorkspaceRead === false) fail('E_DENIED', '已在「能力与权限」中关闭跨稿读取权限。')
@@ -865,6 +961,7 @@ export const workspaceWorksPlugin = {
       parameters: {
         type: 'object',
         properties: {
+          spaceId: {type: 'string', description: '可选，目标创作空间 ID（默认自动定位创作台 workbench:default 或已挂载空间中的该稿件）'},
           workId: {type: 'string'},
           newTitle: {type: 'string', maxLength: 100, description: '可选，建议修改的新标题'},
           edits: {
@@ -884,9 +981,11 @@ export const workspaceWorksPlugin = {
         },
       },
       async run(args, t) {
+        const targetWorkId = needWork(t, args.workId)
+        const targetSpaceId = await resolveSpaceForWork(ctx, t.spaceId, args.spaceId, targetWorkId)
         const p = await ctx.proposals.createWorkEdit({
-          spaceId: t.spaceId,
-          workId: needWork(t, args.workId),
+          spaceId: targetSpaceId,
+          workId: targetWorkId,
           edits: args.edits || [],
           newTitle: args.newTitle,
           rationale: args.rationale,
@@ -896,6 +995,7 @@ export const workspaceWorksPlugin = {
         })
         return {
           proposalId: p.id,
+          spaceId: targetSpaceId,
           workId: (p.target as any).workId,
           status: p.status,
           edits: p.edits.length,

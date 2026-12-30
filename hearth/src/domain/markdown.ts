@@ -196,6 +196,8 @@ export function plainText(body: string) {
   return body
     .replace(/```[\s\S]*?```/g, '')
     .replace(/\[@q-[\w-]+\]/g, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/&#32;|&nbsp;/gi, ' ')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/[*_`>~]/g, '')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')

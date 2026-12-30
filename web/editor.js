@@ -960,9 +960,13 @@ export function createStudio(api){
   if(!sel?.rangeCount){hideEditorBubble();return}
   const rect=sel.getRangeAt(0).getBoundingClientRect()
   if(!rect.width){hideEditorBubble();return}
-  const estW=370
-  const top=Math.max(4,rect.top>canvas.getBoundingClientRect().top+48?rect.top-43:rect.bottom+6)
-  const left=Math.max(4,Math.min(innerWidth-estW-5,rect.left+rect.width/2-estW/2))
+  const estW=384
+  const canvasTop=canvas.getBoundingClientRect().top
+  const bodyTop=body.getBoundingClientRect().top
+  const minSafeTop=Math.max(canvasTop+56,bodyTop+6)
+  const aboveTop=rect.top-48
+  const top=Math.max(4,aboveTop>=minSafeTop?aboveTop:rect.bottom+10)
+  const left=Math.max(8,Math.min(innerWidth-estW-8,rect.left+rect.width/2-estW/2))
   updateEditorBubble({
    top,
    left,

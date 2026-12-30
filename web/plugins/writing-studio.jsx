@@ -136,14 +136,6 @@ registerUIPlugin({
       onClick: ctx => ctx.host.editor.find(),
     },
     {
-      id: 'editor-toggle-kind',
-      group: '编辑辅助',
-      order: 30,
-      label: ctx => (ctx.work?.kind === 'script' || ctx.work?.kind === 'video') ? '切回文章模式' : '切换为口播计时模式',
-      icon: 'mic',
-      onClick: ctx => ctx.host.editor.toggleKind(),
-    },
-    {
       id: 'editor-snapshot',
       group: '版本与校对',
       order: 10,

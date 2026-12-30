@@ -750,8 +750,9 @@ export function saveProposal(p: any): void {
 
 export async function prepare(): Promise<any> {
   const source = d.current?.id
-  if (!loadingCurrent || loadingCurrent.source !== source || loadingCurrent.space !== noe.space?.id) {
-    const entry: { source: any; space: any; task?: Promise<any> } = { source, space: noe.space?.id }
+  const curSpace = d.current?.hlink?.spaceId || d.current?.hspace || noe.space?.id
+  if (!loadingCurrent || loadingCurrent.source !== source || loadingCurrent.space !== curSpace) {
+    const entry: { source: any; space: any; task?: Promise<any> } = { source, space: curSpace }
     loadingCurrent = entry
     entry.task = Promise.resolve()
       .then(() => noe.prepare())
@@ -760,7 +761,12 @@ export async function prepare(): Promise<any> {
       })
   }
   const a = await loadingCurrent.task
-  if (!a?.workId || !a.spaceId || a.spaceId !== noe.space?.id || d.current?.id !== source) {
+  if (
+    !a?.workId ||
+    !a.spaceId ||
+    (a.spaceId !== 'workbench:default' && a.spaceId !== curSpace && a.spaceId !== noe.space?.id) ||
+    d.current?.id !== source
+  ) {
     throw Error('当前稿件已变化，请重新选择。')
   }
   const g = group(a.spaceId, a.workId)
@@ -1102,10 +1108,13 @@ export async function resumeRun(g: NoeGroup | null, r: NoeRecord | null): Promis
 export async function decide(p: any, action: 'accept' | 'reject' | 'undo'): Promise<any> {
   const spaceId = p.spaceId
   const workId = p.target?.workId
-  if (noe.space?.id !== spaceId) throw Error('请回到建议所在空间后再处理。')
+  const isWorkbench = spaceId === 'workbench:default'
+  if (!isWorkbench && !String(spaceId || '').startsWith('partner:') && noe.space?.id !== spaceId) {
+    throw Error('请回到建议所在空间后再处理。')
+  }
   if (workId && action !== 'reject') {
     const g = group(spaceId, workId)
-    if (noe.work?.id === workId || (g.source && g.source === d.current?.id)) {
+    if (d.current?.hlink?.id === workId || noe.work?.id === workId || (g.source && g.source === d.current?.id)) {
       if ((await prepare()).workId !== workId) throw Error('目标稿件已切换，未应用此建议。')
     }
   }
@@ -1114,7 +1123,10 @@ export async function decide(p: any, action: 'accept' | 'reject' | 'undo'): Prom
     const next = await rpc('proposal.' + action, req)
     saveProposal(next)
     update()
-    if (workId && action !== 'reject' && spaceId === noe.space?.id) await noe.refreshWork(workId, spaceId)
+    if (workId && action !== 'reject' && (isWorkbench || spaceId === noe.space?.id)) {
+      await noe.refreshWork(workId, spaceId, true)
+      if (isWorkbench) noe.refreshWorkbench?.().catch(() => {})
+    }
     if (p.target.kind === 'memory' && action === 'accept') signal('noe-settings')
     return next
   } catch (e) {

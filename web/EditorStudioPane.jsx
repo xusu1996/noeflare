@@ -1,10 +1,10 @@
-import React, { useMemo, useState, useSyncExternalStore } from 'react'
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { PanelLeft, Check, Send, Star, Sparkles, X } from 'lucide-react'
 import { ErrorBoundary } from './Primitives.jsx'
 import { ProposalCard } from './ChatWidgets.jsx'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
-import { store, subscribe as subscribeNoe, readVersion as readNoeVersion } from './noe-store.js'
+import { store, subscribe as subscribeNoe, readVersion as readNoeVersion, saveProposal, update as updateNoe } from './noe-store.js'
 import { useWorkbenchSelector } from './workbench/store.js'
 import { EditorFindBar } from './components/EditorFindBar.tsx'
 import { EditorSelectionBubble } from './components/EditorSelectionBubble.tsx'
@@ -22,7 +22,24 @@ const RECENT_ACCEPTED_WINDOW_MS = 10 * 60 * 1000
 const StudioProposalOverlay = React.memo(function StudioProposalOverlay() {
   const noeVer = useSyncExternalStore(subscribeNoe, readNoeVersion, readNoeVersion)
   const activeWorkId = useWorkbenchSelector(() => d.current?.hlink?.id || noe.activeArticleId || '')
+  const activeSpaceId = useWorkbenchSelector(() => d.current?.hlink?.spaceId || d.current?.hspace || 'workbench:default')
   const [dismissedIds, setDismissedIds] = useState(() => new Set())
+
+  // Hydrate pending proposals from kernel when switching works or after reload
+  useEffect(() => {
+    if (!noe.connected || !activeWorkId || String(activeWorkId).startsWith('local:')) return
+    let alive = true
+    noe.request('proposal.list', {
+      spaceId: activeSpaceId || 'workbench:default',
+      workId: activeWorkId,
+      status: 'pending',
+    }).then(rows => {
+      if (!alive || !Array.isArray(rows) || !rows.length) return
+      for (const p of rows) saveProposal(p)
+      updateNoe()
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [activeWorkId, activeSpaceId, noe.connected])
 
   const items = useMemo(() => {
     void noeVer
@@ -249,12 +266,12 @@ export const EditorStudioPane = React.memo(function EditorStudioPane({
             type="button"
             className="nf-ed-complete-btn"
             title={isRevisionTask
-              ? '完成修订：覆盖更新作品库中的原成品，并销毁本次过程对话'
-              : '完成创作：定稿交付至作品库，并销毁过程对话与改稿建议'}
+              ? '完成精修：将最新修改同步回「记忆流」原卡片，并从创作台收起'
+              : '完成创作：将当前稿件收入「记忆流」，并从创作台收起'}
             onClick={onCompleteWork}
           >
             <Check size={13} />
-            <span>{isRevisionTask ? '完成修订' : '完成创作'}</span>
+            <span>{isRevisionTask ? '完成精修' : '完成创作'}</span>
           </button>
         </div>
       </div>

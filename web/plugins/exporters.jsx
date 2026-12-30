@@ -404,20 +404,6 @@ registerUIPlugin({
       icon: 'download',
       children: ctx => getExporters(ctx),
     },
-    {
-      id: 'editor-publish-center',
-      group: '交付与导出',
-      order: 20,
-      label: '多平台分发…',
-      icon: 'globe',
-      onClick: ctx => openPublishModal({
-        work: ctx.work,
-        workId: ctx.work?.hlink?.id || '',
-        spaceId: ctx.work?.hlink?.spaceId || ctx.work?.spaceId || '',
-        title: ctx.host?.works?.name?.(ctx.work) || ctx.work?.title || '',
-        kind: ctx.work?.kind || 'article',
-      }),
-    },
   ],
   commands: [
     { id: 'export.pdf', label: '导出当前文稿为 PDF', shortcut: '', onRun: () => run(() => runExportDocument(getPluginHost().works.current(), 'pdf')) },
