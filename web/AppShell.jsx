@@ -5,9 +5,9 @@ import { $, dialog, run, toast } from './ui.js'
 import './plugins/index.js'
 import { ErrorBoundary } from './Primitives.jsx'
 import { EditorStudioPane } from './EditorStudioPane.jsx'
+import { StudioViewport } from './components/StudioViewport.tsx'
 import { Sidebar } from './Sidebar.jsx'
 import { NoeCenter } from './NoeCenter.jsx'
-import { SpaceFloatComposer } from './SpaceFloatComposer.jsx'
 import { SettingsView } from './SettingsModal.jsx'
 import { OnboardingGate, getActiveAccount } from './OnboardingGate.jsx'
 import { CommandPalette } from './CommandPalette.jsx'
@@ -15,7 +15,6 @@ import { ImageLightbox, openImageLightbox, openMediaLightbox } from './ImageLigh
 import { ArtifactPane, classifyArtifact, buildLocalPreviewUrl } from './ArtifactPane.jsx'
 import * as Dialog from '@radix-ui/react-dialog'
 import { OverlayHost } from './components/OverlayHost.tsx'
-import { WorkSessionSheet } from './components/WorkSessionSheet.tsx'
 import { PartnerRightDock } from './components/PartnerRightDock.tsx'
 import { WorkPreviewPane } from './components/WorkPreviewPane.tsx'
 import { LeftPrimaryRail } from './components/LeftPrimaryRail.tsx'
@@ -50,7 +49,8 @@ import {
 } from './workbench/layout-engine.js'
 import {
   group, create as createSession, record, send as sendChat, update as updateHub, busy, purgeWorkSessions,
-  subscribe as subscribeNoe, readVersion as readNoeVersion, getSessionSwarmState, prewarmPartnerSessions
+  subscribe as subscribeNoe, readVersion as readNoeVersion, getSessionSwarmState, prewarmPartnerSessions,
+  getPartnerTasks, getRunningPartnerTasksCount
 } from './noe-store.js'
 import { loadPinned, savePinned } from './workbench-state.js'
 import { useWorkbenchShortcuts } from './useWorkbenchShortcuts.js'
@@ -486,7 +486,7 @@ export function AppShell() {
       const key = 'tool:timeline'
       setPartnerTabs(prev => (prev.some(t => t.key === key)
         ? prev
-        : [...prev, { key, type: 'timeline', title: '时间线' }]))
+        : [...prev, { key, type: 'timeline', title: '后台任务' }]))
       setActivePartnerTabKey(key)
     } else if (tool === 'files') {
       const key = 'tool:files'
@@ -1471,43 +1471,17 @@ export function AppShell() {
                         />
                       </ErrorBoundary>
                     )}
-                    <EditorStudioPane
-                      sidebarOpen={sidebarOpen}
-                      hideSidebarToggle={mode === 'work'}
-                      onOpenSidebar={() => setSidebarOpen(true)}
-                      sessionOpen={mode === 'work' && sessionSheetOpen}
-                      sessionCount={boundSessionCount}
-                      sessionRunning={boundSessionRunning}
-                      onToggleSession={() => {
-                        if (sessionSheetOpen) {
-                          setSessionSheetOpen(false)
-                          setFloatBarHidden(false)
-                        } else {
-                          setSessionSheetOpen(true)
-                          setFloatBarHidden(false)
-                        }
-                      }}
-                      SessionSheetComp={
-                        <WorkSessionSheet
-                          spaceId={activeWork.spaceId || currentSpaceId}
-                          workId={activeWork.workId}
-                          workTitle={activeWork.title || '未命名文稿'}
-                          activeSessionId={activeBoundSessionId}
-                          onSelectSessionId={setActiveBoundSessionId}
-                          onMaterialized={(newWid, sid) => setActiveWork(prev => ({ ...prev, workId: newWid, spaceId: sid }))}
-                          onCollapseToFloat={() => { setSessionSheetOpen(false); setFloatBarHidden(false) }}
-                          onCloseAll={() => { setSessionSheetOpen(false); setFloatBarHidden(true) }}
-                        />
-                      }
-                      corpusOpen={corpusOpen && mode === 'work' && !!CorpusDrawerComp}
-                      onToggleCorpus={() => setCorpusOpen(v => !v)}
-                      onCloseCorpus={() => setCorpusOpen(false)}
-                      CorpusDrawerComp={CorpusDrawerComp}
-                      isRevisionTask={isRevisionTask}
-                      isDerivedPerspective={activeGroupInfo.isDerivedPerspective}
-                      onPromoteToMain={() => run(() => handlePromoteChildPage(activeWork.workId, activeGroupInfo.rootId, activeWork.title))}
-                      onCompleteWork={() => run(() => handleCompleteWork())}
-                    />
+                    <StudioViewport kind="text" work={activeWork}>
+                      <EditorStudioPane
+                        sidebarOpen={sidebarOpen}
+                        hideSidebarToggle={mode === 'work'}
+                        onOpenSidebar={() => setSidebarOpen(true)}
+                        isRevisionTask={isRevisionTask}
+                        isDerivedPerspective={activeGroupInfo.isDerivedPerspective}
+                        onPromoteToMain={() => run(() => handlePromoteChildPage(activeWork.workId, activeGroupInfo.rootId, activeWork.title))}
+                        onCompleteWork={() => run(() => handleCompleteWork())}
+                      />
+                    </StudioViewport>
                     {mode === 'work' && overviewOpen && (
                       <ErrorBoundary name="多页面总览">
                         <WorkSpaceOverview
@@ -1546,8 +1520,11 @@ export function AppShell() {
           const partnerSessList = noe.partnerSessionsByPartner?.[activePartnerId] || []
           const activePartnerSess = activePartnerSessionMap[activePartnerId] || activePartnerObj.activeSessionId || partnerSessList[0]?.id || ''
           const activeSwarm = getSessionSwarmState(activePartnerSpace, activePartnerSess)
+          const partnerTasks = getPartnerTasks()
+          const runningPartnerTasks = getRunningPartnerTasksCount()
           const timelineTasks = activeSwarm?.tasks || []
-          const timelineRunning = activeSwarm?.status === 'running' || timelineTasks.some(t => t.status === 'running')
+          const totalTimelineTasks = partnerTasks.length + timelineTasks.length
+          const timelineRunning = runningPartnerTasks > 0 || activeSwarm?.status === 'running' || timelineTasks.some(t => t.status === 'running')
           const activeDockTab = partnerTabs.find(t => t.key === activePartnerTabKey) || partnerTabs[0] || null
           const railActiveTool = rightInspectorTab === 'inbox'
             ? 'inbox'
@@ -1606,7 +1583,7 @@ export function AppShell() {
                 activeTab={railActiveTool}
                 inboxActionableCount={inboxActionableCount}
                 browserTabCount={webTabCount}
-                timelineTaskCount={timelineTasks.length}
+                timelineTaskCount={totalTimelineTasks}
                 timelineRunning={timelineRunning}
                 onSelectTab={selectRightRailTab}
               />
@@ -1614,18 +1591,6 @@ export function AppShell() {
           )
         })()}
       </div>
-
-      {showFloatComposer && (
-        <ErrorBoundary name="底部悬浮协作条">
-          <SpaceFloatComposer
-            activeTitle={activeWork.title || '未命名文稿'}
-            boundSessionCount={boundSessionCount}
-            onOpenSessionSheet={() => { setSessionSheetOpen(true); setFloatBarHidden(false) }}
-            onHideFloatBar={() => setFloatBarHidden(true)}
-            onHandoffToChat={handleFloatSubmit}
-          />
-        </ErrorBoundary>
-      )}
 
       <div id="modalRoot">
         {settingsOpen && (
