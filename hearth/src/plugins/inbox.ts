@@ -87,6 +87,7 @@ export const inboxPlugin = {
         action: string
         ok: boolean
         status?: string
+        memoryId?: string
         corpusId?: string
         qid?: string
         error?: string
@@ -119,30 +120,41 @@ export const inboxPlugin = {
             const cleanTags = Array.isArray(item.tags)
               ? item.tags.map(x => String(x || '').trim()).filter(Boolean)
               : []
+            const resolvedTags = cleanTags.length ? cleanTags : ['收件箱']
+            const memStream = ctx.get('memoryStream' as any, true) as any
+            let memoryId: string | undefined
+            if (memStream && typeof memStream.create === 'function') {
+              const blockBody = entry.summary
+                ? `${entry.summary}\n\n> ${cleanNote}`
+                : `${entry.title}\n\n> ${cleanNote}`
+              const createdBlock = await memStream.create({
+                title: entry.title,
+                body: blockBody,
+                tags: resolvedTags,
+                sourceMeta: {
+                  origin: 'inbox',
+                  source: '收件箱沉淀',
+                  inboxId: entry.id,
+                  kind: entry.kind,
+                  partnerId: entry.partnerId,
+                  note: cleanNote,
+                },
+              })
+              memoryId = createdBlock?.id
+            }
             const added = await ctx.corpus.add({
               text: contentText,
               note: cleanNote,
               source: '收件箱沉淀',
               sourceType: 'ai',
-              tags: cleanTags.length ? cleanTags : ['收件箱'],
+              tags: resolvedTags,
             })
-            ctx.rpc.notify('corpus/changed', {action: 'add', id: added.id})
-            const memStream = ctx.get('memoryStream' as any, true) as any
-            if (memStream) {
-              const writer = memStream.append || memStream.add || memStream.record || memStream.write
-              if (typeof writer === 'function') {
-                await Promise.resolve(writer.call(memStream, {
-                  text: contentText,
-                  note: cleanNote,
-                  tags: cleanTags.length ? cleanTags : ['收件箱'],
-                  source: 'inbox',
-                  inboxId: entry.id,
-                  corpusId: added.id,
-                })).catch(() => {})
-              }
+            if (memoryId && memStream && typeof memStream.linkCorpusId === 'function') {
+              memStream.linkCorpusId(memoryId, added.id, added.qid)
             }
+            ctx.rpc.notify('corpus/changed', {action: 'add', id: added.id})
             await ctx.inbox.updateStatus(id, 'archived')
-            results.push({id, action, ok: true, status: 'archived', corpusId: added.id, qid: added.qid})
+            results.push({id, action, ok: true, status: 'archived', ...(memoryId ? {memoryId} : {}), corpusId: added.id, qid: added.qid})
           } else {
             results.push({id, action, ok: false, error: `不支持的处理动作：${action}`})
           }

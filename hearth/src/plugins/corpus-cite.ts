@@ -41,21 +41,58 @@ export const corpusCitePlugin = {
     const m = (name: string, handler: (p: any) => any, description?: string, audience: 'ui' | 'host' = 'ui') =>
       ctx.rpc.method(name, handler, {description, audience, plugin: 'plugin-corpus-cite'})
 
-    // ---- canonical corpus.* RPCs ----
+    // ---- canonical corpus.* RPCs (real-time synced with MemoryStore) ----
+    const memStream = () => ctx.get('memoryStream' as any, true) as any
     const handleList = (p: any) => ctx.corpus.list(p || {})
     const handleGet = (p: any) => ctx.corpus.get(str(p.ref || p.qid || p.id, 'ref'))
     const handleSearch = async (p: any) => (await ctx.corpus.search(str(p.query, 'query'), p.limit || 20)).map(h => ({...h.item, score: h.score}))
-    const handleAdd = (p: any) => ctx.corpus.add(p || {})
-    const handleSaveMedia = (p: any) => ctx.corpus.saveMedia(p || {})
-    const handleUpdate = (p: any) => ctx.corpus.update(str(p.ref || p.qid || p.id, 'ref'), p || {})
-    const handleRemove = (p: any) => ctx.corpus.remove(str(p.ref || p.qid || p.id, 'ref'))
-    const handleBatchRemove = (p: any) => {
-      if (!Array.isArray(p?.ids)) fail('E_INVALID', '缺少参数 ids（必须是数组）')
-      return ctx.corpus.batchRemove(p.ids)
+    const handleAdd = async (p: any) => {
+      const added = await ctx.corpus.add(p || {})
+      await memStream()?.syncFromCorpusItem?.(added).catch(() => {})
+      return added
     }
-    const handleBatchTag = (p: any) => {
+    const handleSaveMedia = async (p: any) => {
+      const saved = await ctx.corpus.saveMedia(p || {})
+      if (p?.syncMemory === true && memStream()?.create) {
+        await memStream().create({
+          title: saved.fileName,
+          body: typeof p?.text === 'string' ? p.text : '',
+          tags: Array.isArray(p?.tags) ? p.tags : undefined,
+          media: [saved],
+          sourceMeta: {origin: 'corpus_media', source: p?.source || '媒体入库'},
+        }).catch(() => {})
+      }
+      return saved
+    }
+    const handleUpdate = async (p: any) => {
+      const updated = await ctx.corpus.update(str(p.ref || p.qid || p.id, 'ref'), p || {})
+      await memStream()?.syncFromCorpusItem?.(updated).catch(() => {})
+      return updated
+    }
+    const handleRemove = async (p: any) => {
+      const ref = str(p.ref || p.qid || p.id, 'ref')
+      const existing = await ctx.corpus.tryGet(ref)
+      const removed = await ctx.corpus.remove(ref)
+      if (removed && existing?.id) {
+        await memStream()?.syncCorpusRemoved?.(existing.id).catch(() => {})
+      }
+      return removed
+    }
+    const handleBatchRemove = async (p: any) => {
       if (!Array.isArray(p?.ids)) fail('E_INVALID', '缺少参数 ids（必须是数组）')
-      return ctx.corpus.batchTag({ids: p.ids, addTags: p.addTags, removeTags: p.removeTags})
+      const res = await ctx.corpus.batchRemove(p.ids)
+      for (const id of res.removedIds || []) {
+        await memStream()?.syncCorpusRemoved?.(id).catch(() => {})
+      }
+      return res
+    }
+    const handleBatchTag = async (p: any) => {
+      if (!Array.isArray(p?.ids)) fail('E_INVALID', '缺少参数 ids（必须是数组）')
+      const res = await ctx.corpus.batchTag({ids: p.ids, addTags: p.addTags, removeTags: p.removeTags})
+      for (const item of res.items || []) {
+        await memStream()?.syncFromCorpusItem?.(item).catch(() => {})
+      }
+      return res
     }
     const handleBacklinks = (p: any) => ctx.corpus.backlinks(str(p.spaceId, 'spaceId'), str(p.qid || p.ref, 'qid'))
     const handleStorageInfo = () => ctx.corpus.storageInfo()
@@ -283,6 +320,7 @@ export const corpusCitePlugin = {
           originUrl: args.originUrl,
           context: args.context,
         })
+        await memStream()?.syncFromCorpusItem?.(added).catch(() => {})
         return {ok: true, qid: added.qid, id: added.id, text: truncate(added.text, 160), tags: added.tags || [], topic: added.topic || ''}
       },
       summarize: (_a, r) => r ? `收入语料库 [${r.qid}]` : '收入新语料',
@@ -309,6 +347,7 @@ export const corpusCitePlugin = {
           topic: args.topic,
           note: args.note,
         })
+        await memStream()?.syncFromCorpusItem?.(updated).catch(() => {})
         return {ok: true, qid: updated.qid, tags: updated.tags || [], topic: updated.topic || '', note: updated.note}
       },
       summarize: a => `更新语料 ${a.qid} 的标签与备注`,

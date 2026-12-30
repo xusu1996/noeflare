@@ -111,6 +111,34 @@ export class EnginesHub extends Service {
 
   private async dispatchHostMcpTool(tool: string, args: Record<string, any>, context: {spaceId?: string, sessionId?: string, partnerId?: string}) {
     const spaceId = String(args.spaceId || WORKBENCH_SPACE_ID)
+    const memStream = this.ctx.get('memoryStream' as any, true) as any
+    if (tool === 'memory_search') {
+      if (!memStream?.search) fail('E_UNAVAILABLE', '记忆流服务尚未就绪')
+      return memStream.search({
+        query: typeof args.query === 'string' ? args.query : '',
+        tag: typeof args.tag === 'string' ? args.tag : undefined,
+        limit: Number(args.limit) || 12,
+      })
+    }
+    if (tool === 'memory_read') {
+      if (!memStream?.get) fail('E_UNAVAILABLE', '记忆流服务尚未就绪')
+      return memStream.get(String(args.id || args.blockId || ''))
+    }
+    if (tool === 'memory_capture') {
+      if (!memStream?.create) fail('E_UNAVAILABLE', '记忆流服务尚未就绪')
+      return memStream.create({
+        title: typeof args.title === 'string' ? args.title : undefined,
+        body: String(args.body || args.text || ''),
+        tags: Array.isArray(args.tags) ? args.tags : (args.topic ? [String(args.topic)] : undefined),
+        sourceMeta: {
+          origin: 'external_engine',
+          source: args.source ? String(args.source) : '外部引擎沉淀',
+          partnerId: context.partnerId || 'noe',
+          spaceId: context.spaceId || '',
+          sessionId: context.sessionId || '',
+        },
+      })
+    }
     if (tool === 'corpus_search') {
       return this.ctx.corpus.list({query: args.query, limit: Number(args.limit) || 12})
     }
@@ -126,6 +154,7 @@ export class EnginesHub extends Service {
         originUrl: args.originUrl ? String(args.originUrl) : '',
         topic: args.topic ? String(args.topic) : '',
       })
+      await memStream?.syncFromCorpusItem?.(item).catch(() => {})
       this.ctx.rpc.notify('corpus/changed', {action: 'add', id: item.id})
       return item
     }
@@ -260,7 +289,7 @@ export class EnginesHub extends Service {
       const hostHint = [
         soulHint,
         `当前宿主应用：Susie；执行引擎：${engine.label}；当前工作目录：${cwd}。`,
-        '如配置了 susie_host MCP 工具，可通过 work_create / work_propose 在专注创作台建稿改稿，通过 corpus_* 检索沉淀语料，通过 inbox_deliver 向右侧收件箱投递产物。',
+        '如配置了 susie_host MCP 工具，可通过 work_create / work_propose 在专注创作台建稿改稿，通过 memory_search / memory_read / memory_capture 与 corpus_* 检索沉淀记忆，通过 inbox_deliver 向右侧收件箱投递产物。',
         '请使用简体中文直接清晰回应。\n\n用户请求：\n',
       ].filter(Boolean).join('\n')
       promptToSend = hostHint + userText

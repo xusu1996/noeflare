@@ -11,6 +11,7 @@ import {Spaces} from '../domain/spaces.ts'
 import {Catalog} from '../domain/catalog.ts'
 import {Works} from '../domain/works.ts'
 import {CorpusStore} from '../domain/corpus.ts'
+import {MemoryStore} from '../domain/memory-stream.ts'
 import {MediaLedger} from '../domain/media-ledger.ts'
 import {Cite} from '../domain/cite.ts'
 import {Sessions} from '../session/store.ts'
@@ -38,6 +39,7 @@ import {coreRuntimePlugin} from '../plugins/core-runtime.ts'
 import {workspaceWorksPlugin} from '../plugins/workspace-works.ts'
 import {corpusCitePlugin} from '../plugins/corpus-cite.ts'
 import {memorySkillsPlugin} from '../plugins/memory-skills.ts'
+import {memoryStreamPlugin} from '../plugins/memory-stream.ts'
 import {researchEnvPlugin} from '../plugins/research-env.ts'
 
 export interface KernelOptions {
@@ -164,6 +166,7 @@ export async function createKernel(opts: KernelOptions) {
   await ctx.plugin(Catalog)
   await ctx.plugin(Works)
   await ctx.plugin(CorpusStore, {dataDir: opts.dataDir, hostDir: sharedHostDir})
+  await ctx.plugin(MemoryStore, {dataDir: opts.dataDir})
   await ctx.plugin(Cite)
   await ctx.plugin(Sessions)
 
@@ -269,6 +272,7 @@ export async function createKernel(opts: KernelOptions) {
   await ctx.plugin(workspaceWorksPlugin)
   await ctx.plugin(corpusCitePlugin)
   await ctx.plugin(memorySkillsPlugin)
+  await ctx.plugin(memoryStreamPlugin)
   await ctx.plugin(researchEnvPlugin)
   await ctx.plugin(subagentMcpPlugin)
   await ctx.plugin(enginesPlugin)

@@ -2,7 +2,7 @@
 // noe — headless entry for the Hearth Cordis kernel.
 import {homedir, tmpdir} from 'node:os'
 import {dirname, join, delimiter, resolve} from 'node:path'
-import {existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, mkdirSync} from 'node:fs'
+import {existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, mkdirSync, realpathSync} from 'node:fs'
 import {createKernel} from '../core/kernel.ts'
 import {StreamTransport} from '../protocol/rpc.ts'
 import {resolveModelProfile} from '../agent/deepseek.ts'
@@ -3025,6 +3025,271 @@ rl.on('line', line => {
     } finally {
       await k15.dispose()
       safeRm(root15)
+    }
+
+    // 16. Unified MemoryStore (SQLite + .md), Lossless Legacy Migration, Pure Physical Lego Merge, Desk Sync & Clean Dispose
+    const root16 = mkdtempSync(join(tmpdir(), 'hearth-memory-16-'))
+    const data16 = join(root16, 'data')
+    const host16 = join(root16, 'host')
+    const fakeHome16 = join(root16, 'SusieHome')
+    const legacySpace16 = join(root16, 'LegacyWorks')
+    mkdirSync(data16, {recursive: true})
+    mkdirSync(host16, {recursive: true})
+    mkdirSync(fakeHome16, {recursive: true})
+    mkdirSync(legacySpace16, {recursive: true})
+    // Seed legacy corpus.json + a real media file + a legacy work .md file
+    const legacyImgDir16 = join(host16, 'corpus-media')
+    mkdirSync(legacyImgDir16, {recursive: true})
+    const legacyImgPath16 = join(legacyImgDir16, 'cm-legacy000001.png')
+    const tinyPngBuf16 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64')
+    writeFileSync(legacyImgPath16, tinyPngBuf16)
+    writeFileSync(join(host16, 'corpus.json'), JSON.stringify([
+      {
+        id: '11111111-2222-4333-8444-555555555551',
+        text: '老原料纯文本：清晨五点的巷口飘着豆浆香。',
+        note: '城市微光素材',
+        source: '屏幕捕捉',
+        sourceType: 'screen',
+        tags: ['城市', '清晨'],
+        createdAt: Date.now() - 50_000,
+      },
+      {
+        id: '11111111-2222-4333-8444-555555555552',
+        text: '老原料配图素材',
+        source: '图料素材',
+        sourceType: 'image',
+        mediaType: 'image',
+        media: {relPath: 'corpus-media/cm-legacy000001.png', mime: 'image/png', fileName: 'street.png', size: tinyPngBuf16.length},
+        tags: ['视觉'],
+        createdAt: Date.now() - 40_000,
+      },
+    ]))
+    const legacyWorkPath16 = join(legacySpace16, '旧书摊手记.md')
+    writeFileSync(legacyWorkPath16, '# 旧书摊手记\n\n旧书页里夹着一张泛黄的车票，字迹依然清晰。\n')
+
+    const events16: {method: string, params: any}[] = []
+    const k16 = await createKernel({
+      dataDir: data16,
+      hostDir: host16,
+      credentials: 'env',
+      transport: {send: (m: any) => { if (m?.method) events16.push(m) }, onMessage: () => {}},
+      defaults: {provider: 'offline'},
+    })
+    let memDisposedClean16 = false
+    try {
+      await k16.ctx.storageSlots.setHomeRoot(fakeHome16)
+      const sp16: any = await k16.call('space.mount', {path: legacySpace16, name: '历史作品空间'})
+
+      // 16a. Strict lazy dir creation on boot & idempotent lossless migration of corpus + works
+      const memDir16 = join(fakeHome16, '记忆')
+      const zeroMemoryDirBeforeWrite16 = !existsSync(memDir16) && k16.ctx.storageSlots.getInfo().slots.memory?.defaultDirName === '记忆'
+      await k16.ctx.memoryStream.migrateLegacy({force: true})
+      const afterMig1: any = await k16.call('memory.stream.list', {})
+      await k16.ctx.memoryStream.migrateLegacy({force: true})
+      const afterMig2: any = await k16.call('memory.stream.list', {})
+      const stillNoEmptyMemDirAfterMig16 = !existsSync(memDir16)
+      const migCorpusText = afterMig2.items.find((x: any) => x.sourceMeta?.corpusId === '11111111-2222-4333-8444-555555555551')
+      const migCorpusImg = afterMig2.items.find((x: any) => x.sourceMeta?.corpusId === '11111111-2222-4333-8444-555555555552')
+      const migWork = afterMig2.items.find((x: any) => x.sourceMeta?.origin === 'work' && x.title === '旧书摊手记')
+      const migWorkFull: any = migWork ? await k16.call('memory.stream.get', {id: migWork.id}) : null
+      const migrationOk16 = zeroMemoryDirBeforeWrite16
+        && stillNoEmptyMemDirAfterMig16
+        && afterMig1.total === 3 && afterMig2.total === 3
+        && Boolean(migCorpusText) && migCorpusText.tags.includes('清晨')
+        && Boolean(migCorpusImg) && migCorpusImg.blockKind === 'media'
+        && Boolean(migCorpusImg.media?.[0]?.absPath) && realpathSync(migCorpusImg.media[0].absPath) === realpathSync(legacyImgPath16)
+        && Boolean(migWork) && Boolean(migWork.absPath) && realpathSync(migWork.absPath) === realpathSync(legacyWorkPath16)
+        && String(migWorkFull?.body || '').includes('泛黄的车票')
+
+      // Verify exact SQLite schema columns in memory_blocks
+      const schemaProbeDb16 = new DatabaseSync(join(data16, 'memory.sqlite'))
+      const memCols16 = (schemaProbeDb16.prepare('PRAGMA table_info(memory_blocks)').all() as Array<{name?: string}>).map(c => c.name)
+      schemaProbeDb16.close()
+      const expectedCols16 = [
+        'id', 'block_kind', 'title', 'body_preview', 'rel_path', 'abs_path',
+        'media_json', 'children_ids_json', 'parent_id', 'tags_json', 'source_meta_json',
+        'embedding_blob', 'active_work_id', 'created_at', 'updated_at', 'archived',
+      ]
+      const schemaOk16 = expectedCols16.every(c => memCols16.includes(c))
+
+      // 16b. memory.block.create (hashtags + mediaUploads + .md FrontMatter) + update + search
+      const uploadSrcFile16 = join(root16, 'clip-sample.png')
+      writeFileSync(uploadSrcFile16, tinyPngBuf16)
+      const verbatimA16 = '第一块卡片原文：绝不能被 AI 改写哪怕一个标点！#灵感 #清晨'
+      const verbatimB16 = '第二块卡片原文：保留完整换行与符号——「原汁原味」。#灵感'
+      const verbatimD16 = '第三块卡片原文：用于追加进已有组合块并测试排序与拆出。#结构'
+      const cardA16: any = await k16.call('memory.block.create', {
+        title: '卡片A',
+        body: verbatimA16,
+        tags: ['手动标签', '清晨'],
+        mediaUploads: [
+          {dataUrl: 'data:image/png;base64,' + tinyPngBuf16.toString('base64'), fileName: 'paste.png'},
+          {srcPath: uploadSrcFile16, fileName: 'drop.png'},
+        ],
+      })
+      const cardB16: any = await k16.call('memory.block.create', {title: '卡片B', body: verbatimB16})
+      const cardD16: any = await k16.call('memory.block.create', {title: '卡片D', body: verbatimD16})
+      const cardADiskRaw16 = readFileSync(cardA16.absPath, 'utf8')
+      const cardBDiskRaw16 = readFileSync(cardB16.absPath, 'utf8')
+      const createOk16 = existsSync(memDir16)
+        && existsSync(cardA16.absPath)
+        && cardADiskRaw16.startsWith('---\n') && cardADiskRaw16.includes(`id: ${cardA16.id}`) && cardADiskRaw16.includes('children: []')
+        && cardA16.body === verbatimA16
+        && cardA16.tags.includes('灵感') && cardA16.tags.includes('清晨') && cardA16.tags.includes('手动标签')
+        && cardA16.tags.filter((t: string) => t === '清晨').length === 1
+        && cardA16.media.length === 2
+        && cardA16.media.every((m: any) => m.absPath && existsSync(m.absPath) && String(m.relPath).startsWith('media/'))
+        && events16.some(e => e.method === 'memory/changed' && e.params?.action === 'create' && e.params?.id === cardA16.id)
+
+      const searchEmpty16: any = await k16.call('memory.stream.search', {query: '', limit: 5})
+      const searchHit16: any = await k16.call('memory.stream.search', {query: '原汁原味', limit: 5})
+      const updatedD16: any = await k16.call('memory.block.update', {id: cardD16.id, tags: ['结构', '已修订']})
+      const searchUpdateOk16 = searchEmpty16.items.length === 5
+        && searchHit16.items[0]?.id === cardB16.id && searchHit16.items[0]?.score > 0
+        && updatedD16.tags.includes('已修订') && readFileSync(cardD16.absPath, 'utf8').includes('已修订')
+
+      // 16c. Pure physical Lego merge (zero LLM calls, verbatim child preservation), reorderChildren, extractChild (with <=1 auto-unwrap)
+      let selfMergeRejected16 = false
+      try {
+        await k16.call('memory.block.merge', {sourceId: cardA16.id, targetId: cardA16.id})
+      } catch (e: any) {
+        selfMergeRejected16 = e?.code === 'E_INVALID'
+      }
+      const merge1_16: any = await k16.call('memory.block.merge', {sourceId: cardB16.id, targetId: cardA16.id})
+      const comp1Id = merge1_16.composite.id
+      const listAfterMerge1: any = await k16.call('memory.stream.list', {})
+      const comp1InList = listAfterMerge1.items.find((x: any) => x.id === comp1Id)
+      const merge2_16: any = await k16.call('memory.block.merge', {sourceId: cardD16.id, targetId: comp1Id})
+      const compFullBeforeReorder: any = await k16.call('memory.stream.get', {id: comp1Id})
+
+      // Reorder children [D, B, A] and reject invalid set
+      let badReorderRejected16 = false
+      try {
+        await k16.call('memory.block.reorderChildren', {compositeId: comp1Id, childrenIds: [cardD16.id, cardB16.id]})
+      } catch (e: any) {
+        badReorderRejected16 = e?.code === 'E_INVALID'
+      }
+      const reordered16: any = await k16.call('memory.block.reorderChildren', {
+        compositeId: comp1Id,
+        childrenIds: [cardD16.id, cardB16.id, cardA16.id],
+      })
+
+      // Assert child disk files and bodies are 100% verbatim untouched!
+      const verbatimPreserved16 = readFileSync(cardA16.absPath, 'utf8') === cardADiskRaw16
+        && readFileSync(cardB16.absPath, 'utf8') === cardBDiskRaw16
+        && reordered16.children?.[0]?.body === verbatimD16
+        && reordered16.children?.[1]?.body === verbatimB16
+        && reordered16.children?.[2]?.body === verbatimA16
+
+      // 16d. openOnDesk (composite verbatim join with \n\n---\n\n) + reverse sync on work.write & work.complete
+      const deskRes16: any = await k16.call('memory.block.openOnDesk', {blockId: comp1Id})
+      const deskDoc16: any = await k16.call('work.read', {spaceId: deskRes16.spaceId, workId: deskRes16.workId})
+      const expectedJoin16 = [verbatimD16, verbatimB16, verbatimA16].join('\n\n---\n\n')
+      const deskJoinedVerbatim16 = deskRes16.spaceId === 'workbench:default'
+        && deskDoc16.body.includes(expectedJoin16)
+
+      // Edit on workbench -> verify reverse sync updates composite block's title, bodyPreview, updatedAt & .md body
+      const syncedTitle16 = '案头修订后的组合稿标题'
+      const syncedBody16 = `# ${syncedTitle16}\n\n案头顺手润色后的第一段正文。\n\n保留原始灵感脉络。\n`
+      await k16.call('work.write', {
+        spaceId: deskRes16.spaceId,
+        workId: deskRes16.workId,
+        body: syncedBody16,
+        expectVersion: deskDoc16.version,
+      })
+      const compAfterDeskWrite: any = await k16.call('memory.stream.get', {id: comp1Id})
+      const reverseSyncWriteOk16 = compAfterDeskWrite.title === syncedTitle16
+        && compAfterDeskWrite.bodyPreview.includes('案头顺手润色后的第一段正文')
+        && compAfterDeskWrite.body.includes('案头顺手润色后的第一段正文')
+        && compAfterDeskWrite.activeWorkId === deskRes16.workId
+        && readFileSync(compAfterDeskWrite.absPath, 'utf8').includes('案头顺手润色后的第一段正文')
+
+      // Complete on workbench -> verify final sync & activeWorkId cleared
+      await k16.call('work.complete', {spaceId: deskRes16.spaceId, workId: deskRes16.workId, targetSpaceId: sp16.id})
+      const compAfterComplete: any = await k16.call('memory.stream.get', {id: comp1Id})
+      const reverseSyncCompleteOk16 = compAfterComplete.activeWorkId === null
+        && Boolean(compAfterComplete.sourceMeta?.deliveredWorkId)
+
+      // Extract children: first extract leaves 2 children, second extract triggers automatic <=1 unwrap!
+      const ext1_16: any = await k16.call('memory.block.extractChild', {compositeId: comp1Id, childId: cardD16.id})
+      const ext2_16: any = await k16.call('memory.block.extractChild', {compositeId: comp1Id, childId: cardB16.id})
+      const listAfterUnwrap16: any = await k16.call('memory.stream.list', {})
+      const extractUnwrapOk16 = ext1_16.extracted?.id === cardD16.id && ext1_16.composite?.childrenIds?.length === 2
+        && ext2_16.extracted?.id === cardB16.id && ext2_16.composite === null && ext2_16.unwrappedLastChildId === cardA16.id
+        && listAfterUnwrap16.items.some((x: any) => x.id === cardA16.id)
+        && listAfterUnwrap16.items.some((x: any) => x.id === cardB16.id)
+        && listAfterUnwrap16.items.some((x: any) => x.id === cardD16.id)
+        && !listAfterUnwrap16.items.some((x: any) => x.id === comp1Id)
+
+      // Deleting migrated legacy work/corpus NEVER deletes original disk files
+      await k16.call('memory.block.delete', {id: migWork.id})
+      await k16.call('memory.block.delete', {id: migCorpusImg.id})
+      const legacyFilesSafeAfterDelete16 = existsSync(legacyWorkPath16) && existsSync(legacyImgPath16)
+
+      // 16e. Real-time bridges (corpus.add, inbox save_to_memory, engines hub MCP, cross-engine agent tools memory.search/read/capture)
+      const bridgeCorpus16: any = await k16.call('corpus.add', {text: '实时桥接语料：从微信转发入流。', tags: ['微信']})
+      const memSearchBridge16: any = await k16.call('memory.stream.search', {query: '微信转发入流'})
+      const inbMem16: any = await k16.call('inbox.post', {channel: 'message', status: 'fyi', kind: 'automation_digest', title: '收件箱记忆沉淀测试', summary: '重要行业数据结论'})
+      const inbAct16: any = await k16.call('inbox.triageAct', {actions: [{id: inbMem16.id, action: 'save_to_memory', tags: ['行业']}]})
+      const inbMemId16 = inbAct16.results?.[0]?.memoryId
+      const inbMemBlock16: any = inbMemId16 ? await k16.call('memory.stream.get', {id: inbMemId16}) : null
+      const toolCtx16 = {
+        spaceId: 'partner:noe',
+        workId: null,
+        sessionId: 'ss_mem16',
+        runId: 'r_mem16',
+        policy: 'managed' as const,
+        signal: new AbortController().signal,
+        notify: () => {},
+      }
+      const tCap16 = await k16.ctx.tools.execute({id: 'tc_mcap', name: 'memory.capture', args: {title: '伙伴捕捉卡', body: '伙伴主动沉淀的一条记忆 #伙伴'}}, toolCtx16)
+      const tSearch16 = await k16.ctx.tools.execute({id: 'tc_msea', name: 'memory.search', args: {query: '伙伴主动沉淀'}}, toolCtx16)
+      const tReadBlock16 = await k16.ctx.tools.execute({id: 'tc_mrd1', name: 'memory.read', args: {id: tCap16.result?.id}}, toolCtx16)
+      const tReadProfile16 = await k16.ctx.tools.execute({id: 'tc_mrd2', name: 'memory.read', args: {scope: 'profile'}}, toolCtx16)
+      const hubCap16: any = await (k16.ctx.engines as any).dispatchHostMcpTool('memory_capture', {body: '外部引擎捕获的跨引擎记忆 #外部引擎'}, {partnerId: 'noe'})
+      const hubSearch16: any = await (k16.ctx.engines as any).dispatchHostMcpTool('memory_search', {query: '跨引擎记忆'}, {partnerId: 'noe'})
+      const hubRead16: any = await (k16.ctx.engines as any).dispatchHostMcpTool('memory_read', {id: hubCap16.id}, {partnerId: 'noe'})
+
+      const bridgesAndToolsOk16 = memSearchBridge16.items.some((x: any) => x.sourceMeta?.corpusId === bridgeCorpus16.id)
+        && Boolean(inbMemId16) && inbMemBlock16?.title === '收件箱记忆沉淀测试'
+        && tCap16.ok && Boolean(tCap16.result?.id)
+        && tSearch16.ok && tSearch16.result?.items?.some((x: any) => x.id === tCap16.result.id)
+        && tReadBlock16.ok && tReadBlock16.result?.body?.includes('伙伴主动沉淀')
+        && tReadProfile16.ok && tReadProfile16.result?.scope === 'profile'
+        && Boolean(hubCap16?.id)
+        && hubSearch16?.items?.some((x: any) => x.id === hubCap16.id)
+        && hubRead16?.id === hubCap16.id
+
+      const checks16: Record<string, boolean> = {
+        migrationOk16,
+        schemaOk16,
+        createOk16,
+        searchUpdateOk16,
+        selfMergeRejected16,
+        merge1Mode: merge1_16.undoPayload?.mode === 'created_composite',
+        merge1Children: comp1InList?.children?.length === 2 && !listAfterMerge1.items.some((x: any) => x.id === cardA16.id || x.id === cardB16.id),
+        merge2Mode: merge2_16.undoPayload?.mode === 'appended_to_composite' && compFullBeforeReorder.children?.length === 3,
+        badReorderRejected16,
+        verbatimPreserved16,
+        deskJoinedVerbatim16,
+        reverseSyncWriteOk16,
+        reverseSyncCompleteOk16,
+        extractUnwrapOk16,
+        legacyFilesSafeAfterDelete16,
+        bridgesAndToolsOk16,
+      }
+      const failed16 = Object.entries(checks16).filter(([, v]) => !v).map(([k]) => k)
+      if (failed16.length > 0) err('16 failed checks:', failed16.join(', '))
+      await k16.dispose()
+      safeRm(root16)
+      memDisposedClean16 = !existsSync(root16)
+      ok(
+        failed16.length === 0 && memDisposedClean16,
+        '16 统一记忆内核（延迟建目录/SQLite+MD/老 corpus+works 幂等无损合流/100% 纯物理拼卡-排序-自动解包/案头同源双向回写/跨引擎工具桥接与 dispose 零句柄残留）全部通过'
+      )
+    } finally {
+      await k16.dispose().catch(() => {})
+      safeRm(root16)
     }
 
   } finally {

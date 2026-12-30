@@ -153,6 +153,7 @@ export class StorageSlots extends Service {
     this.registerSlot('corpus', '原料')
     this.registerSlot('materials', '原料')
     this.registerSlot('works', '作品')
+    this.registerSlot('memory', '记忆')
   }
 
   get configFilePath(): string {
