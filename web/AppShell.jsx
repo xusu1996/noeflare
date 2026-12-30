@@ -298,6 +298,7 @@ export function AppShell() {
   useLayoutEffect(() => {
     const isPartner = mode === 'partner'
     const isGallery = mode === 'works' || mode === 'corpus' || mode === 'automation' || mode === 'data'
+    const isGalleryHub = mode === 'works' || mode === 'corpus' || mode === 'data'
     const isWork = mode === 'work'
     const isHub = mode === 'roster' || mode === 'extensions'
     const isZen = isWork && zenMode && !!activeWork.workId
@@ -310,6 +311,7 @@ export function AppShell() {
     document.body.classList.toggle('platform-darwin', platform === 'darwin')
     document.body.classList.toggle('platform-win32', platform === 'win32')
     document.body.classList.toggle('mode-gallery', isGallery)
+    document.body.classList.toggle('mode-gallery-hub', isGalleryHub)
     document.body.classList.toggle('mode-hub', isHub)
     document.body.classList.toggle('mode-zen', isZen)
     document.body.classList.toggle('mode-settings', false)
@@ -1191,6 +1193,7 @@ export function AppShell() {
           <ViewComp
             mode={mode}
             sidebarOpen={sidebarOpen}
+            sidebarWidth={sideW}
             onToggleSidebar={() => setSidebarOpen(v => !v)}
             externalSpaceFilter={mode === 'works' ? worksSpaceFilter : ''}
             openSpaceCount={activeWork.workId ? 1 : 0}
@@ -1213,7 +1216,11 @@ export function AppShell() {
     }
     return (
       <ErrorBoundary name={fv.pluginId || mode}>
-        <ViewComp sidebarOpen={sidebarOpen} onToggleSidebar={() => setSidebarOpen(v => !v)} />
+        <ViewComp
+          sidebarOpen={sidebarOpen}
+          sidebarWidth={sideW}
+          onToggleSidebar={() => setSidebarOpen(v => !v)}
+        />
       </ErrorBoundary>
     )
   })()

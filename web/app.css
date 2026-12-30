@@ -159,6 +159,21 @@ body.sidebar-closed #mainArea {
   margin-left: 8px;
 }
 
+/* Unified 3-Tier Hub Shell for Works / Corpus / Data (matches Partners & Extensions) */
+body.mode-gallery-hub #sideResizer {
+  display: none !important;
+}
+body.mode-gallery-hub #mainArea {
+  margin: 0 !important;
+  border-radius: 0 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  background: var(--shell-bg, var(--sidebar-bg)) !important;
+}
+body.mode-gallery-hub #mainArea #gallerySlot {
+  background: var(--shell-bg, var(--sidebar-bg)) !important;
+}
+
 
 /* ---------------- Stage Body (No Overflow Ever!) ---------------- */
 #stageBody {

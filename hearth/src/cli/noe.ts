@@ -2413,6 +2413,144 @@ rl.on('line', line => {
         mdBytesBefore === mdBytesAfter,
         '14c 外挂 SQLite 渠道账本（同平台多账号、作品去向绑定、成片封面附件、每日快照与只读同步、Agent 工具及 .md 原文零污染）全部通过'
       )
+
+      // 14d. Magic Single-URL Resolver (`media.account.resolveUrl`) + `channel_posts` upsert/list/local-work-matching + `media.posts.importToCorpus` + cascade delete
+      const http14d = await import('node:http')
+      const mockHtml14d = [
+        '<!doctype html><html><head><meta charset="utf-8">',
+        '<title>林深见鹿的主页</title>',
+        '<meta property="og:title" content="林深见鹿">',
+        '<meta property="og:description" content="专注深度写作与创作系统">',
+        '<meta property="og:image" content="https://example.invalid/avatar.png">',
+        '<script type="application/ld+json">{"@type":"Person","name":"林深见鹿"}</script>',
+        '</head><body>',
+        '<div>粉丝 1.8万 · 获赞 9.2万 · 作品 42</div>',
+        '<a href="/p/1001">如何搭建个人创作原料库</a>',
+        '<a href="/p/1002">长文写作的三个反常识规律</a>',
+        '</body></html>',
+      ].join('')
+      const mockSrv14d = http14d.createServer((_req, res) => {
+        res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'})
+        res.end(mockHtml14d)
+      })
+      await new Promise<void>(resolve => mockSrv14d.listen(0, '127.0.0.1', resolve))
+      let resLocal14d: any = null
+      try {
+        const addr = mockSrv14d.address()
+        const port = typeof addr === 'object' && addr ? addr.port : 0
+        resLocal14d = await k14.call('media.account.resolveUrl', {url: `http://127.0.0.1:${port}/people/linshen`})
+      } finally {
+        await new Promise<void>(resolve => mockSrv14d.close(() => resolve()))
+      }
+
+      // Heuristic & platform router checks for profile URL + WeChat MP single-article URL (graceful offline/fallback safety)
+      const resWx14d: any = await k14.call('media.account.resolveUrl', {url: 'https://mp.weixin.qq.com/s/selftest-article-demo'})
+      const resZhihu14d: any = await k14.call('media.account.resolveUrl', {url: 'https://www.zhihu.com/people/susie_selftest_demo'})
+
+      // Upsert channel_posts (1 matched by binding URL -> wArt14, 1 matched by normalized catalog title -> wImg14, 1 external post)
+      const batch1: any = await k14.call('media.posts.saveBatch', {
+        accountId: wxAcct.id,
+        platformId: 'wechat_mp',
+        posts: [
+          {
+            url: 'https://mp.weixin.qq.com/s/demo123?utm_source=test',
+            title: '首页长文（公众号发布版）',
+            excerpt: '通过发布链接自动回链本地作品。',
+            publishedLabel: '2026-12-28',
+            views: 18500,
+            likes: 960,
+            comments: 84,
+          },
+          {
+            url: 'https://mp.weixin.qq.com/s/title-match-demo',
+            title: '《首页图文》',
+            excerpt: '通过规范化标题自动匹配本地图文作品。',
+            publishedLabel: '2026-12-29',
+            views: 7400,
+            likes: 510,
+            comments: 38,
+          },
+          {
+            url: 'https://mp.weixin.qq.com/s/external-essay-01',
+            title: '创作者的长期主义笔记',
+            excerpt: '持续沉淀原料库比追热点更有复利。',
+            publishedLabel: '2026-12-30',
+            views: 6800,
+            likes: 420,
+            comments: 29,
+          },
+        ],
+      })
+
+      // Idempotent dedupe on (account_id, url): re-saving existing URL updates metrics without creating duplicates
+      const batch2: any = await k14.call('media.posts.saveBatch', {
+        accountId: wxAcct.id,
+        platformId: 'wechat_mp',
+        posts: [
+          {
+            url: 'https://mp.weixin.qq.com/s/demo123?utm_source=test',
+            title: '首页长文（公众号发布版）',
+            views: 21400,
+            likes: 1120,
+            comments: 95,
+          },
+        ],
+      })
+
+      const postsWx14d: any[] = await k14.call('media.posts.list', {accountId: wxAcct.id, limit: 50})
+      const postByUrlMatch = postsWx14d.find(p => String(p.url).includes('demo123'))
+      const postByTitleMatch = postsWx14d.find(p => String(p.url).includes('title-match-demo'))
+      const postExternal = postsWx14d.find(p => String(p.url).includes('external-essay-01'))
+
+      // One-click import online post into 原料库 (`media.posts.importToCorpus`)
+      const impCorpus14d: any = await k14.call('media.posts.importToCorpus', {postId: postExternal.id})
+      const corpusAfterImp14d: any = await k14.call('corpus.list', {q: '长期主义'})
+      const corpusAfterItems14d: any[] = Array.isArray(corpusAfterImp14d) ? corpusAfterImp14d : (corpusAfterImp14d?.items || [])
+
+      // Verify media.overview includes postsCountByAccount & posts
+      const ov14d: any = await k14.call('media.overview', {days: 30})
+
+      // Verify cascade delete removes channel_posts when account is removed
+      const tmpAcct14d: any = await k14.call('media.account.save', {
+        platformId: 'zhihu',
+        displayName: '临时测试知乎号',
+        handle: 'tmp_zhihu_14d',
+        followers: 320,
+      })
+      await k14.call('media.posts.saveBatch', {
+        accountId: tmpAcct14d.id,
+        platformId: 'zhihu',
+        posts: [{url: 'https://zhuanlan.zhihu.com/p/999001', title: '临时知乎专栏文章'}],
+      })
+      const tmpPostsBefore: any[] = await k14.call('media.posts.list', {accountId: tmpAcct14d.id})
+      await k14.call('media.account.remove', {id: tmpAcct14d.id})
+      const tmpPostsAfter: any[] = await k14.call('media.posts.list', {accountId: tmpAcct14d.id})
+
+      ok(
+        resLocal14d?.ok === true &&
+        resLocal14d.resolved?.method === 'fetch' &&
+        resLocal14d.resolved?.displayName === '林深见鹿' &&
+        resLocal14d.resolved?.followers === 18000 &&
+        resWx14d?.ok === true && resWx14d.resolved?.platformId === 'wechat_mp' &&
+        resZhihu14d?.ok === true && resZhihu14d.resolved?.platformId === 'zhihu' &&
+        batch1.ok === true && batch1.count === 3 &&
+        batch2.ok === true && batch2.count === 1 &&
+        postsWx14d.length === 3 &&
+        postByUrlMatch?.views === 21400 &&
+        postByUrlMatch?.matchedWorkId === wArt14.id &&
+        postByTitleMatch?.matchedWorkId === wImg14.id &&
+        !postExternal?.matchedWorkId &&
+        impCorpus14d?.ok === true && impCorpus14d.created === true &&
+        impCorpus14d.item?.sourceType === 'web' &&
+        impCorpus14d.item?.originUrl === postExternal.url &&
+        impCorpus14d.item?.originTitle === postExternal.title &&
+        corpusAfterItems14d.some(c => c.qid === impCorpus14d.item.qid) &&
+        ov14d.postsCountByAccount?.[wxAcct.id] === 3 &&
+        Array.isArray(ov14d.posts) && ov14d.posts.length >= 3 &&
+        tmpPostsBefore.length === 1 &&
+        tmpPostsAfter.length === 0,
+        '14d 单链接智能识别建号、线上作品陈列墙幂等入库与本地作品自动回链、一键收入原料库及删号级联清理全部通过'
+      )
     } finally {
       await k14.dispose()
       safeRm(root14)
