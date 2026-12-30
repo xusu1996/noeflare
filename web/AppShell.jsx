@@ -385,10 +385,10 @@ export function AppShell() {
     el.addEventListener('lostpointercapture', finish)
   }, [inspectorW])
 
-  const isHubMode = mode === 'roster' || mode === 'extensions'
+  const hasSideResizer = mode === 'partner' || mode === 'work'
 
   useEffect(() => {
-    if (isHubMode) return
+    if (!hasSideResizer) return
     return createSplitLayoutController({
       getAppEl: () => $('#app'),
       getResizers: () => ({ sideResizer: $('#sideResizer') }),
@@ -400,7 +400,7 @@ export function AppShell() {
       onToggleSidebar: open => setSidebarOpen(!!open),
       onResizeEnd: () => requestAnimationFrame(() => d.studio?.resize()),
     })
-  }, [isHubMode])
+  }, [hasSideResizer])
 
   useEffect(() => {
     const onPartnerChanged = () => {
@@ -1289,10 +1289,12 @@ export function AppShell() {
           </ErrorBoundary>
         )}
 
-        {/* Always keep main shell & EditorStudioPane mounted so TipTap DOM bindings never break across hub switches */}
+        {/* Always keep main shell & EditorStudioPane mounted so TipTap DOM bindings never break across hub switches.
+            Keep `open={sidebarOpen}` independent of `mode` (CSS hides `#sidebarHost` in hub/gallery/zen modes)
+            so switching between modules while `sidebarOpen === true` never replays an unwanted open-from-0 animation. */}
         <AnimatedColumn
           id="sidebarHost"
-          open={sidebarOpen && (mode === 'partner' || mode === 'work')}
+          open={sidebarOpen}
           width={sideW}
           side="left"
           ariaLabel={mode === 'work' ? '创作台案头列表' : '对话与伙伴导航'}

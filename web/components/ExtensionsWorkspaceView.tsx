@@ -150,11 +150,18 @@ export function ExtensionsWorkspaceView({
 
   return (
     <div className="nf-hub-layout">
-      <AnimatedColumn open={sidebarOpen} width={sidebarWidth} side="left" className="nf-hub-nav" ariaLabel="插件与能力分类">
+      <AnimatedColumn
+        open={sidebarOpen}
+        width={sidebarWidth}
+        side="left"
+        className="nf-hub-nav"
+        ariaLabel="插件与能力分类"
+        style={{ '--sidebar-w': `${sidebarWidth}px` } as React.CSSProperties}
+      >
         <SecondarySidebarShell
           title="插件"
           onToggleCollapse={onToggleSidebar}
-          collapseTitle="收起侧边栏"
+          collapseTitle="收起插件栏"
           search={{
             value: query,
             onChange: setQuery,
@@ -193,7 +200,7 @@ export function ExtensionsWorkspaceView({
         <header className="nf-insp-header">
           <div className="nf-insp-header-left">
             {!sidebarOpen && (
-              <button type="button" className="nf-icon-btn" title="展开侧边栏" onClick={onToggleSidebar}>
+              <button type="button" className="nf-icon-btn" title="展开插件栏" aria-label="展开插件栏" onClick={onToggleSidebar}>
                 <PanelLeft size={16} />
               </button>
             )}

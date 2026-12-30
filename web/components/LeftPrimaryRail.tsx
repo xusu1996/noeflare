@@ -82,6 +82,16 @@ function migrateSchema2Pins(saved: string[]): string[] {
 
 const GROUP_ORDER: RailGroupId[] = ['workspace', 'assets', 'system']
 
+const SIDEBAR_MODULE_LABELS: Record<string, string> = {
+  partner: '对话栏',
+  work: '案头栏',
+  corpus: '原料栏',
+  works: '作品栏',
+  data: '数据栏',
+  roster: '伙伴栏',
+  extensions: '插件栏',
+}
+
 export function LeftPrimaryRail({
   mode,
   sidebarOpen,
@@ -159,13 +169,8 @@ export function LeftPrimaryRail({
 
   const handleModuleClick = (id: string) => {
     setMoreOpen(false)
-    if (id === 'partner' || id === 'work') {
-      if (mode === id) {
-        onToggleSidebar()
-      } else {
-        onSelectMode(id)
-        if (!sidebarOpen) onToggleSidebar()
-      }
+    if (mode === id && id in SIDEBAR_MODULE_LABELS) {
+      onToggleSidebar()
       return
     }
     onSelectMode(id)
@@ -187,11 +192,10 @@ export function LeftPrimaryRail({
             {sec.items.map(mod => {
               const Icon = mod.icon
               const isActive = mode === mod.id
-              const toggleTitle = (mod.id === 'partner' && mode === 'partner')
-                ? (sidebarOpen ? '收起对话栏' : '展开对话栏')
-                : (mod.id === 'work' && mode === 'work')
-                  ? (sidebarOpen ? '收起案头栏' : '展开案头栏')
-                  : mod.label
+              const sidebarLabel = SIDEBAR_MODULE_LABELS[mod.id]
+              const toggleTitle = (isActive && sidebarLabel)
+                ? (sidebarOpen ? `收起${sidebarLabel}` : `展开${sidebarLabel}`)
+                : mod.label
               return (
                 <button
                   key={mod.id}

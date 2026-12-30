@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Check, ChevronDown, ChevronRight, Copy, FolderOpen, FolderPlus,
+  Check, ChevronDown, ChevronRight, Copy, FolderOpen,
   Pencil, RefreshCw, Sparkles, Unplug, X, Zap,
 } from 'lucide-react'
 import { desk as d } from '../services/desk.js'
@@ -62,13 +62,18 @@ export function folderPathKey(rawPath?: string | null, fallbackId = ''): string 
 function isBuiltInSystemPath(normPath: string, dataDirNorm: string, builtInDefaultNorm: string): boolean {
   if (!normPath) return true
   const lower = normPath.toLowerCase()
-  if (builtInDefaultNorm && (lower === builtInDefaultNorm || lower === `${builtInDefaultNorm}/作品`)) {
+  if (builtInDefaultNorm && (
+    lower === builtInDefaultNorm ||
+    lower === `${builtInDefaultNorm}/作品` ||
+    lower === `${builtInDefaultNorm}/原料` ||
+    lower.startsWith(`${builtInDefaultNorm}/`)
+  )) {
     return true
   }
   if (dataDirNorm && (lower === dataDirNorm || lower.startsWith(`${dataDirNorm}/`))) {
     return true
   }
-  if (/\/(documents|文档)\/(susie|susietest|noeflare)(\/作品)?$/i.test(normPath)) {
+  if (/\/(documents|文档)\/(susie|susietest|noeflare)(\/(作品|原料))?(\/|$)/i.test(normPath)) {
     return true
   }
   if (/\/spaces\/日常散稿(\/|$)/i.test(normPath)) {
@@ -124,8 +129,10 @@ export function isSystemAutoCreatedFolder(
 }
 
 /**
- * Collect and deduplicate user-mounted folders across `noe.spaces` and `noe.settings.workspaces`,
- * strictly excluding all system-auto-created and virtual spaces.
+ * Collect and deduplicate external folders mounted by the user in chat sessions
+ * (`noe.settings.workspaces`), cross-referencing optional space metadata when present,
+ * and strictly excluding Susie's default home space, `partner:*`, `workbench:default`,
+ * `Spaces/日常散稿`, and `dataDir`.
  */
 export function collectUserMountedFolders(opts: {
   spaces?: any[]
@@ -143,53 +150,34 @@ export function collectUserMountedFolders(opts: {
   }
   const defId = opts.defaultSpace?.id || ''
 
-  const byKey = new Map<string, MountedFolderItem>()
-
+  const spaceByKey = new Map<string, any>()
   for (const sp of rawSpaces) {
     if (!sp || isSystemAutoCreatedFolder(sp, filterOpts)) continue
     const key = folderPathKey(sp.path, sp.id)
-    if (!key) continue
-    const fallbackLabel = normalizeFolderPath(sp.path).split('/').filter(Boolean).pop() || '未命名文件夹'
-    byKey.set(key, {
-      key,
-      name: String(sp.name || '').trim() || fallbackLabel,
-      path: String(sp.path || '').trim(),
-      spaceId: String(sp.id || ''),
-      inSpaces: true,
-      inWorkspaces: false,
-      available: sp.available !== false,
-      isUserDefaultSpace: Boolean(defId && sp.id === defId),
-      stats: sp.stats && typeof sp.stats === 'object' ? sp.stats : null,
-      deskCount: Number(sp.desk) || 0,
-      mountedAt: Number(sp.mountedAt || sp.openedAt || 0),
-    })
+    if (key) spaceByKey.set(key, sp)
   }
 
+  const byKey = new Map<string, MountedFolderItem>()
   for (const ws of rawWorkspaces) {
     if (!ws || !ws.path) continue
     if (isSystemAutoCreatedFolder({ name: ws.name, path: ws.path }, filterOpts)) continue
     const key = folderPathKey(ws.path)
-    if (!key) continue
-    const existing = byKey.get(key)
-    if (existing) {
-      existing.inWorkspaces = true
-      if (!existing.mountedAt && ws.addedAt) existing.mountedAt = Number(ws.addedAt) || 0
-    } else {
-      const fallbackLabel = normalizeFolderPath(ws.path).split('/').filter(Boolean).pop() || '未命名文件夹'
-      byKey.set(key, {
-        key,
-        name: String(ws.name || '').trim() || fallbackLabel,
-        path: String(ws.path || '').trim(),
-        spaceId: '',
-        inSpaces: false,
-        inWorkspaces: true,
-        available: true,
-        isUserDefaultSpace: false,
-        stats: null,
-        deskCount: 0,
-        mountedAt: Number(ws.addedAt || 0),
-      })
-    }
+    if (!key || byKey.has(key)) continue
+    const matchedSpace = spaceByKey.get(key)
+    const fallbackLabel = normalizeFolderPath(ws.path).split('/').filter(Boolean).pop() || '未命名文件夹'
+    byKey.set(key, {
+      key,
+      name: String(ws.name || matchedSpace?.name || '').trim() || fallbackLabel,
+      path: String(ws.path || '').trim(),
+      spaceId: matchedSpace ? String(matchedSpace.id || '') : '',
+      inSpaces: Boolean(matchedSpace),
+      inWorkspaces: true,
+      available: matchedSpace ? matchedSpace.available !== false : true,
+      isUserDefaultSpace: Boolean(matchedSpace && defId && matchedSpace.id === defId),
+      stats: matchedSpace?.stats && typeof matchedSpace.stats === 'object' ? matchedSpace.stats : null,
+      deskCount: Number(matchedSpace?.desk) || 0,
+      mountedAt: Number(ws.addedAt || matchedSpace?.mountedAt || matchedSpace?.openedAt || 0),
+    })
   }
 
   return [...byKey.values()]
@@ -197,7 +185,6 @@ export function collectUserMountedFolders(opts: {
 
 export interface SettingsMountedFoldersTabProps {
   folder: MountedFolderItem | null
-  onMountFolder: () => Promise<void>
   onUnmounted: (removedKey: string) => void
 }
 
@@ -210,7 +197,6 @@ const SKILL_SOURCE_LABELS: Record<SkillRow['source'], string> = {
 
 export function SettingsMountedFoldersTab({
   folder,
-  onMountFolder,
   onUnmounted,
 }: SettingsMountedFoldersTabProps) {
   const [editingName, setEditingName] = useState(false)
@@ -282,8 +268,8 @@ export function SettingsMountedFoldersTab({
         setSavedConventionText(loaded)
         setLocalConvReadOnlyInfo(
           foundFile
-            ? '当前目录作为对话工作区挂载；如需在设置中直接在线编辑并同步文稿索引，可点击上方「+ 添加文件夹」将其接入作品库。'
-            : '当前目录仅作为对话工作区记住；点击上方「+ 添加文件夹」重新授权接入作品库后，即可直接在线创建与编辑 AGENTS.md。'
+            ? `当前目录的 AGENTS.md 为只读预览；可在${fileManagerShort}中直接打开该文件进行编辑。`
+            : `当前目录根路径暂未创建 AGENTS.md；在目录中新建 AGENTS.md 后，Susie 进入此工作区时将自动遵循其中的约定。`
         )
       } else {
         setConventionText('')
@@ -317,18 +303,14 @@ export function SettingsMountedFoldersTab({
       <>
         <h2 className="nf-sec-title">已挂载文件夹</h2>
         <p className="nf-sec-intro">
-          集中管理你主动挂载到 Susie 的本地创作与项目文件夹、工作区约定（AGENTS.md）与生效技能。
+          集中审查与管理你在对话中挂载到 Susie 的本机外部文件夹、访问权限、工作区约定（AGENTS.md）与生效技能。
         </p>
         <div className="nf-card">
           <div className="nf-card-row">
             <div className="nf-card-meta">
               <span className="nf-label">暂未挂载外部文件夹</span>
-              <span className="nf-desc">挂载本机文件夹后，可在作品库与伙伴对话中直接读写其中的 Markdown 文稿与素材，磁盘文件始终归你所有。</span>
+              <span className="nf-desc">在对话中挂载本机文件夹后，将集中显示于此管理权限与约定。</span>
             </div>
-            <button type="button" className="nf-btn-soft accent" onClick={onMountFolder}>
-              <FolderPlus size={13.5} />
-              <span>+ 添加文件夹</span>
-            </button>
           </div>
         </div>
       </>
@@ -400,11 +382,6 @@ export function SettingsMountedFoldersTab({
     } finally {
       setSyncingIndex(false)
     }
-  }
-
-  const handleSetDefaultSpace = () => {
-    if (!folder.spaceId || !isAvailable) return
-    noe.setDefaultSpace?.(folder.spaceId)
   }
 
   const handleSaveConvention = async () => {
@@ -566,15 +543,11 @@ export function SettingsMountedFoldersTab({
           </div>
 
           <p className="nf-sec-intro" style={{ margin: 0 }}>
-            独立管理此挂载文件夹的本机路径连接、工作区专属 AGENTS.md 创作约定与生效技能。
+            独立审查与管理此对话挂载文件夹的本机路径权限、工作区专属 AGENTS.md 约定与生效技能。
           </p>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <button type="button" className="nf-btn-soft" onClick={onMountFolder}>
-            <FolderPlus size={13} />
-            <span>+ 添加文件夹</span>
-          </button>
           <button
             type="button"
             className="nf-btn-soft danger"
@@ -629,21 +602,16 @@ export function SettingsMountedFoldersTab({
           <div className="nf-card-meta">
             <span className="nf-label">
               {folder.inSpaces
-                ? `作品库空间已接入${folder.stats?.total !== undefined ? ` · 共 ${folder.stats.total} 篇文稿` : ''}`
+                ? `对话工作区已索引${folder.stats?.total !== undefined ? ` · 共 ${folder.stats.total} 篇文稿` : ''}`
                 : '对话工作区目录'}
             </span>
             <span className="nf-desc">
               {folder.inSpaces
-                ? '该目录中的 Markdown 文稿与子文件夹已纳入作品库检索，伙伴也可在绑定该目录时直接协作读写。'
-                : '该目录已在伙伴对话中挂载为本地工作区；如需同时纳入作品库统一检索，可点击「+ 添加文件夹」选入同一路径。'}
+                ? '该目录已在伙伴对话中挂载并建立索引；可在此审查权限、编辑约定或随时解除挂载（不删磁盘文件）。'
+                : '该目录已在伙伴对话中挂载为本机工作区；可在此审查访问权限、查看工作区约定或随时解除挂载（绝不删除磁盘文件）。'}
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            {folder.inSpaces && isAvailable && !folder.isUserDefaultSpace && (
-              <button type="button" className="nf-btn-soft" onClick={handleSetDefaultSpace}>
-                设为默认归档目录
-              </button>
-            )}
             {folder.inSpaces && isAvailable && (
               <button
                 type="button"

@@ -558,12 +558,19 @@ export function PartnersWorkspaceView({
 
   return (
     <div className="nf-hub-layout">
-      <AnimatedColumn open={sidebarOpen} width={sidebarWidth} side="left" className="nf-hub-nav" ariaLabel="伙伴列表">
+      <AnimatedColumn
+        open={sidebarOpen}
+        width={sidebarWidth}
+        side="left"
+        className="nf-hub-nav"
+        ariaLabel="伙伴列表"
+        style={{ '--sidebar-w': `${sidebarWidth}px` } as React.CSSProperties}
+      >
         <SecondarySidebarShell
           title="伙伴"
           offline={!noe.connected}
           onToggleCollapse={onToggleSidebar}
-          collapseTitle="收起侧边栏"
+          collapseTitle="收起伙伴栏"
           search={{
             value: query,
             onChange: setQuery,
@@ -640,7 +647,7 @@ export function PartnersWorkspaceView({
             <header className="nf-insp-header">
               <div className="nf-insp-header-left">
                 {!sidebarOpen && (
-                  <button type="button" className="nf-icon-btn" title="展开侧边栏" onClick={onToggleSidebar}>
+                  <button type="button" className="nf-icon-btn" title="展开伙伴栏" aria-label="展开伙伴栏" onClick={onToggleSidebar}>
                     <PanelLeft size={16} />
                   </button>
                 )}
@@ -754,7 +761,7 @@ export function PartnersWorkspaceView({
             <header className="nf-insp-header">
               <div className="nf-insp-header-left">
                 {!sidebarOpen && (
-                  <button type="button" className="nf-icon-btn" title="展开侧边栏" onClick={onToggleSidebar}>
+                  <button type="button" className="nf-icon-btn" title="展开伙伴栏" aria-label="展开伙伴栏" onClick={onToggleSidebar}>
                     <PanelLeft size={16} />
                   </button>
                 )}

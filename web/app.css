@@ -112,7 +112,9 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 }
 body.mode-hub #sidebarHost,
 body.mode-hub #sideResizer,
-body.mode-hub #mainArea {
+body.mode-hub #mainArea,
+body.mode-gallery #sidebarHost,
+body.mode-gallery #sideResizer {
   display: none !important;
 }
 
@@ -160,6 +162,7 @@ body.sidebar-closed #mainArea {
 }
 
 /* Unified 3-Tier Hub Shell for Works / Corpus / Data (matches Partners & Extensions) */
+body.mode-gallery-hub #sidebarHost,
 body.mode-gallery-hub #sideResizer {
   display: none !important;
 }
@@ -172,6 +175,17 @@ body.mode-gallery-hub #mainArea {
 }
 body.mode-gallery-hub #mainArea #gallerySlot {
   background: var(--shell-bg, var(--sidebar-bg)) !important;
+}
+
+/* Keep all 7 secondary sidebars pixel-aligned & free of post-collapse margin bounce */
+.nf-hub-sheet,
+.nf-hub-layout.nf-gallery-hub > .gWrap {
+  transition: none;
+}
+.nf-hub-nav[data-nf-animating="1"] {
+  min-width: 0 !important;
+  overflow: hidden !important;
+  will-change: width, opacity;
 }
 
 
@@ -404,7 +418,7 @@ body.sidebar-closed:not(.mode-settings) #sideResizer.sliding::after {
 
 
 /* Motion 12 discrete column spring animation guard (cleared immediately on pointer drag or finish) */
-body.sidebar-closed:not(.mode-settings) #sidebarHost[data-nf-animating="1"],
+body.sidebar-closed:not(.mode-settings):not(.mode-hub):not(.mode-gallery):not(.mode-zen) #sidebarHost[data-nf-animating="1"],
 body.mode-chat.chat-collapsed:not(.right-collapsed) #centerHost[data-nf-animating="1"] {
   display: flex !important;
   min-width: 0 !important;

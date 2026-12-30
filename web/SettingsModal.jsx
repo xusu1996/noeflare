@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Search, Cpu, Palette, HardDrive, RefreshCw, Inbox, X, SlidersHorizontal, Info, Trash2,
-  Folder, FolderOpen, Plus,
+  Folder, FolderOpen,
 } from 'lucide-react'
 import { IconSettings, IconNoeSpark } from './AppIcon.jsx'
 import { desk as d } from './services/desk.js'
@@ -18,7 +18,6 @@ import { SettingsAboutTab } from './components/SettingsAboutTab.tsx'
 import {
   SettingsMountedFoldersTab,
   collectUserMountedFolders,
-  folderPathKey,
 } from './components/SettingsMountedFoldersTab.tsx'
 
 const TAB_GROUPS = [
@@ -65,6 +64,28 @@ function formatBytes(bytes) {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
+function deriveSusieHomePath(defaultSpacePath, corpusFolderPath) {
+  const clean = raw => String(raw || '').trim().replace(/[\\/]+$/, '')
+  const def = clean(defaultSpacePath)
+  if (def) {
+    return def.replace(/[\\/](作品|原料)$/i, '') || def
+  }
+  const corpus = clean(corpusFolderPath)
+  if (corpus) {
+    return corpus.replace(/[\\/]原料$/i, '') || corpus
+  }
+  return ''
+}
+
+function formatHomePathDisplay(rawPath) {
+  const s = String(rawPath || '').trim()
+  if (!s) return '~/Documents/Susie'
+  const norm = s.replace(/\\/g, '/')
+  const idx = norm.indexOf('/Documents/')
+  if (idx >= 0) return '~' + norm.slice(idx)
+  return s
+}
+
 const STORAGE_CATEGORIES = [
   ['corpusAndConfig', '原料与配置', 'corpus'],
   ['sessionsAndMedia', '会话与附图', 'sessions'],
@@ -76,6 +97,7 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
   const wbVer = useWorkbenchVersion()
   const [tab, setTab] = useState(() => resolveTabAlias(initialTab))
   const [builtInDefaultPath, setBuiltInDefaultPath] = useState('')
+  const [corpusFolderPath, setCorpusFolderPath] = useState('')
   const [mountRev, setMountRev] = useState(0)
   const mainRef = useRef(null)
 
@@ -149,12 +171,14 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
   const refreshStorageStats = useCallback(async () => {
     setStorageLoading(true)
     try {
-      const [res, sb] = await Promise.all([
+      const [res, sb, corpusInfo] = await Promise.all([
         d.call('storageStats').catch(() => null),
         noe.connected ? noe.request('sandbox.stats', {}).catch(() => null) : Promise.resolve(null),
+        noe.connected ? noe.request('corpus.storageInfo', {}).catch(() => null) : Promise.resolve(null),
       ])
       if (res && typeof res === 'object') setStorageStats(res)
       if (sb && typeof sb === 'object') setTempSandboxStats(sb)
+      if (corpusInfo?.folderPath) setCorpusFolderPath(String(corpusInfo.folderPath))
     } catch (e) {
       toast(e?.message || '读取存储统计失败')
     } finally {
@@ -304,6 +328,11 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
     d.call('hearthDefaultSpace').then(g => {
       if (g?.path) setBuiltInDefaultPath(String(g.path))
     }).catch(() => {})
+    if (noe.connected) {
+      noe.request('corpus.storageInfo', {}).then(info => {
+        if (info?.folderPath) setCorpusFolderPath(String(info.folderPath))
+      }).catch(() => {})
+    }
     const bumpMounts = () => setMountRev(v => v + 1)
     window.addEventListener('noe-settings', bumpMounts)
     window.addEventListener('space-mounted', bumpMounts)
@@ -313,6 +342,25 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
     }
   }, [])
 
+  const susieHomePath = useMemo(() => deriveSusieHomePath(
+    builtInDefaultPath || noe.getDefaultSpace?.()?.path || '',
+    corpusFolderPath,
+  ), [builtInDefaultPath, corpusFolderPath, wbVer])
+
+  const handleOpenSusieHome = useCallback(async () => {
+    const targetPath = susieHomePath
+    if (!targetPath) {
+      toast('请在 Susie 桌面应用中打开本地总空间')
+      return
+    }
+    try {
+      await d.call('openLocalPath', { path: targetPath, reveal: false })
+    } catch {
+      const ok = await d.call('revealPath', { path: targetPath }).catch(() => false)
+      if (!ok) toast('无法打开本地总空间目录')
+    }
+  }, [susieHomePath])
+
   const mountedFolders = useMemo(() => collectUserMountedFolders({
     spaces: noe.spaces,
     workspaces: noe.settings?.workspaces,
@@ -320,23 +368,6 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
     builtInDefaultPath,
     defaultSpace: noe.getDefaultSpace?.(),
   }), [wbVer, mountRev, builtInDefaultPath, noe.spaces, noe.settings?.workspaces])
-
-  const handleMountFolder = useCallback(async () => {
-    try {
-      if (!noe.connected) {
-        toast('Hearth 内核尚未连接')
-        return
-      }
-      const mounted = await noe.mountSpace?.()
-      setMountRev(v => v + 1)
-      if (mounted?.path) {
-        const key = folderPathKey(mounted.path, mounted.id)
-        if (key) setTab('mount:' + key)
-      }
-    } catch (e) {
-      toast(e?.message || '挂载文件夹失败')
-    }
-  }, [])
 
   const handleFolderUnmounted = useCallback((removedKey) => {
     setMountRev(v => v + 1)
@@ -356,7 +387,7 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
     }))
     .filter(g => g.items.length > 0)
 
-  const mountGroupMatchesQuery = !q || '已挂载文件夹 添加文件夹 挂载 项目 工作区 agents.md'.includes(q)
+  const mountGroupMatchesQuery = !q || '已挂载文件夹 挂载 项目 工作区 权限 约定 agents.md'.includes(q)
   const visibleMountedFolders = q
     ? mountedFolders.filter(f => `${f.name} ${f.path} 已挂载文件夹 项目 工作区 agents.md`.toLowerCase().includes(q))
     : mountedFolders
@@ -406,48 +437,20 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
 
             {showMountedGroup && (
               <div className="nf-settings-nav-group">
-                <div
-                  className="nf-settings-group-label"
-                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 4 }}
-                >
-                  <span>已挂载文件夹</span>
-                  <button
-                    type="button"
-                    title="添加本地文件夹"
-                    aria-label="添加文件夹"
-                    onClick={handleMountFolder}
-                    style={{
-                      width: 20,
-                      height: 20,
-                      padding: 0,
-                      borderRadius: 5,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 0,
-                    }}
-                  >
-                    <Plus size={12.5} />
-                  </button>
-                </div>
+                <div className="nf-settings-group-label">已挂载文件夹</div>
 
                 {mountedFolders.length === 0 ? (
-                  <>
-                    <div
-                      style={{
-                        padding: '2px 10px 4px',
-                        fontSize: 11.5,
-                        color: 'var(--faint)',
-                        lineHeight: 1.4,
-                      }}
-                    >
-                      暂未挂载外部文件夹
-                    </div>
-                    <button type="button" onClick={handleMountFolder}>
-                      <Plus size={14} />
-                      <span>添加文件夹</span>
-                    </button>
-                  </>
+                  <div
+                    style={{
+                      padding: '4px 10px 6px',
+                      fontSize: 11.5,
+                      color: 'var(--faint)',
+                      lineHeight: 1.5,
+                      whiteSpace: 'normal',
+                    }}
+                  >
+                    在对话中挂载本机文件夹后，将集中显示于此管理权限与约定。
+                  </div>
                 ) : (
                   visibleMountedFolders.map(item => {
                     const tabId = 'mount:' + item.key
@@ -501,7 +504,6 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
             {isMountTab && (
               <SettingsMountedFoldersTab
                 folder={activeMountedFolder}
-                onMountFolder={handleMountFolder}
                 onUnmounted={handleFolderUnmounted}
               />
             )}
@@ -706,6 +708,23 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
 
                   <h3 className="nf-group-label">存储位置</h3>
                   <div className="nf-card">
+                    <div className="nf-card-row">
+                      <div className="nf-card-meta">
+                        <span className="nf-label">Susie 本地总空间</span>
+                        <span className="nf-desc">
+                          <code>{formatHomePathDisplay(susieHomePath)}</code> · 统一存放 <code>原料/</code> 与 <code>作品/</code>（按需创建）
+                        </span>
+                      </div>
+                      <button
+                        className="nf-btn-soft"
+                        type="button"
+                        title={susieHomePath || '~/Documents/Susie'}
+                        onClick={handleOpenSusieHome}
+                      >
+                        <FolderOpen size={13} />
+                        <span>打开总空间</span>
+                      </button>
+                    </div>
                     <div className="nf-card-row">
                       <div className="nf-card-meta">
                         <span className="nf-label">本地数据目录{d.appInfo?.channel === 'test' ? '（隔离测试通道）' : ''}</span>

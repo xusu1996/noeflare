@@ -265,12 +265,6 @@ function shortenPathLabel(p) {
   return '…/' + parts.slice(-3).join('/')
 }
 
-function pathParentDir(p) {
-  const s = String(p || '').replace(/[\\/]+$/, '')
-  const idx = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'))
-  return idx > 0 ? s.slice(0, idx) : ''
-}
-
 function extractLocalFilePath(file) {
   if (!file) return ''
   if (typeof file.path === 'string' && file.path.trim()) return file.path.trim()
@@ -2760,7 +2754,6 @@ export function GalleryView({
   const [inspectState, setInspectState] = useState(null) // { q, refs }
   const [createDialog, setCreateDialog] = useState(null) // { mediaType } | null
   const [seriesDialog, setSeriesDialog] = useState(null) // { initialSeries } | null
-  const [corpusStorage, setCorpusStorage] = useState(null) // { folderPath, isDefault }
   const [workBindingsMap, setWorkBindingsMap] = useState({})
   const [selectMode, setSelectMode] = useState(false)
   const [selectedKeys, setSelectedKeys] = useState(() => new Set())
@@ -2773,26 +2766,15 @@ export function GalleryView({
   const refreshCorpusListFromKernel = useCallback(async () => {
     if (!noe.connected) return
     try {
-      const [listRes, infoRes] = await Promise.all([
-        noe.request('corpus.list', { limit: 1000 }).catch(() => null),
-        noe.request('corpus.storageInfo', {}).catch(() => null),
-      ])
+      const listRes = await noe.request('corpus.list', { limit: 1000 }).catch(() => null)
       if (Array.isArray(listRes?.items)) {
         window.noeflareApp?.corpus?.(listRes.items)
-      }
-      if (infoRes && typeof infoRes === 'object') {
-        setCorpusStorage(infoRes)
       }
     } catch {}
   }, [])
 
-  // Sync corpus storage info & live FSWatcher auto-ingested items
+  // Sync live FSWatcher auto-ingested corpus items
   useEffect(() => {
-    if (noe.connected) {
-      noe.request('corpus.storageInfo', {})
-        .then(res => { if (res && typeof res === 'object') setCorpusStorage(res) })
-        .catch(() => {})
-    }
     const onCorpusLoaded = () => { refreshCorpusListFromKernel() }
     window.addEventListener('corpus-loaded', onCorpusLoaded)
     return () => window.removeEventListener('corpus-loaded', onCorpusLoaded)
@@ -2835,8 +2817,6 @@ export function GalleryView({
     return [...map.entries()]
   }, [noe.spaces, works])
 
-  const defaultSpaceId = noe.getDefaultSpace?.()?.id || ''
-
   const allCorpusTags = useMemo(
     () => unique(quotes.flatMap(getCorpusTags)),
     [quotes]
@@ -2868,14 +2848,6 @@ export function GalleryView({
     for (const w of works) {
       const s = String(w.topic || '').trim()
       if (s) map.set(s, (map.get(s) || 0) + 1)
-    }
-    return map
-  }, [works])
-
-  const spaceWorkCounts = useMemo(() => {
-    const map = new Map()
-    for (const w of works) {
-      if (w.spaceId) map.set(w.spaceId, (map.get(w.spaceId) || 0) + 1)
     }
     return map
   }, [works])
@@ -3411,169 +3383,6 @@ export function GalleryView({
   )
   const heading = isCorpus ? '原料库' : '作品库'
 
-  const openCorpusFolderInOS = async () => {
-    const folderPath = corpusStorage?.folderPath || ''
-    if (!d.native || !folderPath) {
-      toast('请在 Susie 桌面应用中打开本地文件夹')
-      return
-    }
-    const revealed = await d.call('revealPath', { path: folderPath }).catch(() => false)
-    if (revealed) return
-    // Folder has not been lazily created on disk yet: open its existing parent home directory cleanly.
-    const parent = pathParentDir(folderPath)
-    if (parent) {
-      const parentOk = await d.call('revealPath', { path: parent }).catch(() => false)
-      if (parentOk) {
-        toast('原料目录将在首次存入媒体文件时按需创建，已打开上级总空间')
-        return
-      }
-    }
-    toast('当前目录尚未在磁盘创建（首次存入媒体或文件时自动生成）')
-  }
-
-  const handleManageCorpusFolder = e => {
-    const anchor = e.currentTarget
-    const folderPath = corpusStorage?.folderPath || '~/Documents/Susie/原料'
-    const isDefault = corpusStorage?.isDefault !== false
-    const items = [
-      '原料库本地位置',
-      {
-        label: `${shortenPathLabel(folderPath)}${isDefault ? '（默认）' : ''}`,
-        icon: 'folder',
-        checked: true,
-        onClick: () => run(openCorpusFolderInOS),
-      },
-      {
-        label: `在${fileManagerName}中打开`,
-        icon: 'folder-open',
-        onClick: () => run(openCorpusFolderInOS),
-      },
-      null,
-      {
-        label: '更改原料库位置…',
-        icon: 'folder-plus',
-        onClick: () => run(async () => {
-          if (!noe.connected) { toast('当前未连接 Hearth 内核'); return }
-          const picked = await d.call('hearthPick')
-          if (!picked?.path) return
-          const res = await noe.request('corpus.setFolder', { folderPath: picked.path })
-          setCorpusStorage(res)
-          await refreshCorpusListFromKernel()
-          toast(`原料库位置已更新为：${shortenPathLabel(res.folderPath)}`)
-        }),
-      },
-      ...(!isDefault ? [{
-        label: '恢复默认位置',
-        icon: 'rotate-ccw',
-        onClick: () => run(async () => {
-          if (!noe.connected) return
-          const res = await noe.request('corpus.setFolder', { folderPath: null })
-          setCorpusStorage(res)
-          await refreshCorpusListFromKernel()
-          toast('已恢复默认原料库位置')
-        }),
-      }] : []),
-    ]
-    openMenu(anchor, items, true)
-  }
-
-  const corpusFolderButtonLabel = useMemo(() => {
-    if (!corpusStorage?.folderPath) return '原料 (默认)'
-    if (corpusStorage.isDefault) return '原料 (默认)'
-    const segs = String(corpusStorage.folderPath).replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean)
-    return segs[segs.length - 1] || '自定义目录'
-  }, [corpusStorage])
-
-  const handleManageFolders = e => {
-    const anchor = e.currentTarget
-    const allSpaces = noe.connected ? (noe.spaces || []) : []
-    const defId = noe.getDefaultSpace?.()?.id || ''
-    const items = [
-      '作品库文件夹',
-      {
-        label: '全部文件夹',
-        icon: 'layers',
-        checked: !spaceFilter,
-        onClick: () => setSpaceFilter(''),
-      },
-      ...allSpaces.map(sp => ({
-        label: `${sp.name}${sp.id === defId ? '（默认交付）' : ''}${sp.available === false ? '（离线）' : ''}`,
-        icon: 'folder',
-        checked: spaceFilter === sp.id,
-        onClick: () => setSpaceFilter(sp.id),
-        children: [
-          { label: '仅筛选此文件夹', icon: 'search', onClick: () => setSpaceFilter(sp.id) },
-          ...(sp.available !== false && sp.id !== defId ? [{
-            label: '设为默认交付文件夹',
-            icon: 'check',
-            onClick: () => { noe.setDefaultSpace?.(sp.id); toast(`已设「${sp.name}」为默认交付文件夹`) },
-          }] : []),
-          {
-            label: '重命名…',
-            icon: 'pencil',
-            onClick: async () => {
-              const next = await dialog('重命名文件夹', null, '保存', sp.name)
-              if (next?.trim()) { await noe.request('space.rename', { spaceId: sp.id, name: next.trim() }); await noe.refresh() }
-            },
-          },
-          ...(sp.path ? [{ label: `在 ${fileManagerName} 中显示`, icon: 'folder-open', onClick: () => d.call('revealPath', { path: sp.path }) }] : []),
-          null,
-          {
-            label: '移除挂载（不删磁盘文件）',
-            icon: 'trash',
-            cls: 'danger',
-            onClick: async () => {
-              if (!await dialog('移除文件夹？', `将把「${sp.name}」从作品库列表中移除，磁盘文件完好保留。`, '移除')) return
-              await noe.request('space.unmount', { spaceId: sp.id })
-              if (spaceFilter === sp.id) setSpaceFilter('')
-              await noe.refresh()
-              toast('已移除文件夹')
-            },
-          },
-        ],
-      })),
-      null,
-      { label: '添加或新建本地文件夹…', icon: 'folder-plus', onClick: () => run(() => noe.mountSpace?.()) },
-    ]
-    openMenu(anchor, items, true)
-  }
-
-  const handleOpenSpaceItemMenu = (e, spaceId) => {
-    e.stopPropagation()
-    const sp = (noe.spaces || []).find(s => s.id === spaceId)
-    if (!sp) return
-    const defId = noe.getDefaultSpace?.()?.id || ''
-    openMenu(e.currentTarget, [
-      ...(sp.available !== false && sp.id !== defId ? [{
-        label: '设为默认交付文件夹',
-        icon: 'check',
-        onClick: () => { noe.setDefaultSpace?.(sp.id); toast(`已设「${sp.name}」为默认交付文件夹`) },
-      }] : []),
-      {
-        label: '重命名…',
-        icon: 'pencil',
-        onClick: async () => {
-          const next = await dialog('重命名文件夹', null, '保存', sp.name)
-          if (next?.trim()) { await noe.request('space.rename', { spaceId: sp.id, name: next.trim() }); await noe.refresh() }
-        },
-      },
-      ...(sp.path ? [{ label: `在 ${fileManagerName} 中显示`, icon: 'folder-open', onClick: () => d.call('revealPath', { path: sp.path }) }] : []),
-      null,
-      {
-        label: '移除挂载（不删磁盘文件）',
-        icon: 'trash',
-        cls: 'danger',
-        onClick: async () => {
-          if (!await dialog('移除文件夹？', `将把「${sp.name}」从作品库列表中移除，磁盘文件完好保留。`, '移除')) return
-          await noe.request('space.unmount', { spaceId: sp.id })
-          if (spaceFilter === sp.id) setSpaceFilter('')
-          await noe.refresh()
-          toast('已移除文件夹')
-        },
-      },
-    ], true)
-  }
-
   const selectedFolderName = spaceFilter
     ? (spaceOptions.find(([id]) => id === spaceFilter)?.[1] || '文件夹')
     : ''
@@ -3681,6 +3490,7 @@ export function GalleryView({
         onClick: () => setCreateDialog({ mediaType: mediaFilter !== 'all' ? mediaFilter : 'text' }),
       }}
       onToggleCollapse={onToggleSidebar}
+      collapseTitle={`收起原料栏 (${fmtShortcut('⌘\\')})`}
       search={
         (allCorpusTags.length > 0 || tagSearch)
           ? {
@@ -3689,18 +3499,6 @@ export function GalleryView({
               placeholder: '筛选标签…',
             }
           : null
-      }
-      footer={
-        <button
-          type="button"
-          className="nf-gnav-folder-foot"
-          onClick={handleManageCorpusFolder}
-          title={corpusStorage?.folderPath ? `原料库存储位置：${corpusStorage.folderPath}` : '管理原料库存储位置'}
-        >
-          <Folder size={13.5} />
-          <span className="nf-gnav-folder-foot-label">{corpusFolderButtonLabel}</span>
-          <ChevronDown size={12} className="nf-gnav-folder-foot-caret" />
-        </button>
       }
     >
       <div className="nf-gnav-scroll">
@@ -3764,6 +3562,7 @@ export function GalleryView({
         onClick: () => window.dispatchEvent(new CustomEvent('open-new-creation')),
       }}
       onToggleCollapse={onToggleSidebar}
+      collapseTitle={`收起作品栏 (${fmtShortcut('⌘\\')})`}
     >
       <div className="nf-gnav-scroll">
         <div className="nf-gnav-group">
@@ -3863,70 +3662,6 @@ export function GalleryView({
             <div className="nf-gnav-empty">暂无系列，点右上角 + 创建</div>
           )}
         </div>
-
-        <div className="nf-gnav-divider" />
-
-        <div className="nf-gnav-section">
-          <div className="nf-gnav-sec-head">
-            <span>文件夹</span>
-            <button
-              type="button"
-              className="nf-gnav-sec-add"
-              title="管理或挂载本地文件夹"
-              aria-label="管理或挂载本地文件夹"
-              onClick={handleManageFolders}
-            >
-              <Plus size={13} />
-            </button>
-          </div>
-          <div className="nf-gnav-list">
-            {spaceOptions.length > 0 ? (
-              spaceOptions.map(([sid, sname]) => {
-                const active = spaceFilter === sid
-                const isDef = sid === defaultSpaceId
-                const cnt = spaceWorkCounts.get(sid) || 0
-                return (
-                  <div key={sid} className={'nf-gnav-row nf-gnav-folder-row' + (active ? ' active' : '')}>
-                    <button
-                      type="button"
-                      className="nf-gnav-row-btn"
-                      onClick={() => setSpaceFilter(prev => (prev === sid ? '' : sid))}
-                      title={isDef ? `${sname}（默认空间）` : sname}
-                    >
-                      {active ? <FolderOpen size={13.5} className="nf-gnav-row-ico" /> : <Folder size={13.5} className="nf-gnav-row-ico" />}
-                      <span className="nf-gnav-label">{sname}</span>
-                      {isDef && <span className="nf-gnav-badge">默认</span>}
-                      <span className="nf-gnav-count">{cnt}</span>
-                    </button>
-                    {noe.connected && (
-                      <div className="nf-gnav-row-acts">
-                        <button
-                          type="button"
-                          className="nf-gnav-mini-btn"
-                          title="管理文件夹"
-                          aria-label={`管理文件夹 ${sname}`}
-                          onClick={e => handleOpenSpaceItemMenu(e, sid)}
-                        >
-                          <Ellipsis size={12.5} />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )
-              })
-            ) : (
-              <button
-                type="button"
-                className={'nf-gnav-item' + (!spaceFilter ? ' active' : '')}
-                onClick={() => setSpaceFilter('')}
-              >
-                <Folder size={13.5} />
-                <span className="nf-gnav-label">默认空间</span>
-                <span className="nf-gnav-count">{works.length}</span>
-              </button>
-            )}
-          </div>
-        </div>
       </div>
     </SecondarySidebarShell>
   )
@@ -3947,7 +3682,13 @@ export function GalleryView({
       <div className="gWrap">
         {!sidebarOpen && (
           <header className="nf-pane-head nf-gallery-head" aria-label={`${heading}顶栏`}>
-            <button type="button" className="nf-icon-btn" title={`展开侧边栏 (${fmtShortcut('⌘\\')})`} onClick={onToggleSidebar}>
+            <button
+              type="button"
+              className="nf-icon-btn"
+              title={`展开${isCorpus ? '原料栏' : '作品栏'} (${fmtShortcut('⌘\\')})`}
+              aria-label={`展开${isCorpus ? '原料栏' : '作品栏'}`}
+              onClick={onToggleSidebar}
+            >
               <PanelLeft size={16} />
             </button>
             <span className="nf-gallery-head-title">{heading}</span>
