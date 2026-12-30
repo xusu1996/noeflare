@@ -71,6 +71,7 @@ export type SessionEventBody =
   | {type: 'compaction', summary: string, uptoSeq: number}
   | {type: 'session.meta', engineId?: EngineId, engineSessionRef?: string, workspaceMode?: 'sandbox' | 'mounted', mountedPath?: string | null, extraDirs?: string[]}
   | {type: 'session.pin', pinned: boolean}
+  | {type: 'task.receipt', taskId: string, runId: string, taskSessionId: string, taskSpaceId: string, partnerId: string, partnerName: string, engineId: EngineId, title: string, status: 'done' | 'error' | 'cancelled', summary: string}
 
 export type SessionEvent = SessionEventBody & {seq: number, ts: number}
 
@@ -578,6 +579,10 @@ export class Sessions extends Service {
           }
           out.push({role: 'tool', tool_call_id: e.callId, content})
           if (!open.size) { open = null; flushBatchImages() }
+        }
+      } else if (e.type === 'task.receipt') {
+        if (!open) {
+          out.push({role: 'user', content: `[后台工单回执 · ${e.partnerName} (${e.status})] 《${e.title}》：${e.summary}`})
         }
       }
     }

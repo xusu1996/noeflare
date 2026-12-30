@@ -20,8 +20,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = join(__dirname, '..')
 
 // CRITICAL: Set app identity & userData BEFORE computing DEFAULT_DATA_DIR or requesting single-instance lock
-// so `noeflaretest` never shares lock or userData with installed formal `NoefLare.app`!
-app.setName(CHANNEL_INFO.appName)
+// so dev/test channel never shares lock or userData with installed formal `Susie.app`!
+app.setName(CHANNEL_INFO.channel !== 'release' ? 'Susie Dev' : CHANNEL_INFO.appName)
 if (process.platform === 'win32') {
   app.setAppUserModelId(CHANNEL_INFO.appId)
 }
@@ -2595,6 +2595,9 @@ function ensureUpdater() {
 app.whenReady().then(() => {
   seedIfNeeded()
   setDockIconState('rest')
+  if (CHANNEL_INFO.channel !== 'release' && process.platform === 'darwin') {
+    app.dock?.setBadge('DEV')
+  }
   registerLocalPreviewProtocol()
   app.on('web-contents-created', (_event, wc) => {
     if (wc.getType() === 'webview') {
