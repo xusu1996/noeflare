@@ -1,7 +1,5 @@
 import React from 'react'
 import { FileText } from 'lucide-react'
-import { IconWorks } from '../AppIcon.jsx'
-import { GalleryView } from '../GalleryView.jsx'
 import { dialog } from '../ui.js'
 import { fileManagerName, fmtShortcut } from '../platform.js'
 import { workCategoryOf } from '../corpus-utils.js'
@@ -10,18 +8,12 @@ import { getPluginHost } from '../workbench/plugin-host.js'
 
 registerUIPlugin({
   id: 'ui-plugin-writing-studio',
-  name: '作品库与写作台',
-  description: '注册作品库导航与总览、文稿标签策略、统一文稿上下文菜单与编辑器辅助工具。',
-  slots: ['sidebar.nav', 'canvas.tab', 'full.view', 'chat.trace', 'work.menu', 'editor.tool'],
+  name: '写作台与文稿工具',
+  description: '注册文稿画布标签、统一文稿上下文菜单与编辑器辅助工具。',
+  slots: ['canvas.tab', 'chat.trace', 'work.menu', 'editor.tool'],
   kernelPlugins: ['plugin-workspace-works'],
-  nav: [
-    { id: 'works', label: '作品库', order: 15, icon: IconWorks, mode: 'works', matchModes: ['works'], countKey: 'articles' },
-  ],
   canvasTabs: [
     { type: 'work', label: '未命名文稿', icon: FileText, supportsCorpusDrawer: true },
-  ],
-  fullViews: [
-    { mode: 'works', component: GalleryView },
   ],
   workMenus: [
     {
@@ -263,6 +255,6 @@ registerUIPlugin({
   ],
   commands: [
     { id: 'work.create', label: '新创作（选择媒介）', shortcut: fmtShortcut('⌘N'), onRun: wb => wb.openNewCreation?.() },
-    { id: 'mode.works', label: '打开作品库', onRun: wb => wb.setMode?.('works') },
+    { id: 'mode.memory', label: '打开记忆流', onRun: wb => wb.setMode?.('memory') },
   ],
 })

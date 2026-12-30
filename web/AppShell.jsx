@@ -27,6 +27,7 @@ import { normalizeVersionTag } from './workbench/changelog.js'
 import { InboxPane } from './components/InboxPane.tsx'
 import { PartnersWorkspaceView } from './components/PartnersWorkspaceView.tsx'
 import { ExtensionsWorkspaceView } from './components/ExtensionsWorkspaceView.tsx'
+import { MemoryStreamView } from './components/MemoryStreamView.tsx'
 import { LayoutGrid, PanelLeft, ChevronRight, ChevronLeft, X, Maximize2, Minimize2 } from 'lucide-react'
 import { NewCreationModal } from './components/NewCreationModal.tsx'
 import { WorkSpaceOverview, DerivePageModal, CompleteGroupModal } from './components/WorkSpaceOverview.tsx'
@@ -56,6 +57,7 @@ import { loadPinned, savePinned } from './workbench-state.js'
 import { useWorkbenchShortcuts } from './useWorkbenchShortcuts.js'
 
 const DEFAULT_PARTNER_TABS = []
+const normalizeMode = m => (m === 'works' || m === 'corpus' ? 'memory' : (m || 'partner'))
 
 export function AppShell() {
   const noeConnected = useWorkbenchSelector(() => !!noe.connected)
@@ -66,8 +68,18 @@ export function AppShell() {
   const activeAccountId = activeAccount?.id || ''
 
   const [sidebarOpen, setSidebarOpen] = useState(d.layout?.sidebarOpen !== false)
-  // Cold boot lands directly on Coordinator Partner `Susie` full-screen view
-  const [mode, setMode] = useState('partner') // 'partner' | 'work' | 'works' | 'corpus' | 'data' | 'roster' | 'extensions' | 'automation'
+  // Cold boot lands directly on Coordinator Partner `Susie` full-screen view (with legacy works/corpus redirect -> memory)
+  const [mode, setModeRaw] = useState(() => {
+    const saved = d.layout?.mode
+    if (saved === 'works' || saved === 'corpus') return 'memory'
+    return 'partner'
+  }) // 'partner' | 'work' | 'memory' | 'data' | 'roster' | 'extensions' | 'automation'
+  const setMode = useCallback(next => {
+    setModeRaw(prev => {
+      const resolved = typeof next === 'function' ? next(prev) : next
+      return normalizeMode(resolved)
+    })
+  }, [])
   const [activePartnerId, setActivePartnerId] = useState('noe')
   const [activePartnerSessionMap, setActivePartnerSessionMap] = useState({})
   const [workArtifactModal, setWorkArtifactModal] = useState(null)
@@ -298,8 +310,8 @@ export function AppShell() {
 
   useLayoutEffect(() => {
     const isPartner = mode === 'partner'
-    const isGallery = mode === 'works' || mode === 'corpus' || mode === 'automation' || mode === 'data'
-    const isGalleryHub = mode === 'works' || mode === 'corpus' || mode === 'data'
+    const isGallery = mode === 'memory' || mode === 'works' || mode === 'corpus' || mode === 'automation' || mode === 'data'
+    const isGalleryHub = mode === 'memory' || mode === 'works' || mode === 'corpus' || mode === 'data'
     const isWork = mode === 'work'
     const isHub = mode === 'roster' || mode === 'extensions'
     const isZen = isWork && zenMode && !!activeWork.workId
@@ -711,8 +723,24 @@ export function AppShell() {
 
   const openWorksGallery = useCallback((spaceFilterId = '') => {
     setWorksSpaceFilter(spaceFilterId || '')
-    setMode('works')
-  }, [])
+    setMode('memory')
+  }, [setMode])
+
+  const handleOpenMemoryOnDesk = useCallback(async (blockId) => {
+    if (!blockId) return
+    if (!noe.connected) {
+      toast('内核尚未连接，暂时无法在案头打开')
+      return
+    }
+    try {
+      const res = await noe.request('memory.block.openOnDesk', { blockId })
+      if (res?.workId) {
+        openWorkPage(res.spaceId || WORKBENCH_SPACE_ID, res.workId, res.title || '未命名文稿')
+      }
+    } catch (e) {
+      toast(e?.message || '打开记忆块到案头失败')
+    }
+  }, [openWorkPage])
 
   const openNewCreation = useCallback(() => {
     setNewCreationOpen(true)
@@ -1113,7 +1141,7 @@ export function AppShell() {
           if (modeRef.current === 'work') {
             setCorpusOpen(true)
             requestAnimationFrame(() => window.dispatchEvent(new Event('focus-corpus-search')))
-          } else setMode('corpus')
+          } else setMode('memory')
         },
         searchSessions: () => {
           setSidebarOpen(true)
@@ -1222,36 +1250,21 @@ export function AppShell() {
   const showFloatComposer = mode === 'work' && !!activeWork.workId && !overviewOpen && !zenMode && !sessionSheetOpen && !floatBarHidden
 
   const galleryContent = (() => {
-    const fv = getFullView(mode)
-    if (!fv) return null
-    const ViewComp = fv.component
-    if (mode === 'works' || mode === 'corpus') {
+    if (mode === 'memory' || mode === 'works' || mode === 'corpus') {
       return (
-        <ErrorBoundary name="作品库与原料库">
-          <ViewComp
-            mode={mode}
+        <ErrorBoundary name="记忆流">
+          <MemoryStreamView
             sidebarOpen={sidebarOpen}
             sidebarWidth={sideW}
             onToggleSidebar={() => setSidebarOpen(v => !v)}
-            externalSpaceFilter={mode === 'works' ? worksSpaceFilter : ''}
-            openSpaceCount={activeWork.workId ? 1 : 0}
-            onResumeSpaceEditor={() => { if (activeWork.workId) setMode('work') }}
-            onCreateWork={(kind, opts) => run(() => createWorkPage(kind, opts || {}))}
-            onLeaveGallery={() => { if (activeWork.workId) setMode('work'); else setMode('partner') }}
-            onOpenWork={x => {
-              const targetSid = x.hlink?.spaceId || x.spaceId || currentSpaceId
-              const wid = x.hlink?.id || x.id
-              openPreviewWork(targetSid, wid, x.title || '未命名作品', x.spaceName || '')
-            }}
-            onPreviewWork={x => {
-              const targetSid = x.hlink?.spaceId || x.spaceId || currentSpaceId
-              const wid = x.hlink?.id || x.id
-              openPreviewWork(targetSid, wid, x.title || '未命名作品', x.spaceName || '')
-            }}
+            onOpenOnDesk={handleOpenMemoryOnDesk}
           />
         </ErrorBoundary>
       )
     }
+    const fv = getFullView(mode)
+    if (!fv) return null
+    const ViewComp = fv.component
     return (
       <ErrorBoundary name={fv.pluginId || mode}>
         <ViewComp
@@ -1275,8 +1288,8 @@ export function AppShell() {
     }
     const onFilterSeriesEvt = () => {
       setWorksSpaceFilter('')
-      if (modeRef.current !== 'works') {
-        setMode('works')
+      if (modeRef.current !== 'memory') {
+        setMode('memory')
       }
     }
     window.addEventListener('open-new-creation', onOpenNewCreationEvt)
@@ -1384,7 +1397,7 @@ export function AppShell() {
 
         <div id="mainArea">
               <div id="stageBody">
-                <section id="gallerySlot" aria-label="作品库、原料库、数据与自动化">
+                <section id="gallerySlot" aria-label="记忆流、数据与自动化">
                   {galleryContent}
                 </section>
 

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import {
-  MessageSquare, PenLine, FileText, Quote, BarChart3, Clock, Users, Puzzle, MoreHorizontal,
+  MessageSquare, PenLine, Layers, BarChart3, Clock, Users, Puzzle, MoreHorizontal,
   Pin, RotateCcw, Download
 } from 'lucide-react'
 import { desk as d } from '../services/desk.js'
@@ -20,8 +20,8 @@ export interface LeftPrimaryRailProps {
   onOpenReleaseNotes?: () => void
 }
 
-const RAIL_SCHEMA_VERSION = 3
-const DEFAULT_PINNED = ['partner', 'work', 'corpus', 'works', 'data', 'roster', 'extensions']
+const RAIL_SCHEMA_VERSION = 4
+const DEFAULT_PINNED = ['partner', 'work', 'memory', 'data', 'roster', 'extensions']
 
 type RailGroupId = 'workspace' | 'assets' | 'system'
 
@@ -36,9 +36,8 @@ const ALL_MODULES: RailModuleSpec[] = [
   // Group 1: Dynamic Workspaces (Dialogue <-> Creation Studio)
   { id: 'partner', label: '对话', group: 'workspace', icon: MessageSquare },
   { id: 'work', label: '创作台', group: 'workspace', icon: PenLine },
-  // Group 2: Static Asset Vaults (Input Materials -> Output Portfolio -> Channel Data)
-  { id: 'corpus', label: '原料', group: 'assets', icon: Quote },
-  { id: 'works', label: '作品', group: 'assets', icon: FileText },
+  // Group 2: Static Asset Vaults (Unified Memory Stream -> Channel Data)
+  { id: 'memory', label: '记忆流', group: 'assets', icon: Layers },
   { id: 'data', label: '数据', group: 'assets', icon: BarChart3 },
   // Group 3: Team & Capability Infrastructure
   { id: 'roster', label: '伙伴', group: 'system', icon: Users },
@@ -46,24 +45,34 @@ const ALL_MODULES: RailModuleSpec[] = [
   { id: 'automation', label: '自动化', group: 'system', icon: Clock },
 ]
 
-function migrateSchema2Pins(saved: string[]): string[] {
+function migrateRailPins(saved: string[]): string[] {
   const validIds = new Set(ALL_MODULES.map(m => m.id))
   const assetIds = new Set(ALL_MODULES.filter(m => m.group === 'assets').map(m => m.id))
   const next: string[] = []
   for (const raw of saved) {
-    const id = String(raw || '')
-    if (!validIds.has(id) || next.includes(id)) continue
-    next.push(id)
+    const rawId = String(raw || '')
+    const mappedId = (rawId === 'corpus' || rawId === 'works') ? 'memory' : rawId
+    if (!validIds.has(mappedId) || next.includes(mappedId)) continue
+    next.push(mappedId)
   }
   if (!next.includes('partner')) next.unshift('partner')
   if (!next.includes('work')) {
     const pIdx = next.indexOf('partner')
     next.splice(pIdx + 1, 0, 'work')
   }
+  if (!next.includes('memory')) {
+    const dataIdx = next.indexOf('data')
+    if (dataIdx >= 0) {
+      next.splice(dataIdx, 0, 'memory')
+    } else {
+      const workIdx = next.indexOf('work')
+      next.splice((workIdx >= 0 ? workIdx : 1) + 1, 0, 'memory')
+    }
+  }
   if (!next.includes('data')) {
-    const worksIdx = next.indexOf('works')
-    if (worksIdx >= 0) {
-      next.splice(worksIdx + 1, 0, 'data')
+    const memIdx = next.indexOf('memory')
+    if (memIdx >= 0) {
+      next.splice(memIdx + 1, 0, 'data')
     } else {
       let lastAssetIdx = -1
       for (let i = 0; i < next.length; i++) {
@@ -85,8 +94,7 @@ const GROUP_ORDER: RailGroupId[] = ['workspace', 'assets', 'system']
 const SIDEBAR_MODULE_LABELS: Record<string, string> = {
   partner: '对话栏',
   work: '案头栏',
-  corpus: '原料栏',
-  works: '作品栏',
+  memory: '记忆栏',
   data: '数据栏',
   roster: '伙伴栏',
   extensions: '插件栏',
@@ -102,15 +110,15 @@ export function LeftPrimaryRail({
   useWorkbenchVersion()
   const [updateModalOpen, setUpdateModalOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
-  const [worksPulsing, setWorksPulsing] = useState(false)
+  const [memoryPulsing, setMemoryPulsing] = useState(false)
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => {
     const saved = (d.layout as any)?.pinnedRailIds
     const schema = Number((d.layout as any)?.pinnedRailSchema || 0)
     if (schema >= RAIL_SCHEMA_VERSION && Array.isArray(saved) && saved.length > 0) {
       return saved
     }
-    if (schema === 2 && Array.isArray(saved) && saved.length > 0) {
-      return migrateSchema2Pins(saved)
+    if (schema < RAIL_SCHEMA_VERSION && Array.isArray(saved) && saved.length > 0) {
+      return migrateRailPins(saved)
     }
     return DEFAULT_PINNED
   })
@@ -118,8 +126,10 @@ export function LeftPrimaryRail({
   useEffect(() => {
     const saved = (d.layout as any)?.pinnedRailIds
     const schema = Number((d.layout as any)?.pinnedRailSchema || 0)
-    if (schema === 2 && Array.isArray(saved) && saved.length > 0) {
-      const migrated = migrateSchema2Pins(saved)
+    if (schema < RAIL_SCHEMA_VERSION) {
+      const migrated = Array.isArray(saved) && saved.length > 0
+        ? migrateRailPins(saved)
+        : DEFAULT_PINNED
       setPinnedIds(migrated)
       try {
         (d as any).remember?.({ pinnedRailIds: migrated, pinnedRailSchema: RAIL_SCHEMA_VERSION })
@@ -130,9 +140,9 @@ export function LeftPrimaryRail({
   useEffect(() => {
     let timer = 0
     const onWorkCompleted = () => {
-      setWorksPulsing(true)
+      setMemoryPulsing(true)
       window.clearTimeout(timer)
-      timer = window.setTimeout(() => setWorksPulsing(false), 1200)
+      timer = window.setTimeout(() => setMemoryPulsing(false), 1200)
     }
     window.addEventListener('work-completed', onWorkCompleted)
     return () => {
@@ -203,7 +213,7 @@ export function LeftPrimaryRail({
                   className={
                     'nf-rail-btn'
                     + (isActive ? ' active' : '')
-                    + (mod.id === 'works' && worksPulsing ? ' is-pulse' : '')
+                    + (mod.id === 'memory' && memoryPulsing ? ' is-pulse' : '')
                   }
                   title={toggleTitle}
                   aria-label={mod.label}

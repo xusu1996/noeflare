@@ -2,14 +2,14 @@
  * Lightweight `@` Memory Mention Popover for TipTap Editor (web/components/EditorMemoryMention.tsx)
  *
  * Triggered when typing `@` at line start or after whitespace in `web/editor.js`.
- * Queries `memory.stream.search` first (for Wave 2 seamless upgrade) and falls back
- * smoothly to `corpus.search` or local `d.corpus` recent items.
+ * Queries `memory.stream.search` as the canonical primary source (empty query returns latest blocks)
+ * and falls back smoothly to local `d.corpus` only when `memory.stream.search` is unavailable.
  *
  * Strict invariant: selecting a memory inserts pure plain text / clean Markdown ONLY —
  * never `corpusMark` (`data-qid`) and never `[@q-xxxx]` verification tokens.
  */
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Brain, CornerDownLeft, Loader2 } from 'lucide-react'
+import { Brain, CornerDownLeft, Image as ImageIcon, Layers, Loader2 } from 'lucide-react'
 import { noe } from '../hearth.js'
 import { desk as d } from '../services/desk.js'
 
@@ -19,7 +19,9 @@ export interface MemoryMentionItem {
   text: string
   preview: string
   source?: string
-  kind?: string
+  blockKind?: 'note' | 'media' | 'doc' | 'composite' | string
+  mediaCount?: number
+  childrenCount?: number
   tags?: string[]
 }
 
@@ -77,26 +79,86 @@ function stripLegacyCiteTokens(raw: string): string {
     .trim()
 }
 
+const BLOCK_KIND_LABELS: Record<string, string> = {
+  note: '随手记',
+  media: '媒体',
+  doc: '长文',
+  composite: '组合卡',
+}
+
+function formatMediaFallback(media: any[]): string {
+  const lines: string[] = []
+  for (const m of media) {
+    if (!m || typeof m !== 'object') continue
+    const alt = String(m.fileName || m.relPath || '媒体附件').trim()
+    const url = String(m.externalUrl || '').trim()
+    if (url && (m.mediaType === 'image' || /^image\//i.test(String(m.mime || '')))) {
+      lines.push(`![${alt}](${url})`)
+    } else if (url) {
+      lines.push(`[${alt}](${url})`)
+    } else if (alt) {
+      lines.push(alt)
+    }
+  }
+  return lines.join('\n')
+}
+
 function normalizeMemoryItem(raw: any, index: number): MemoryMentionItem | null {
   if (!raw || typeof raw !== 'object') return null
-  const primaryText = stripLegacyCiteTokens(
-    raw.content ?? raw.text ?? raw.body ?? raw.summary ?? raw.note ?? '',
-  )
-  if (!primaryText) return null
   const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : undefined
-  const preview = primaryText.replace(/\s+/g, ' ').slice(0, 140)
-  const sourceRaw = raw.source || raw.origin || raw.channel || ''
+  const mediaList = Array.isArray(raw.media) ? raw.media.filter(Boolean) : []
+  const childrenList = Array.isArray(raw.children) ? raw.children.filter(Boolean) : []
+  const childrenIds = Array.isArray(raw.childrenIds) ? raw.childrenIds.filter(Boolean) : []
+  const childrenCount = childrenIds.length || childrenList.length || 0
+
+  let primaryText = stripLegacyCiteTokens(
+    raw.body ?? raw.content ?? raw.text ?? raw.bodyPreview ?? raw.summary ?? raw.note ?? '',
+  )
+  if (!primaryText && childrenList.length > 0) {
+    primaryText = childrenList
+      .map((child: any) =>
+        stripLegacyCiteTokens(child?.body ?? child?.bodyPreview ?? child?.title ?? ''),
+      )
+      .filter(Boolean)
+      .join('\n\n')
+  }
+  if (!primaryText && title) {
+    primaryText = stripLegacyCiteTokens(title)
+  }
+  if (!primaryText && mediaList.length > 0) {
+    primaryText = stripLegacyCiteTokens(formatMediaFallback(mediaList))
+  }
+  if (!primaryText) return null
+
+  const rawPreview = stripLegacyCiteTokens(raw.bodyPreview ?? '') || primaryText
+  const preview = rawPreview.replace(/\s+/g, ' ').slice(0, 140)
+  const sourceMeta = raw.sourceMeta && typeof raw.sourceMeta === 'object' ? raw.sourceMeta : {}
+  const sourceRaw =
+    sourceMeta.source ||
+    sourceMeta.origin ||
+    sourceMeta.channel ||
+    raw.source ||
+    raw.origin ||
+    raw.channel ||
+    ''
   const source = sourceRaw === '屏幕摘录' ? '屏幕捕捉' : String(sourceRaw || '').trim() || undefined
   const tags = Array.isArray(raw.tags)
     ? raw.tags.map((t: any) => String(t || '').trim()).filter(Boolean).slice(0, 4)
     : undefined
+  const blockKind =
+    typeof raw.blockKind === 'string' && raw.blockKind
+      ? raw.blockKind
+      : (typeof raw.kind === 'string' ? raw.kind : (typeof raw.sourceType === 'string' ? raw.sourceType : undefined))
+
   return {
     id: String(raw.id || raw.qid || `mem-${index}`),
     title,
     text: primaryText,
     preview,
     source,
-    kind: typeof raw.kind === 'string' ? raw.kind : (typeof raw.sourceType === 'string' ? raw.sourceType : undefined),
+    blockKind,
+    mediaCount: mediaList.length > 0 ? mediaList.length : undefined,
+    childrenCount: childrenCount > 0 ? childrenCount : undefined,
     tags,
   }
 }
@@ -117,6 +179,8 @@ function searchLocalCorpus(query: string): MemoryMentionItem[] {
         .filter((item: any) => {
           const hay = [
             item?.title,
+            item?.body,
+            item?.bodyPreview,
             item?.text,
             item?.note,
             item?.source,
@@ -127,7 +191,7 @@ function searchLocalCorpus(query: string): MemoryMentionItem[] {
             .toLowerCase()
           return hay.includes(q)
         })
-        .slice(0, 12)
+        .slice(0, 15)
     : list.slice(0, 15)
   return filtered
     .map((item: any, idx: number) => normalizeMemoryItem(item, idx))
@@ -142,34 +206,17 @@ async function runMemoryFetch(query: string, seq: number): Promise<void> {
   let items: MemoryMentionItem[] | null = null
 
   if (noe.connected) {
-    // 1. Primary path: Wave 2 memory.stream.search (seamless auto-switch once backend ready)
+    // Primary path: Wave 2 memory.stream.search (empty query returns latest blocks)
     try {
-      const res = await noe.request('memory.stream.search', { query: trimmed, limit: 12 })
+      const res = await noe.request('memory.stream.search', { query: trimmed, limit: 15 })
       if (seq !== fetchSeq || !state.open) return
       const rows = extractResultArray(res)
       items = rows
         .map((r, i) => normalizeMemoryItem(r, i))
         .filter((x): x is MemoryMentionItem => x !== null)
     } catch {
-      // Smooth fallback when memory.stream.search is unavailable
-    }
-
-    // 2. Fallback path: corpus.search (when query present) or local d.corpus (recent 15 when empty)
-    if (items === null) {
-      if (trimmed) {
-        try {
-          const res = await noe.request('corpus.search', { query: trimmed, limit: 12 })
-          if (seq !== fetchSeq || !state.open) return
-          const rows = extractResultArray(res)
-          items = rows
-            .map((r, i) => normalizeMemoryItem(r, i))
-            .filter((x): x is MemoryMentionItem => x !== null)
-        } catch {
-          items = searchLocalCorpus(trimmed)
-        }
-      } else {
-        items = searchLocalCorpus('')
-      }
+      // Fallback to local d.corpus only when memory.stream.search is unavailable
+      items = searchLocalCorpus(trimmed)
     }
   } else {
     items = searchLocalCorpus(trimmed)
@@ -192,20 +239,20 @@ function scheduleFetch(query: string, immediate: boolean): void {
     fetchTimer = null
   }
   const seq = ++fetchSeq
-  const localPreview = searchLocalCorpus(query)
-  state = {
-    ...state,
-    items: localPreview,
-    loading: !!noe.connected,
-    activeIndex: 0,
-  }
-  emit()
 
   if (!noe.connected) {
+    const localPreview = searchLocalCorpus(query)
     state = { ...state, items: localPreview, loading: false, activeIndex: 0 }
     emit()
     return
   }
+
+  state = {
+    ...state,
+    loading: true,
+    activeIndex: 0,
+  }
+  emit()
 
   if (immediate) {
     void runMemoryFetch(query, seq)
@@ -482,7 +529,7 @@ export function EditorMemoryMention() {
                 >
                   {item.preview}
                 </span>
-                {(item.source || (item.tags && item.tags.length > 0)) && (
+                {(item.blockKind || item.mediaCount || item.childrenCount || item.source || (item.tags && item.tags.length > 0)) && (
                   <span
                     style={{
                       display: 'inline-flex',
@@ -494,6 +541,31 @@ export function EditorMemoryMention() {
                       overflow: 'hidden',
                     }}
                   >
+                    {item.blockKind && BLOCK_KIND_LABELS[item.blockKind] && (
+                      <span
+                        style={{
+                          whiteSpace: 'nowrap',
+                          padding: '0 5px',
+                          borderRadius: 4,
+                          background: 'var(--line-soft)',
+                          color: 'var(--muted)',
+                        }}
+                      >
+                        {BLOCK_KIND_LABELS[item.blockKind]}
+                      </span>
+                    )}
+                    {item.childrenCount ? (
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}>
+                        <Layers size={10} />
+                        {item.childrenCount} 块
+                      </span>
+                    ) : null}
+                    {item.mediaCount ? (
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}>
+                        <ImageIcon size={10} />
+                        {item.mediaCount}
+                      </span>
+                    ) : null}
                     {item.source && <span style={{ whiteSpace: 'nowrap' }}>{item.source}</span>}
                     {item.tags && item.tags.length > 0 && (
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
