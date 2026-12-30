@@ -12,12 +12,47 @@ import { useWorkbenchVersion } from './workbench/store.js'
 import { dialog, openMenu, run, toast } from './ui.js'
 import { fmtShortcut } from './platform.js'
 import {
+  store as noeStore,
   subscribe as subscribeNoe,
   readVersion as readNoeVersion,
   isSessionBusy,
 } from './noe-store.js'
 
 const useNoeVersion = () => useSyncExternalStore(subscribeNoe, readNoeVersion)
+
+const ENGINE_SHORT_NAMES = {
+  'hearth-native': 'Hearth',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+  'deepseek-harness': 'DeepSeek Harness',
+}
+
+function partnerEngineLabel(p) {
+  const id = p?.engineId || 'hearth-native'
+  return ENGINE_SHORT_NAMES[id] || id
+}
+
+function partnerWorkspaceName(p) {
+  const raw = String(p?.defaultWorkspace || '').trim().replace(/[\\/]+$/, '')
+  if (!raw) return ''
+  return raw.split(/[\\/]/).filter(Boolean).pop() || ''
+}
+
+function formatPartnerSubtitle(p) {
+  const engine = partnerEngineLabel(p)
+  const wsName = partnerWorkspaceName(p)
+  const secondary = wsName || p?.role || p?.lastPreview || '常驻伙伴'
+  return `${engine} · ${secondary}`
+}
+
+function formatPartnerTitle(p) {
+  const engine = partnerEngineLabel(p)
+  const wsPath = String(p?.defaultWorkspace || '').trim()
+  const parts = [engine]
+  if (wsPath) parts.push(`工作区 ${wsPath}`)
+  if (p?.role) parts.push(p.role)
+  return parts.join(' · ')
+}
 
 function shortRelTime(ms) {
   if (!ms) return ''
@@ -136,6 +171,8 @@ export function Sidebar({
     return partners.filter(p =>
       String(p.name || '').toLowerCase().includes(qLower)
       || String(p.role || '').toLowerCase().includes(qLower)
+      || partnerEngineLabel(p).toLowerCase().includes(qLower)
+      || String(p.defaultWorkspace || '').toLowerCase().includes(qLower)
     )
   }, [partners, qLower])
 
@@ -507,7 +544,14 @@ export function Sidebar({
   const isPartnerRunning = p => {
     const pSid = p.spaceId || `partner:${p.id}`
     const rows = noe.partnerSessionsByPartner?.[p.id] || []
-    return rows.some(s => isSessionBusy(pSid, s.id))
+    if (rows.some(s => isSessionBusy(pSid, s.id))) return true
+    if (p.activeSessionId && isSessionBusy(pSid, p.activeSessionId)) return true
+    if (noeStore.partnerTasks) {
+      for (const task of noeStore.partnerTasks.values()) {
+        if (task.partnerId === p.id && task.status === 'running') return true
+      }
+    }
+    return false
   }
 
   return (
@@ -604,10 +648,15 @@ export function Sidebar({
             className="nf-partner-hero-meta nf-partner-meta-pop"
             onClick={() => handleAvatarClick(activePartner.id)}
             onContextMenu={openAvatarMenu}
-            title={activePartner.role || '空间协调者'}
+            title={formatPartnerTitle(activePartner)}
           >
-            <strong>{activePartner.name}</strong>
-            {activePartner.role && <small>{activePartner.role}</small>}
+            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              {isPartnerRunning(activePartner) && (
+                <i className="nf-swarm-live-dot" aria-label="运行中" style={{ width: 6, height: 6 }} />
+              )}
+              <span>{activePartner.name}</span>
+            </strong>
+            <small>{formatPartnerSubtitle(activePartner)}</small>
           </button>
 
           {partners.length > 1 && (
@@ -642,6 +691,7 @@ export function Sidebar({
                 type="button"
                 role="option"
                 aria-selected={isSel}
+                title={formatPartnerTitle(p)}
                 className={'nf-roster-item' + (isSel ? ' active' : '') + (compact ? ' is-compact' : '')}
                 onClick={() => {
                   setRenamingId('')
@@ -659,7 +709,7 @@ export function Sidebar({
                     {p.isCoordinator && <span className="nf-roster-tag">协调者</span>}
                   </span>
                   {!compact && (
-                    <span className="nf-roster-sub">{p.role || p.lastPreview || '常驻伙伴'}</span>
+                    <span className="nf-roster-sub">{formatPartnerSubtitle(p)}</span>
                   )}
                 </span>
               </button>

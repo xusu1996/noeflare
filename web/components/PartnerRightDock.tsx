@@ -44,7 +44,7 @@ function TabIcon({ type }: { type: PartnerTabType }) {
 
 /**
  * Unified Multi-Tab Right Workbench Sheet:
- * Hosts Browser tabs, Artifact previews, Timeline (`时间线`), and Session Files (`文件`)
+ * Hosts Browser tabs, Artifact previews, Background Tasks (`后台任务`, internal id `'timeline'`), and Session Files (`文件`)
  * inside a single cohesive tab strip so users can switch freely without losing state.
  */
 export function PartnerRightDock({
@@ -78,7 +78,7 @@ export function PartnerRightDock({
       },
       null,
       {
-        label: '打开「时间线」',
+        label: '打开「后台任务」',
         icon: 'list',
         onClick: () => onOpenToolTab('timeline'),
       },
@@ -96,16 +96,19 @@ export function PartnerRightDock({
         <div className="nf-brw-tabs">
           {tabs.map(t => {
             const isActive = activeTab?.key === t.key
+            const displayTitle = t.type === 'timeline' && (!t.title || t.title === '时间线')
+              ? '后台任务'
+              : (t.title || '新标签页')
             return (
               <div key={t.key} className={'nf-brw-tab' + (isActive ? ' active' : '')}>
                 <button
                   type="button"
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, flex: 1 }}
-                  title={t.title}
+                  title={displayTitle}
                   onClick={() => onSelectTab(t.key)}
                 >
                   <TabIcon type={t.type} />
-                  <span className="nf-brw-tab-label">{t.title || '新标签页'}</span>
+                  <span className="nf-brw-tab-label">{displayTitle}</span>
                 </button>
                 <button
                   type="button"

@@ -1,9 +1,17 @@
-import React, { useState } from 'react'
+import React, { useState, useSyncExternalStore } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import {
   Inbox, Compass, ListTree, FileText, PackageOpen, Pin, RotateCcw
 } from 'lucide-react'
 import { desk as d } from '../services/desk.js'
+import {
+  subscribe as subscribeNoe,
+  readVersion as readNoeVersion,
+  getPartnerTasks,
+  getRunningPartnerTasksCount,
+} from '../noe-store.ts'
+
+const useNoeHub = () => useSyncExternalStore(subscribeNoe, readNoeVersion)
 
 export type RightInspectorTab = 'inbox' | 'browser' | 'timeline' | 'files'
 
@@ -31,7 +39,7 @@ const DEFAULT_PINNED_RIGHT: RightInspectorTab[] = ['inbox', 'browser']
 const ALL_RIGHT_TOOLS: RightToolSpec[] = [
   { id: 'inbox', label: '收件箱', title: '收件箱（事项 / 消息）', icon: Inbox, lockedPin: true },
   { id: 'browser', label: '浏览器', title: '内置浏览器与产物预览', icon: Compass },
-  { id: 'timeline', label: '时间线', title: '多伙伴协同任务树与动态', icon: ListTree },
+  { id: 'timeline', label: '后台任务', title: '跨引擎后台任务与实时进度', icon: ListTree },
   { id: 'files', label: '文件', title: '当前会话工作目录与临时文件', icon: FileText },
 ]
 
@@ -47,7 +55,12 @@ export function RightUtilityRail({
   timelineRunning = false,
   onSelectTab,
 }: RightUtilityRailProps) {
+  useNoeHub()
   const [toolboxOpen, setToolboxOpen] = useState(false)
+  const runningPartnerCount = getRunningPartnerTasksCount()
+  const totalPartnerCount = getPartnerTasks().length
+  const effectiveRunning = timelineRunning || runningPartnerCount > 0
+  const effectiveTaskCount = Math.max(timelineTaskCount, runningPartnerCount, totalPartnerCount)
   const [pinnedIds, setPinnedIds] = useState<RightInspectorTab[]>(() => {
     const saved = (d.layout as any)?.pinnedRightToolIds
     const schema = Number((d.layout as any)?.pinnedRightToolSchema || 0)
@@ -85,11 +98,22 @@ export function RightUtilityRail({
     if (id === 'browser' && browserTabCount > 0) {
       return <span className="nf-rail-badge">{browserTabCount}</span>
     }
-    if (id === 'timeline' && timelineRunning) {
-      return <i className="nf-rail-dot is-point" aria-label="协同运行中" />
+    if (id === 'timeline' && runningPartnerCount > 0) {
+      return (
+        <span
+          className="nf-rail-badge"
+          style={{ background: '#16a34a', color: '#fff' }}
+          aria-label={`${runningPartnerCount} 个后台任务运行中`}
+        >
+          {runningPartnerCount > 99 ? '99+' : runningPartnerCount}
+        </span>
+      )
     }
-    if (id === 'timeline' && timelineTaskCount > 0) {
-      return <span className="nf-rail-badge is-subtle">{timelineTaskCount}</span>
+    if (id === 'timeline' && effectiveRunning) {
+      return <i className="nf-rail-dot is-point" aria-label="后台任务运行中" />
+    }
+    if (id === 'timeline' && effectiveTaskCount > 0) {
+      return <span className="nf-rail-badge is-subtle">{effectiveTaskCount > 99 ? '99+' : effectiveTaskCount}</span>
     }
     return null
   }
@@ -121,12 +145,21 @@ export function RightUtilityRail({
             <button
               type="button"
               className={'nf-rail-btn' + (toolboxOpen || isUnpinnedActive ? ' active' : '')}
-              title="工具箱（打开或钉选时间线、文件、浏览器）"
+              title="工具箱（打开或钉选后台任务、文件、浏览器）"
               aria-label="工具箱"
             >
               <PackageOpen size={18} />
-              {!pinnedIds.includes('timeline') && timelineRunning && (
-                <i className="nf-rail-dot is-point" aria-label="协同运行中" />
+              {!pinnedIds.includes('timeline') && runningPartnerCount > 0 && (
+                <span
+                  className="nf-rail-badge"
+                  style={{ background: '#16a34a', color: '#fff' }}
+                  aria-label={`${runningPartnerCount} 个后台任务运行中`}
+                >
+                  {runningPartnerCount > 99 ? '99+' : runningPartnerCount}
+                </span>
+              )}
+              {!pinnedIds.includes('timeline') && runningPartnerCount === 0 && effectiveRunning && (
+                <i className="nf-rail-dot is-point" aria-label="后台任务运行中" />
               )}
             </button>
           </Popover.Trigger>
@@ -149,6 +182,22 @@ export function RightUtilityRail({
                     >
                       <Icon size={15} style={{ color: isActive ? 'var(--point)' : 'var(--muted)' }} />
                       <span>{tool.label}</span>
+                      {id === 'timeline' && effectiveRunning && (
+                        <span
+                          style={{
+                            marginLeft: 'auto',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            fontSize: 11,
+                            color: '#15803d',
+                            fontWeight: 500,
+                          }}
+                        >
+                          <i className="nf-swarm-live-dot" aria-hidden="true" />
+                          {runningPartnerCount > 0 ? runningPartnerCount : ''}
+                        </span>
+                      )}
                     </button>
                     <button
                       type="button"
