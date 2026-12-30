@@ -401,9 +401,80 @@ export function cleanCreatorDisplayName(
   return ''
 }
 
+const LEADING_ENGAGEMENT_RE =
+  /^([0-9][0-9,]*(?:\.[0-9]+)?\s*(?:亿|万|w|W|k|K|m|M)?)\+?\s+(.+)$/
+
+const LEADING_ENGAGEMENT_GLUED_UNIT_RE =
+  /^([0-9][0-9,]*(?:\.[0-9]+)?(?:亿|万|w|W|k|K))\+?([\u4e00-\u9fffA-Za-z「《【“‘].+)$/
+
+const CJK_MEASURE_PREFIX_RE =
+  /^(?:年|月|日|天|周|小时|分钟|秒|个|条|篇|种|步|招|点|项|件|款|套|本|部|首|支|元|块|万|亿|字|人|名|位|次|倍|期|集|章|节|课|话|题|问|强|大|%|％|#|号|版|代|岁|斤|米|公里|粉丝|粉|播放|阅读|赞)/
+
+const EN_MEASURE_PREFIX_RE =
+  /^(?:min|mins|hr|hrs|hours?|days?|weeks?|months?|years?|ways?|tips?|things?|steps?|reasons?|tools?|books?)\b/i
+
+/**
+ * Deterministic post-hygiene pass: if a card/anchor title starts with a glued engagement count
+ * followed by the real title (e.g. `"2990 表达能力 99% 跟表达频次相关..."`, `"5782 定量思维：..."`,
+ * `"1.4万 建立个人知识体系..."`), strip the leading count out of `title` and assign it to `likes`
+ * when `likes` is 0. Preserves real titles starting with years (`2025 ...`), chapter numbers (`01 ...`),
+ * or numbered lists (`10 个...`).
+ */
+export function stripLeadingEngagementFromTitle(
+  rawTitle: string,
+  currentLikes = 0,
+): {title: string, likes: number} {
+  const cleanTitle = String(rawTitle || '').replace(/\s+/g, ' ').trim()
+  const safeLikes = Number.isFinite(currentLikes) && currentLikes > 0 ? Math.round(currentLikes) : 0
+  if (!cleanTitle) return {title: '', likes: safeLikes}
+
+  const m = cleanTitle.match(LEADING_ENGAGEMENT_RE) || cleanTitle.match(LEADING_ENGAGEMENT_GLUED_UNIT_RE)
+  if (!m) return {title: cleanTitle, likes: safeLikes}
+
+  const token = m[1].trim()
+  const rest = m[2].trim()
+  if (rest.length < 4 || isPseudoPostTitle(rest)) {
+    return {title: cleanTitle, likes: safeLikes}
+  }
+
+  // Leading-zero numbering like "01 序言" is an episode/chapter index, never an engagement count
+  if (/^0\d/.test(token)) {
+    return {title: cleanTitle, likes: safeLikes}
+  }
+
+  const hasUnit = /(?:亿|万|w|k|m)$/i.test(token)
+  const hasComma = token.includes(',')
+  const parsed = parseMetricNumber(token)
+  if (parsed === null || parsed <= 0) {
+    return {title: cleanTitle, likes: safeLikes}
+  }
+
+  // Guard against real numbered list / quantifier titles like "10 个方法", "100 天计划", "10万 字长文"
+  if (CJK_MEASURE_PREFIX_RE.test(rest) || EN_MEASURE_PREFIX_RE.test(rest)) {
+    return {title: cleanTitle, likes: safeLikes}
+  }
+
+  if (!hasUnit && !hasComma) {
+    // Guard against bare years like "2024 年度总结" / "2025 AI 趋势"
+    if (parsed >= 1990 && parsed <= 2035) {
+      return {title: cleanTitle, likes: safeLikes}
+    }
+    // Very small bare integers (< 10) without a unit are usually list/part prefixes
+    if (parsed < 10) {
+      return {title: cleanTitle, likes: safeLikes}
+    }
+  }
+
+  return {
+    title: rest,
+    likes: safeLikes > 0 ? safeLikes : parsed,
+  }
+}
+
 /**
  * Post-extraction hygiene filter for preview posts:
  * - Normalizes URLs and cover URLs (`//...` -> `https://...`)
+ * - Strips glued leading engagement counts from titles (populating `likes` when 0)
  * - Rejects pseudo-titles (durations, bare publish dates, nav buttons)
  * - Strips author avatar URLs out of `coverUrl` so text-only posts stay clean (`coverUrl: ""`)
  */
@@ -418,7 +489,10 @@ export function sanitizeExtractedPosts(
 
   for (const item of rawPosts) {
     if (!item || typeof item !== 'object') continue
-    const rawTitle = String((item as any).title || '').replace(/\s+/g, ' ').trim()
+    const initialTitle = String((item as any).title || '').replace(/\s+/g, ' ').trim()
+    const initialLikes = parseMetricNumber((item as any).likes) ?? 0
+    const stripped = stripLeadingEngagementFromTitle(initialTitle, initialLikes)
+    const rawTitle = stripped.title
     if (isPseudoPostTitle(rawTitle)) continue
 
     const rawUrl = normalizeImageUrl((item as any).url || '', baseUrl)
@@ -442,7 +516,7 @@ export function sanitizeExtractedPosts(
       publishedAt,
       publishedLabel: String((item as any).publishedLabel || (item as any).published_label || '').trim().slice(0, 64),
       views: parseMetricNumber((item as any).views) ?? 0,
-      likes: parseMetricNumber((item as any).likes) ?? 0,
+      likes: stripped.likes,
       comments: parseMetricNumber((item as any).comments) ?? 0,
       saves: parseMetricNumber((item as any).saves) ?? 0,
     })
@@ -554,6 +628,63 @@ function extractMetricsFromText(bodyText: string): {
       new RegExp(numToken + '[\\s\\n]{0,8}(?:获赞与收藏|获赞|赞藏)', 'i'),
     ]),
   }
+}
+
+// Generic recommendation / related-feed section markers (ZERO platform CSS selectors!)
+export const RECOMMENDATION_SECTION_MARKER_RE =
+  /^(?:猜你喜欢|相关推荐|热门推荐|为你推荐|推荐视频|大家都在搜|你可能喜欢|Recommended(?:\s+for\s+you)?|More\s+videos)\s*[:：>›»·]*$/i
+
+const RECOMMENDATION_SECTION_INLINE_RE =
+  /(?:猜你喜欢|相关推荐|热门推荐|为你推荐|推荐视频|大家都在搜|你可能喜欢|Recommended|More\s+videos)/i
+
+/**
+ * Truncate generic HTML at the earliest recommendation/related-feed section heading
+ * (stripping recommendation `<aside>` blocks first so sidebars before `<main>` don't
+ * truncate the creator's own feed). Uses ZERO platform-specific CSS selectors.
+ */
+export function truncateHtmlAtRecommendationSection(bodyHtml: string): string {
+  if (!bodyHtml) return ''
+
+  // 1) Strip any <aside> block containing recommendation markers
+  let cleaned = bodyHtml.replace(/<aside\b[^>]*>[\s\S]*?<\/aside>/gi, block =>
+    RECOMMENDATION_SECTION_INLINE_RE.test(stripTagsToText(block)) ? ' ' : block,
+  )
+
+  // 2) Record <header> / <nav> / <a> byte ranges so top search bars ("大家都在搜") and post links don't cut off main content
+  const ignoredRanges: Array<[number, number]> = []
+  const chromeRe = /<(header|nav|a)\b[^>]*>[\s\S]*?<\/\1>/gi
+  let cm: RegExpExecArray | null
+  while ((cm = chromeRe.exec(cleaned)) !== null) {
+    ignoredRanges.push([cm.index, cm.index + cm[0].length])
+  }
+  const isInIgnoredChrome = (idx: number) => ignoredRanges.some(([s, e]) => idx >= s && idx < e)
+
+  // 3) Stop at the first generic recommendation section heading/label in document flow
+  const headingRe =
+    /<(h[1-6]|div|span|p|strong|b|dt|li)\b[^>]*>(?:\s|<\/?(?:span|i|em|b|strong|small)\b[^>]*>)*((?:猜你喜欢|相关推荐|热门推荐|为你推荐|推荐视频|大家都在搜|你可能喜欢|Recommended(?:\s+for\s+you)?|More\s+videos)\s*[:：>›»·]*)(?:\s|<\/?(?:span|i|em|b|strong|small)\b[^>]*>)*<\/\1>/gi
+  let hm: RegExpExecArray | null
+  while ((hm = headingRe.exec(cleaned)) !== null) {
+    if (isInIgnoredChrome(hm.index)) continue
+    cleaned = cleaned.slice(0, hm.index)
+    break
+  }
+
+  return cleaned
+}
+
+function truncateTextAtRecommendationSection(visibleText: string): string {
+  const lines = String(visibleText || '').split('\n')
+  let accLen = 0
+  const kept: string[] = []
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (accLen >= 120 && trimmed.length <= 28 && RECOMMENDATION_SECTION_MARKER_RE.test(trimmed)) {
+      break
+    }
+    kept.push(line)
+    accLen += line.length + 1
+  }
+  return kept.join('\n').trim()
 }
 
 // Generic post URL pattern matching (includes Douyin /video/\d+ and /note/\d+, Bilibili, Zhihu, XHS, WeChat, X, Weibo, Jike, YouTube)
@@ -751,12 +882,50 @@ try {
         } catch {}
       }
 
+      // Generic recommendation/related-feed section cutoff (ZERO platform CSS selectors!)
+      const recMarkerRe = /^(?:猜你喜欢|相关推荐|热门推荐|为你推荐|推荐视频|大家都在搜|你可能喜欢|Recommended(?:\\s+for\\s+you)?|More\\s+videos)\\s*[:：>›»·]*$/i;
+      const excludedAsides = [];
+      let recCutoffEl = null;
+      const sectionNodes = Array.from(document.querySelectorAll("h1,h2,h3,h4,h5,h6,section,aside,div,span,p,strong,b")).slice(0, 1200);
+      for (const el of sectionNodes) {
+        if (el.closest("header,nav,a")) continue;
+        const txt = String(el.innerText || "").replace(/\\s+/g, " ").trim();
+        if (!txt || txt.length > 28 || !recMarkerRe.test(txt)) continue;
+        const asideParent = el.closest("aside");
+        if (asideParent) {
+          if (!excludedAsides.includes(asideParent)) excludedAsides.push(asideParent);
+          continue;
+        }
+        if (!recCutoffEl) {
+          recCutoffEl = el;
+          break;
+        }
+      }
+
+      // Truncate visibleText at standalone recommendation marker line so LLM stays focused on the creator
+      const cleanBodyText = (() => {
+        const lines = bodyText.split("\\n");
+        let acc = 0;
+        const kept = [];
+        for (const ln of lines) {
+          const t = ln.trim();
+          if (acc >= 120 && t.length <= 28 && recMarkerRe.test(t)) break;
+          kept.push(ln);
+          acc += ln.length + 1;
+        }
+        return kept.join("\\n").trim().slice(0, 12000);
+      })();
+
       // Generic anchor link collection (ZERO platform CSS selectors!)
       const links = [];
       const seenHref = new Set();
       const anchors = Array.from(document.querySelectorAll("a[href]")).slice(0, 350);
       for (const a of anchors) {
         if (links.length >= 120) break;
+        if (excludedAsides.some(as => as.contains(a))) continue;
+        if (recCutoffEl && (recCutoffEl.contains(a) || (recCutoffEl.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)) {
+          break;
+        }
         const absHref = normUrl(a.getAttribute("href") || "");
         if (!absHref || seenHref.has(absHref)) continue;
         const text = String(a.getAttribute("title") || a.innerText || a.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 200);
@@ -838,7 +1007,7 @@ try {
           : (needsLogin ? "登录已过期，请前往浏览器重新登录" : ""),
         meta,
         jsonLd,
-        visibleText: bodyText,
+        visibleText: cleanBodyText,
         links,
         imageCandidates,
       };
@@ -1005,10 +1174,14 @@ async function fetchGenericHtmlSnapshot(route: ExtractChannelRoute): Promise<Pag
       }
     }
 
-    // Generic <a href="..."> link candidates (body-only, safe HTML boundaries so sibling links & <meta> tags never bleed into nearbyText)
-    const bodyHtml = html
+    // Generic <a href="..."> link candidates (body-only, recommendation-section truncated, safe HTML boundaries so sibling links & <meta> tags never bleed into nearbyText)
+    const rawBodyHtml = html
       .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, ' ')
       .replace(/<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    const bodyHtml = truncateHtmlAtRecommendationSection(rawBodyHtml)
+    const cleanVisibleText = truncateTextAtRecommendationSection(
+      stripTagsToText(bodyHtml) || visibleText,
+    ).slice(0, 12000)
     const links: SnapshotLinkCandidate[] = []
     const seenHref = new Set<string>()
     const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
@@ -1099,7 +1272,7 @@ async function fetchGenericHtmlSnapshot(route: ExtractChannelRoute): Promise<Pag
       meta: {ogTitle, ogDescription, description, ogImage},
       jsonLd,
       ...(wechatMeta ? {wechatMeta} : {}),
-      visibleText,
+      visibleText: cleanVisibleText,
       links,
       imageCandidates,
     }
@@ -1211,6 +1384,8 @@ async function runAiSemanticExtraction(
     '3. avatarUrl 必须从 imageCandidates（优先 nearTop=true 的小图/方形头像或明确头像链接）或 meta.ogImage 中选取真实作者头像，并确保以 https:// 开头。',
     '4. 绝不能把作者头像 URL 放进任何 post.coverUrl 中！若某篇作品是纯文字内容（例如知乎回答、无封面的文章/动态），其 coverUrl 必须为空字符串 ""。',
     '5. 将中文/英文简写数字（如 1.8万、3.2k）准确转换为整数；找不到数字填 null（previewPosts 内部找不到的指标填 0）。最多返回 20 篇首屏真实作品。',
+    '6. 同作者一致性过滤（Author Coherence）：提取主页作品时，只保留真正由该主页创作者（与 displayName、简介及内容领域一致）发布的原创作品；严格剔除平台推荐流、猜你喜欢、相关推荐、侧边栏广告或与该创作者主题明显无关的他者热门视频（例如知识/创作类创作者主页下方混入的无关本地探店或娱乐推荐视频）。',
+    '7. 前置互动数剥离（Leading Metric Stripping）：若锚点或卡片文本开头粘连了点赞/互动数字和真实标题（如 "2990 表达能力 99% 跟表达频次相关..."、"5782 定量思维：..."、"1.4万 建立个人知识体系..."），必须剥离前置数字只保留干净的真实 title，并在该条 likes 为 0 时将该数字整数赋值给 likes（如 1.4万 -> 14000）；注意不要误删正常标题中的年份（如 "2025 ..."）或序号量词（如 "10 个..."）。',
   ].join('\n')
 
   const routeOverride = curSettings?.provider
