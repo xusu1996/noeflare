@@ -1,13 +1,18 @@
 import {Context} from 'cordis'
-import {execFile} from 'node:child_process'
-import {rm, writeFile} from 'node:fs/promises'
-import {tmpdir} from 'node:os'
-import {join} from 'node:path'
-import {promisify} from 'node:util'
+import {existsSync} from 'node:fs'
 import {fail} from '../core/errors.ts'
-import {KeyedMutex, now, shortId, truncate} from '../core/util.ts'
+import {KeyedMutex, now, truncate} from '../core/util.ts'
 import type {CorpusStore} from '../domain/corpus.ts'
 import type {Llm} from '../agent/llm.ts'
+import {
+  cacheAvatarLocally,
+  extractChannelFromUrl,
+  isGenericPlatformBrandName,
+  normalizeImageUrl,
+  parseMetricNumber,
+  sanitizeExtractedPosts,
+  type ExtractedPreviewPost,
+} from '../domain/channel-extractor.ts'
 import {
   toLocalDateKey,
   type AccountLoginStatus,
@@ -21,7 +26,7 @@ import {
 } from '../domain/media-ledger.ts'
 import {PUBLISH_PLATFORMS} from './publish.ts'
 
-const execFileAsync = promisify(execFile)
+export {parseMetricNumber}
 
 export interface MediaPlatformMeta {
   id: string
@@ -62,6 +67,7 @@ export interface EnrichedChannelPost extends ChannelPost {
   accountName: string
   accountHandle: string
   accountAvatarUrl: string
+  accountAvatarLocalPath: string
   matchedWorkTitle: string
 }
 
@@ -80,19 +86,7 @@ export interface WorkBindingBadgeItem {
   comments: number
 }
 
-export interface ResolvedPreviewPost {
-  remotePostId?: string
-  url: string
-  title: string
-  excerpt?: string
-  coverUrl?: string
-  publishedAt?: number
-  publishedLabel?: string
-  views?: number
-  likes?: number
-  comments?: number
-  saves?: number
-}
+export type ResolvedPreviewPost = ExtractedPreviewPost
 
 export interface ResolvedAccountProfile {
   platformId: string
@@ -102,6 +96,7 @@ export interface ResolvedAccountProfile {
   displayName: string
   handle: string
   avatarUrl: string
+  avatarLocalPath: string
   homeUrl: string
   loginStatus: AccountLoginStatus
   followers: number
@@ -202,35 +197,6 @@ const BINDING_STATUS_ORDER: Record<string, number> = {
   archived: 3,
 }
 
-const POLITE_BROWSER_UA =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
-
-/**
- * Parse human-formatted Chinese/English numbers like `"1.28万"`, `"3.5w"`, `"12,480"`, `"9.2k"`.
- */
-export function parseMetricNumber(raw: unknown): number | null {
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
-    return Math.round(raw)
-  }
-  const s = String(raw ?? '').trim().replace(/,/g, '')
-  if (!s) return null
-  const m = s.match(/^([0-9]+(?:\.[0-9]+)?)\s*(亿|万|w|W|k|K|m|M)?\+?$/i)
-  if (!m) return null
-  const num = Number(m[1])
-  if (!Number.isFinite(num) || num < 0) return null
-  const unit = (m[2] || '').toLowerCase()
-  const mult = unit === '亿'
-    ? 100_000_000
-    : unit === '万' || unit === 'w'
-      ? 10_000
-      : unit === 'm'
-        ? 1_000_000
-        : unit === 'k'
-          ? 1_000
-          : 1
-  return Math.round(num * mult)
-}
-
 export interface DetectedUrlRoute {
   normalizedUrl: string
   platformId: string
@@ -249,7 +215,7 @@ function safeDecodeURIComponent(raw: string): string {
 }
 
 /**
- * Step 1: Deterministic URL platform & handle router.
+ * Deterministic URL platform & handle router.
  * Supports profile URLs AND single published article/post URLs (including WeChat MP `mp.weixin.qq.com/s/...`).
  */
 export function detectPlatformFromUrl(rawInput: string): DetectedUrlRoute {
@@ -394,708 +360,6 @@ export function detectPlatformFromUrl(rawInput: string): DetectedUrlRoute {
   }
 }
 
-// ── HTML & Text Extraction Helpers ──────────────────────────────────────────
-
-function decodeHtmlEntities(raw: string): string {
-  return String(raw || '')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
-      const code = parseInt(hex, 16)
-      return Number.isFinite(code) ? String.fromCodePoint(code) : ''
-    })
-    .replace(/&#(\d+);/g, (_m, dec) => {
-      const code = parseInt(dec, 10)
-      return Number.isFinite(code) ? String.fromCodePoint(code) : ''
-    })
-}
-
-function stripTagsToText(html: string): string {
-  return decodeHtmlEntities(
-    String(html || '')
-      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim(),
-  )
-}
-
-function extractMetaContent(html: string, attrName: 'property' | 'name', value: string): string {
-  const esc = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const re1 = new RegExp(`<meta[^>]+${attrName}=["']${esc}["'][^>]+content=["']([^"']*)["']`, 'i')
-  const m1 = html.match(re1)
-  if (m1?.[1]) return decodeHtmlEntities(m1[1]).trim()
-  const re2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]+${attrName}=["']${esc}["']`, 'i')
-  const m2 = html.match(re2)
-  if (m2?.[1]) return decodeHtmlEntities(m2[1]).trim()
-  return ''
-}
-
-function cleanProfileTitle(rawTitle: string, platformId: string): string {
-  let t = String(rawTitle || '').replace(/\s+/g, ' ').trim()
-  if (!t) return ''
-  // Remove common Chinese/English platform suffixes
-  const suffixes = [
-    /\s*[-_|·—]\s*(?:知乎|Zhihu|哔哩哔哩|bilibili|小红书|抖音|微博|Weibo|即刻|YouTube|X|Twitter).*$/i,
-    /的(?:个人主页|知乎主页|个人空间|微博|小红书|抖音|即刻主页).*$/i,
-    /\s*\(@[^)]+\)\s*\/\s*X$/i,
-    /\s*on\s+X$/i,
-  ]
-  for (const re of suffixes) {
-    const next = t.replace(re, '').trim()
-    if (next.length >= 1) t = next
-  }
-  if (platformId === 'wechat_mp' && /微信公众平台/.test(t)) return ''
-  return t.slice(0, 80)
-}
-
-function detectAuthGateText(url: string, title: string, bodyText: string, hasPassword = false): {
-  gated: boolean
-  reason?: string
-} {
-  const u = String(url || '')
-  const t = String(title || '')
-  const b = String(bodyText || '').slice(0, 4000)
-  const isLoginUrl = /(?:\/login|\/signin|passport\.|\/i\/flow\/login|\/verify|captcha|waf|antispam|sec\.|access_denied)/i.test(u)
-  const isSecurityText =
-    /(?:安全验证|环境异常|请完成(?:安全)?验证|滑块验证|人机验证|访问过于频繁|请拖动滑块|验证身份|verify you are human|captcha)/i.test(t + '\n' + b.slice(0, 1200))
-  const isLoginWall =
-    /^(?:登录|扫码登录|请登录|账号登录|登录\/注册|Sign in|Log in)/im.test(b.slice(0, 600)) ||
-    /^(?:登录|扫码登录|安全验证|Sign in|Log in)/i.test(t.trim())
-
-  if (isSecurityText) {
-    return {gated: true, reason: '登录已过期或触发平台安全校验，请前往浏览器重新登录'}
-  }
-  if (hasPassword || isLoginUrl || isLoginWall) {
-    return {gated: true, reason: '登录已过期，请前往浏览器重新登录'}
-  }
-  return {gated: false}
-}
-
-function extractMetricsFromText(bodyText: string): {
-  followers: number | null
-  totalPosts: number | null
-  totalViews: number | null
-  totalInteractions: number | null
-} {
-  const text = String(bodyText || '').slice(0, 16000)
-  const extractPair = (patterns: RegExp[]) => {
-    for (const re of patterns) {
-      const m = text.match(re)
-      if (m?.[1]) {
-        const n = parseMetricNumber(m[1])
-        if (n !== null && n >= 0) return n
-      }
-    }
-    return null
-  }
-  const numToken = '([0-9][0-9,]*(?:\\.[0-9]+)?\\s*(?:亿|万|w|W|k|K|m|M)?\\+?)'
-  return {
-    followers: extractPair([
-      new RegExp('(?:粉丝数?|总粉丝|关注者|订阅者|Followers|Subscribers)[\\s:：\\n]{0,12}' + numToken, 'i'),
-      new RegExp(numToken + '[\\s\\n]{0,8}(?:粉丝|关注者|订阅者|Followers|Subscribers)', 'i'),
-    ]),
-    totalPosts: extractPair([
-      new RegExp('(?:作品数?|笔记数?|文章数?|内容数?|投稿数?|总发布|回答数?|Posts|Videos)[\\s:：\\n]{0,12}' + numToken, 'i'),
-      new RegExp(numToken + '[\\s\\n]{0,8}(?:篇作品|条笔记|篇内容|篇文章|投稿|个视频|回答)', 'i'),
-    ]),
-    totalViews: extractPair([
-      new RegExp('(?:总?阅读量?|总?播放量?|浏览量?|展现量?|Views)[\\s:：\\n]{0,12}' + numToken, 'i'),
-      new RegExp(numToken + '[\\s\\n]{0,8}(?:阅读|播放|浏览)', 'i'),
-    ]),
-    totalInteractions: extractPair([
-      new RegExp('(?:获赞与收藏|总?获赞|总?互动量?|赞藏|获赞数?|点赞数?)[\\s:：\\n]{0,12}' + numToken, 'i'),
-      new RegExp(numToken + '[\\s\\n]{0,8}(?:获赞与收藏|获赞|赞藏)', 'i'),
-    ]),
-  }
-}
-
-interface RawPageExtract {
-  ok: boolean
-  url?: string
-  title?: string
-  needsLogin?: boolean
-  authGateReason?: string
-  displayName?: string
-  handle?: string
-  avatarUrl?: string
-  bio?: string
-  followers?: number | null
-  totalPosts?: number | null
-  totalViews?: number | null
-  totalInteractions?: number | null
-  previewPosts?: ResolvedPreviewPost[]
-  visibleText?: string
-  error?: string
-}
-
-function sanitizePreviewPosts(rawPosts: unknown, baseUrl: string): ResolvedPreviewPost[] {
-  if (!Array.isArray(rawPosts)) return []
-  const seen = new Set<string>()
-  const out: ResolvedPreviewPost[] = []
-  for (const item of rawPosts) {
-    if (!item || typeof item !== 'object') continue
-    const rawTitle = String((item as any).title || '').replace(/\s+/g, ' ').trim()
-    let rawUrl = String((item as any).url || '').trim()
-    if (!rawTitle || rawTitle.length < 2) continue
-    if (!rawUrl) continue
-    try {
-      rawUrl = new URL(rawUrl, baseUrl).toString()
-    } catch {
-      continue
-    }
-    if (!/^https?:\/\//i.test(rawUrl)) continue
-    if (seen.has(rawUrl)) continue
-    seen.add(rawUrl)
-
-    let coverUrl = String((item as any).coverUrl || (item as any).cover_url || '').trim()
-    if (coverUrl) {
-      try {
-        coverUrl = new URL(coverUrl, baseUrl).toString()
-        if (!/^https?:\/\//i.test(coverUrl)) coverUrl = ''
-      } catch {
-        coverUrl = ''
-      }
-    }
-
-    const rawPubAt = Number((item as any).publishedAt || (item as any).published_at || 0)
-    const publishedAt = Number.isFinite(rawPubAt) && rawPubAt > 0 ? Math.round(rawPubAt) : 0
-
-    out.push({
-      remotePostId: String((item as any).remotePostId || (item as any).remote_post_id || '').trim().slice(0, 128),
-      url: rawUrl.slice(0, 2000),
-      title: rawTitle.slice(0, 300),
-      excerpt: String((item as any).excerpt || '').replace(/\s+/g, ' ').trim().slice(0, 600),
-      coverUrl: coverUrl.slice(0, 2000),
-      publishedAt,
-      publishedLabel: String((item as any).publishedLabel || (item as any).published_label || '').trim().slice(0, 64),
-      views: parseMetricNumber((item as any).views) ?? 0,
-      likes: parseMetricNumber((item as any).likes) ?? 0,
-      comments: parseMetricNumber((item as any).comments) ?? 0,
-      saves: parseMetricNumber((item as any).saves) ?? 0,
-    })
-    if (out.length >= 20) break
-  }
-  return out
-}
-
-/**
- * Deterministic HTML extractor for public pages (WeChat MP articles, Zhihu, Bilibili, XHS, YouTube, etc.).
- * Single GET request with 8s timeout; zero retries, zero anti-bot bypasses.
- */
-async function fetchPublicHtmlExtract(route: DetectedUrlRoute): Promise<RawPageExtract> {
-  try {
-    const res = await fetch(route.normalizedUrl, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: AbortSignal.timeout(8000),
-      headers: {
-        'user-agent': POLITE_BROWSER_UA,
-        'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
-      },
-    })
-    const finalUrl = res.url || route.normalizedUrl
-    if (!res.ok) {
-      if (res.status === 401 || res.status === 403) {
-        return {
-          ok: false,
-          url: finalUrl,
-          needsLogin: true,
-          authGateReason: '登录已过期或该页面需要登录访问，请前往浏览器重新登录',
-        }
-      }
-      return {ok: false, url: finalUrl, error: `HTTP ${res.status}`}
-    }
-
-    const html = (await res.text()).slice(0, 450_000)
-    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
-    const pageTitle = decodeHtmlEntities(titleMatch?.[1] || '').replace(/\s+/g, ' ').trim()
-    const ogTitle = extractMetaContent(html, 'property', 'og:title')
-    const ogImage = extractMetaContent(html, 'property', 'og:image')
-    const ogDesc = extractMetaContent(html, 'property', 'og:description') || extractMetaContent(html, 'name', 'description')
-    const visibleText = stripTagsToText(html).slice(0, 6000)
-
-    const gate = detectAuthGateText(finalUrl, pageTitle, visibleText, /<input[^>]+type=["']password["']/i.test(html))
-
-    let displayName = ''
-    let handle = route.handleHint
-    let avatarUrl = ''
-    let bio = ogDesc
-    const previewPosts: ResolvedPreviewPost[] = []
-
-    // 1) WeChat MP article page (`mp.weixin.qq.com/s/...`) deterministic extraction
-    if (route.platformId === 'wechat_mp') {
-      const jsNameMatch = html.match(/id=["']js_name["'][^>]*>([\s\S]*?)<\/a>/i)
-      const varNicknameMatch =
-        html.match(/var\s+nickname\s*=\s*(?:htmlDecode\()?\s*["']([^"']+)["']/i) ||
-        html.match(/nickname\s*:\s*["']([^"']+)["']/i)
-      const wxName = decodeHtmlEntities(
-        (jsNameMatch?.[1] ? stripTagsToText(jsNameMatch[1]) : '') || varNicknameMatch?.[1] || '',
-      ).trim()
-      if (wxName) displayName = wxName
-
-      const wxUserName = html.match(/var\s+user_name\s*=\s*["']([^"']+)["']/i)?.[1]?.trim()
-      if (wxUserName) handle = wxUserName
-
-      const wxAvatar =
-        html.match(/var\s+round_head_img\s*=\s*["'](https?:\/\/[^"']+)["']/i)?.[1] ||
-        html.match(/var\s+ori_head_img_url\s*=\s*["'](https?:\/\/[^"']+)["']/i)?.[1] ||
-        html.match(/hd_head_img\s*:\s*["'](https?:\/\/[^"']+)["']/i)?.[1] ||
-        ''
-      if (wxAvatar) avatarUrl = wxAvatar.replace(/\\x26/g, '&').replace(/\\\//g, '/')
-
-      const wxBio = html.match(/profile_meta_value[^>]*>([\s\S]*?)<\/span>/i)?.[1]
-      if (wxBio) {
-        const cleanBio = stripTagsToText(wxBio)
-        if (cleanBio && cleanBio.length > 2) bio = cleanBio
-      }
-
-      const msgTitle =
-        decodeHtmlEntities(
-          html.match(/var\s+msg_title\s*=\s*['"]([^'"]+)['"]/i)?.[1] ||
-          ogTitle ||
-          pageTitle,
-        ).trim()
-      const msgDesc =
-        decodeHtmlEntities(
-          html.match(/var\s+msg_desc\s*=\s*['"]([^'"]+)['"]/i)?.[1] || ogDesc,
-        ).trim()
-      const msgCover = (
-        html.match(/var\s+msg_cdn_url\s*=\s*["'](https?:\/\/[^"']+)["']/i)?.[1] ||
-        ogImage ||
-        ''
-      ).replace(/\\x26/g, '&').replace(/\\\//g, '/')
-
-      const ctMatch = html.match(/var\s+ct\s*=\s*["'](\d{9,11})["']/i)
-      const pubTimeSec = ctMatch ? Number(ctMatch[1]) : 0
-      const publishedAt = pubTimeSec > 0 ? pubTimeSec * 1000 : 0
-      const pubLabelMatch = html.match(/var\s+publish_time\s*=\s*["']([^"']+)["']/i)
-      const publishedLabel = pubLabelMatch?.[1] || (publishedAt ? toLocalDateKey(publishedAt) : '')
-
-      if (msgTitle && !/微信公众平台|验证|环境异常/.test(msgTitle)) {
-        previewPosts.push({
-          url: route.normalizedUrl,
-          title: msgTitle,
-          excerpt: msgDesc,
-          coverUrl: msgCover,
-          publishedAt,
-          publishedLabel,
-        })
-      }
-    } else {
-      // 2) General OpenGraph + JSON-LD + Anchor extraction
-      const ldMatches = [...html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)]
-      for (const m of ldMatches.slice(0, 4)) {
-        try {
-          const parsed = JSON.parse(m[1])
-          const items = Array.isArray(parsed) ? parsed : [parsed]
-          for (const node of items) {
-            if (!node || typeof node !== 'object') continue
-            if (!displayName && typeof node.author?.name === 'string') displayName = node.author.name.trim()
-            if (!displayName && (node['@type'] === 'Person' || node['@type'] === 'ProfilePage')) {
-              const name = node.mainEntity?.name || node.name
-              if (typeof name === 'string') displayName = name.trim()
-            }
-            if (!avatarUrl && typeof node.author?.image === 'string') avatarUrl = node.author.image
-            if (!avatarUrl && typeof node.mainEntity?.image === 'string') avatarUrl = node.mainEntity.image
-          }
-        } catch {}
-      }
-
-      if (!displayName && !route.isArticleUrl && !gate.gated) {
-        displayName = cleanProfileTitle(ogTitle || pageTitle, route.platformId)
-      }
-      if (!avatarUrl && ogImage && !route.isArticleUrl && !gate.gated) {
-        avatarUrl = ogImage
-      }
-
-      if (route.isArticleUrl) {
-        const postTitle = cleanProfileTitle(ogTitle || pageTitle, route.platformId) || ogTitle || pageTitle
-        if (postTitle && !gate.gated) {
-          previewPosts.push({
-            url: route.normalizedUrl,
-            title: postTitle,
-            excerpt: ogDesc,
-            coverUrl: ogImage,
-          })
-        }
-      } else {
-        // Scan anchor links matching known post URL patterns in initial HTML (read-only, first-screen only)
-        const postHrefRe = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
-        const postPathPattern = /(?:\/p\/\d+|\/question\/\d+\/answer\/\d+|\/video\/BV[\w]+|\/read\/cv\d+|\/explore\/[0-9a-zA-Z]+|\/status\/\d+|\/originalPost\/[\w-]+|\/watch\?v=[\w-]+)/i
-        let match: RegExpExecArray | null
-        let scanned = 0
-        while ((match = postHrefRe.exec(html)) !== null && previewPosts.length < 20 && scanned < 1200) {
-          scanned++
-          const href = decodeHtmlEntities(match[1] || '').trim()
-          if (!href || !postPathPattern.test(href)) continue
-          const linkText = stripTagsToText(match[2] || '')
-          if (linkText.length < 5 || linkText.length > 160) continue
-          previewPosts.push({url: href, title: linkText})
-        }
-      }
-    }
-
-    const metrics = extractMetricsFromText(visibleText)
-    const sanitizedPosts = sanitizePreviewPosts(previewPosts, finalUrl)
-
-    // Only flag auth-gated if we actually didn't retrieve real profile/post data
-    const hasUsefulData = Boolean(displayName || sanitizedPosts.length > 0 || metrics.followers !== null)
-    const needsLogin = gate.gated && !hasUsefulData
-
-    return {
-      ok: true,
-      url: finalUrl,
-      title: pageTitle,
-      needsLogin,
-      authGateReason: needsLogin ? gate.reason : undefined,
-      displayName: displayName.slice(0, 80),
-      handle: handle.slice(0, 80),
-      avatarUrl: avatarUrl.slice(0, 1000),
-      bio: bio.slice(0, 400),
-      followers: metrics.followers,
-      totalPosts: metrics.totalPosts,
-      totalViews: metrics.totalViews,
-      totalInteractions: metrics.totalInteractions,
-      previewPosts: sanitizedPosts,
-      visibleText: visibleText.slice(0, 3200),
-    }
-  } catch (err: any) {
-    return {
-      ok: false,
-      url: route.normalizedUrl,
-      error: String(err?.message || err),
-    }
-  }
-}
-
-/**
- * Build a strictly READ-ONLY, FIRST-SCREEN-ONLY ego-browser extraction script for ONE target URL.
- * Zero scrolling, zero pagination clicks, zero form submissions, immediate stop on auth/captcha gate.
- */
-function buildEgoSinglePageReadScript(payloadPath: string): string {
-  const pathLit = JSON.stringify(payloadPath)
-  return `
-const fs = await import("node:fs/promises");
-const payload = JSON.parse(await fs.readFile(${pathLit}, "utf8"));
-const spaceName = payload.taskSpaceName || "noeflare-media-sync";
-
-async function acquireTask() {
-  try {
-    return await useTaskSpace(spaceName);
-  } catch {
-    try {
-      return await createTaskSpace(spaceName);
-    } catch {
-      return await claimTaskSpace(spaceName);
-    }
-  }
-}
-
-const task = await acquireTask();
-const item = payload.target;
-let result = { ok: false, reason: "no_target" };
-
-try {
-  const targetUrl = item?.url;
-  if (!targetUrl) {
-    result = { ok: false, reason: "no_url" };
-  } else {
-    const tabs = await task.tabs().catch(() => []);
-    const targetHost = (() => { try { return new URL(targetUrl).hostname.replace(/^www\\./, ""); } catch { return ""; } })();
-    let matchTab = tabs.find(t => {
-      if (!t || !t.label) return false;
-      try {
-        const u = new URL(t.url || "");
-        return item.exactUrl ? t.url === targetUrl : (targetHost && u.hostname.replace(/^www\\./, "").endsWith(targetHost));
-      } catch { return false; }
-    });
-    const blankTab = !matchTab
-      ? tabs.find(t => t && t.label && t.openedBy !== "unknown" && (!t.url || t.url === "about:blank"))
-      : null;
-    const page = matchTab ? task.page(matchTab.label) : (blankTab ? task.page(blankTab.label) : await task.newPage());
-    const curUrl = await page.url().catch(() => "");
-    if (!curUrl || curUrl === "about:blank" || (item.exactUrl && curUrl !== targetUrl)) {
-      await page.goto(targetUrl);
-    }
-    await page.waitForFunction(() => document.readyState === "interactive" || document.readyState === "complete", undefined, { timeout: 8000 }).catch(() => {});
-    // Brief settle for SPA hydration (read-only, zero scrolling or clicking)
-    await new Promise(r => setTimeout(r, 1200));
-
-    const snap = await page.evaluate((meta) => {
-      const href = String(location.href || "");
-      const docTitle = String(document.title || "").trim();
-      const hasPassword = !!document.querySelector('input[type="password"]');
-      const isLoginUrl = /(?:\\/login|\\/signin|passport\\.|\\/i\\/flow\\/login|\\/verify|captcha|waf|antispam|sec\\.)/i.test(href);
-      const bodyText = (document.body?.innerText || "").slice(0, 16000);
-      const secGate = /(?:安全验证|环境异常|请完成(?:安全)?验证|滑块验证|人机验证|访问过于频繁|请拖动滑块|verify you are human)/i.test(docTitle + "\\n" + bodyText.slice(0, 1200));
-      const loginWall = hasPassword || isLoginUrl || /^(?:登录|扫码登录|请登录|账号登录|登录\\/注册)/m.test(bodyText.slice(0, 600));
-
-      const pickText = (selectors) => {
-        for (const sel of selectors) {
-          try {
-            const el = document.querySelector(sel);
-            const t = (el?.textContent || "").replace(/\\s+/g, " ").trim();
-            if (t && t.length >= 1 && t.length <= 120) return t;
-          } catch {}
-        }
-        return "";
-      };
-      const pickImg = (selectors) => {
-        for (const sel of selectors) {
-          try {
-            const el = document.querySelector(sel);
-            const src = el?.getAttribute?.("src") || el?.getAttribute?.("data-src") || el?.getAttribute?.("content") || "";
-            if (src && /^https?:\\/\\//i.test(src)) return src;
-          } catch {}
-        }
-        return "";
-      };
-
-      const metaVal = (attr, val) => {
-        const el = document.querySelector('meta[' + attr + '="' + val + '"]');
-        return (el?.getAttribute("content") || "").trim();
-      };
-
-      const plat = meta.platformId || "";
-      let displayName = "";
-      let handle = meta.handleHint || "";
-      let avatarUrl = "";
-      let bio = metaVal("property", "og:description") || metaVal("name", "description") || "";
-
-      if (plat === "wechat_mp") {
-        displayName = pickText(["#js_name", ".rich_media_meta_nickname", "#profileBt a"]);
-        avatarUrl = pickImg([".wx_follow_avatar img", "#js_profile_qrcode img"]);
-      } else if (plat === "zhihu") {
-        displayName = pickText([".ProfileHeader-name", ".AuthorInfo-name", "h1.ProfileHeader-title span"]);
-        avatarUrl = pickImg(["img.UserAvatar-inner", ".AuthorInfo-avatar img", 'meta[property="og:image"]']);
-        bio = pickText([".ProfileHeader-headline", ".ztext.ProfileHeader-headline"]) || bio;
-      } else if (plat === "bilibili_article") {
-        displayName = pickText(["#h-name", ".nickname", ".up-name", ".user-name"]);
-        avatarUrl = pickImg(["#h-avatar", ".bili-avatar-img", ".up-face img", 'meta[property="og:image"]']);
-        bio = pickText([".h-sign", ".user-sign"]) || bio;
-      } else if (plat === "xiaohongshu") {
-        displayName = pickText([".user-name", ".username", ".info-part .name"]);
-        avatarUrl = pickImg([".avatar-wrapper img", ".user-avatar img", 'meta[property="og:image"]']);
-        bio = pickText([".user-desc", ".desc"]) || bio;
-      } else if (plat === "douyin") {
-        displayName = pickText(['[data-e2e="user-info"] h1', "h1"]);
-        avatarUrl = pickImg(['[data-e2e="user-info"] img', 'meta[property="og:image"]']);
-      } else if (plat === "weibo") {
-        displayName = pickText(['[class*="ProfileHeader_name"]', "h1"]);
-        avatarUrl = pickImg(['[class*="ProfileHeader_avatar"] img', 'meta[property="og:image"]']);
-      } else if (plat === "x") {
-        displayName = pickText(['[data-testid="UserName"] span', "h2"]);
-        avatarUrl = pickImg(['[data-testid="UserAvatar"] img', 'meta[property="og:image"]']);
-        bio = pickText(['[data-testid="UserDescription"]']) || bio;
-      } else if (plat === "jike") {
-        displayName = pickText(["h1", '[class*="UserHeader"] span']);
-        avatarUrl = pickImg(['[class*="Avatar"] img', 'meta[property="og:image"]']);
-      } else if (plat === "youtube") {
-        displayName = pickText(["yt-dynamic-text-view-model h1", "#channel-name #text", "h1"]);
-        avatarUrl = pickImg(["yt-avatar-shape img", "#avatar img", 'meta[property="og:image"]']);
-      }
-
-      if (!displayName && !meta.isArticleUrl && !secGate && !loginWall) {
-        displayName = metaVal("property", "og:title") || docTitle;
-      }
-      if (!avatarUrl && !meta.isArticleUrl && !secGate && !loginWall) {
-        avatarUrl = metaVal("property", "og:image");
-      }
-
-      const parseNum = (raw) => {
-        const clean = String(raw || "").trim().replace(/,/g, "");
-        const m = clean.match(/^([0-9]+(?:\\.[0-9]+)?)\\s*(亿|万|w|W|k|K|m|M)?\\+?$/);
-        if (!m) return null;
-        const v = Number(m[1]);
-        if (!Number.isFinite(v)) return null;
-        const u = (m[2] || "").toLowerCase();
-        const mult = u === "亿" ? 1e8 : (u === "万" || u === "w") ? 1e4 : u === "m" ? 1e6 : u === "k" ? 1e3 : 1;
-        return Math.round(v * mult);
-      };
-
-      const extractPair = (patterns) => {
-        for (const re of patterns) {
-          const m = bodyText.match(re);
-          if (m && m[1]) {
-            const n = parseNum(m[1]);
-            if (n !== null && n >= 0) return n;
-          }
-        }
-        return null;
-      };
-
-      const numToken = "([0-9][0-9,]*(?:\\\\.[0-9]+)?\\\\s*(?:亿|万|w|W|k|K|m|M)?\\\\+?)";
-      const followers = extractPair([
-        new RegExp("(?:粉丝数?|总粉丝|关注者|订阅者|Followers|Subscribers)[\\\\s:：\\\\n]{0,12}" + numToken, "i"),
-        new RegExp(numToken + "[\\\\s\\\\n]{0,8}(?:粉丝|关注者|订阅者|Followers|Subscribers)", "i"),
-      ]);
-      const totalPosts = extractPair([
-        new RegExp("(?:作品数?|笔记数?|文章数?|内容数?|投稿数?|总发布|Posts|Videos)[\\\\s:：\\\\n]{0,12}" + numToken, "i"),
-        new RegExp(numToken + "[\\\\s\\\\n]{0,8}(?:篇作品|条笔记|篇内容|篇文章|投稿|个视频)", "i"),
-      ]);
-      const totalViews = extractPair([
-        new RegExp("(?:总?阅读量?|总?播放量?|浏览量?|展现量?|Views)[\\\\s:：\\\\n]{0,12}" + numToken, "i"),
-        new RegExp(numToken + "[\\\\s\\\\n]{0,8}(?:阅读|播放|浏览)", "i"),
-      ]);
-      const totalInteractions = extractPair([
-        new RegExp("(?:获赞与收藏|总?获赞|总?互动量?|赞藏|点赞数?)[\\\\s:：\\\\n]{0,12}" + numToken, "i"),
-        new RegExp(numToken + "[\\\\s\\\\n]{0,8}(?:获赞与收藏|获赞|赞藏)", "i"),
-      ]);
-
-      // First-screen visible posts ONLY (zero scrolling, capped at 20)
-      const previewPosts = [];
-      const seenPostUrls = new Set();
-
-      if (meta.isArticleUrl) {
-        const artTitle = pickText(["#activity-name", "h1.Post-Title", "h1.video-title", "h1.title", "h1"]) || metaVal("property", "og:title") || docTitle;
-        const artCover = metaVal("property", "og:image") || pickImg(["article img", ".rich_media_content img"]);
-        const artExcerpt = metaVal("property", "og:description") || metaVal("name", "description") || "";
-        const artDate = pickText(["#publish_time", "time", ".ContentItem-time", ".pubdate"]);
-        if (artTitle) {
-          previewPosts.push({
-            url: href,
-            title: artTitle,
-            excerpt: artExcerpt,
-            coverUrl: artCover,
-            publishedLabel: artDate,
-          });
-        }
-      } else {
-        const cardSelectors = [
-          "article",
-          '[class*="ContentItem"]',
-          '[class*="note-item"]',
-          '[class*="bili-video-card"]',
-          '[class*="small-item"]',
-          '[class*="video-card"]',
-          '[data-testid="tweet"]',
-          '[class*="FeedCard"]',
-          "ytd-rich-grid-media",
-          "ytd-grid-video-renderer",
-        ];
-        const postHrefPattern = /(?:\\/p\\/\\d+|\\/question\\/\\d+|\\/video\\/BV[\\w]+|\\/read\\/cv\\d+|\\/explore\\/[0-9a-zA-Z]+|\\/status\\/\\d+|\\/originalPost\\/[\\w-]+|\\/watch\\?v=[\\w-]+|\\/note\\/[0-9a-zA-Z]+|mp\\.weixin\\.qq\\.com\\/s)/i;
-
-        const addPost = (p) => {
-          if (!p || !p.url || !p.title) return;
-          const cleanTitle = String(p.title).replace(/\\s+/g, " ").trim();
-          if (cleanTitle.length < 3 || cleanTitle.length > 220) return;
-          let fullUrl = p.url;
-          try { fullUrl = new URL(p.url, href).toString(); } catch { return; }
-          if (!/^https?:\\/\\//i.test(fullUrl) || seenPostUrls.has(fullUrl)) return;
-          seenPostUrls.add(fullUrl);
-          previewPosts.push({
-            url: fullUrl,
-            title: cleanTitle,
-            excerpt: String(p.excerpt || "").replace(/\\s+/g, " ").trim().slice(0, 300),
-            coverUrl: String(p.coverUrl || "").trim(),
-            publishedLabel: String(p.publishedLabel || "").trim().slice(0, 40),
-            views: p.views || 0,
-            likes: p.likes || 0,
-            comments: p.comments || 0,
-          });
-        };
-
-        for (const sel of cardSelectors) {
-          if (previewPosts.length >= 20) break;
-          const cards = Array.from(document.querySelectorAll(sel)).slice(0, 24);
-          for (const card of cards) {
-            if (previewPosts.length >= 20) break;
-            const links = Array.from(card.querySelectorAll("a[href]"));
-            const bestLink = links.find(a => postHrefPattern.test(a.getAttribute("href") || "")) || links.find(a => (a.textContent || "").trim().length >= 6);
-            if (!bestLink) continue;
-            const heading = card.querySelector("h1,h2,h3,h4,[class*='title'],[data-testid='tweetText']");
-            const title = (heading?.textContent || bestLink.getAttribute("title") || bestLink.textContent || "").trim();
-            const img = card.querySelector("img");
-            const cover = img?.getAttribute("src") || img?.getAttribute("data-src") || "";
-            const timeEl = card.querySelector("time,[class*='time'],[class*='date']");
-            const cardText = (card.innerText || "").slice(0, 400);
-            const vMatch = cardText.match(new RegExp(numToken + "\\\\s*(?:播放|阅读|浏览|次观看|views)", "i"));
-            const lMatch = cardText.match(new RegExp("(?:赞同|点赞|赞)\\\\s*" + numToken + "|" + numToken + "\\\\s*(?:赞|点赞|likes)", "i"));
-            const cMatch = cardText.match(new RegExp(numToken + "\\\\s*(?:评论|条评论|comments)", "i"));
-            addPost({
-              url: bestLink.getAttribute("href"),
-              title,
-              coverUrl: /^https?:\\/\\//i.test(cover) ? cover : "",
-              publishedLabel: (timeEl?.textContent || "").trim(),
-              views: vMatch ? parseNum(vMatch[1]) : 0,
-              likes: lMatch ? parseNum(lMatch[1] || lMatch[2]) : 0,
-              comments: cMatch ? parseNum(cMatch[1]) : 0,
-            });
-          }
-        }
-
-        // Fallback link scan if cards didn't match
-        if (previewPosts.length === 0) {
-          const anchors = Array.from(document.querySelectorAll("a[href]")).slice(0, 200);
-          for (const a of anchors) {
-            if (previewPosts.length >= 20) break;
-            const h = a.getAttribute("href") || "";
-            if (!postHrefPattern.test(h)) continue;
-            const title = (a.getAttribute("title") || a.textContent || "").trim();
-            addPost({ url: h, title });
-          }
-        }
-      }
-
-      const hasUsefulData = Boolean(displayName || previewPosts.length > 0 || followers !== null);
-      const needsLogin = secGate || (loginWall && !hasUsefulData);
-
-      return {
-        url: href,
-        title: docTitle,
-        needsLogin,
-        authGateReason: secGate
-          ? "登录已过期或触发平台安全校验，请前往浏览器重新登录"
-          : (needsLogin ? "登录已过期，请前往浏览器重新登录" : ""),
-        displayName,
-        handle,
-        avatarUrl,
-        bio,
-        followers,
-        totalPosts,
-        totalViews,
-        totalInteractions,
-        previewPosts,
-        visibleText: bodyText.slice(0, 3200),
-      };
-    }, {
-      platformId: item.platformId,
-      handleHint: item.handleHint || "",
-      isArticleUrl: Boolean(item.isArticleUrl),
-      isPublicHome: Boolean(item.isPublicHome),
-    });
-
-    result = { ok: true, ...snap };
-  }
-} catch (err) {
-  result = { ok: false, error: String(err?.message || err) };
-}
-
-console.log("__NF_MEDIA_SYNC__" + JSON.stringify(result));
-`.trim()
-}
-
-function extractSyncMarkerJson<T>(stdout: string): T | null {
-  const lines = String(stdout || '').split('\n')
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const idx = lines[i].indexOf('__NF_MEDIA_SYNC__')
-    if (idx >= 0) {
-      try {
-        return JSON.parse(lines[i].slice(idx + '__NF_MEDIA_SYNC__'.length)) as T
-      } catch {}
-    }
-  }
-  return null
-}
-
 function parseDailyTargetMs(dailyTime: string, refMs: number): number {
   const d = new Date(refMs)
   const m = String(dailyTime || '09:00').match(/^(\d{1,2}):(\d{2})$/)
@@ -1156,20 +420,34 @@ function sleepMs(ms: number): Promise<void> {
   })
 }
 
+const MEDIA_COLLECTION_DENIED_MSG = '已在「插件 → 工具与权限」中关闭渠道数据采集。'
+
 /**
  * Cordis Vertical Plugin:
- * - Magic Single-URL Account Resolver (`media.account.resolveUrl`)
+ * - Magic Single-URL Account Resolver (`media.account.resolveUrl`) -> delegates to `channel-extractor.ts`
  * - Permanent Local Online Posts Wall (`media.posts.*` + auto-matching to local works)
- * - Zero-Risk Serial First-Screen Safe Sync (`media.sync.runNow`)
+ * - Zero-Risk Serial First-Screen Safe Sync (`media.sync.runNow`) + Referer-aware local avatar cache
+ * - Governed by Built-in Tool permission `permissions.allowMediaCollection`
  * - Multi-Channel Accounts, Work Distribution Ledger & Daily AI Auto-Collector.
  */
 export const channelsAnalyticsPlugin = {
   name: 'plugin-channels-analytics',
-  inject: ['rpc', 'mediaLedger', 'publish', 'spaces', 'catalog', 'works', 'tools'],
+  inject: ['rpc', 'mediaLedger', 'publish', 'spaces', 'catalog', 'works', 'tools', 'settings'],
   apply(ctx: Context) {
     const ledger = ctx.mediaLedger
     const syncLock = new KeyedMutex()
     let syncInFlight = false
+
+    const isMediaCollectionAllowed = async (): Promise<boolean> => {
+      const cur = await ctx.settings.get().catch(() => null)
+      return cur?.permissions?.allowMediaCollection !== false
+    }
+
+    const assertMediaCollectionAllowed = async (): Promise<void> => {
+      if (!(await isMediaCollectionAllowed())) {
+        fail('E_DENIED', MEDIA_COLLECTION_DENIED_MSG)
+      }
+    }
 
     const notifyMediaChanged = (action: string, extra: Record<string, any> = {}) => {
       const payload = {action, ts: now(), ...extra}
@@ -1296,6 +574,7 @@ export const channelsAnalyticsPlugin = {
           accountName: acct?.displayName || '',
           accountHandle: acct?.handle || '',
           accountAvatarUrl: acct?.avatarUrl || '',
+          accountAvatarLocalPath: acct?.avatarLocalPath || '',
         }
       })
     }
@@ -1429,253 +708,72 @@ export const channelsAnalyticsPlugin = {
       }
     }
 
-    const runEgoSinglePageRead = async (
-      egoPath: string,
-      target: {url: string, platformId: string, handleHint?: string, isArticleUrl?: boolean, isPublicHome?: boolean, exactUrl?: boolean},
-    ): Promise<RawPageExtract | null> => {
-      const payloadFile = join(tmpdir(), `noeflare-media-read-${shortId('mread')}-${now()}.json`)
-      try {
-        await writeFile(
-          payloadFile,
-          JSON.stringify({taskSpaceName: 'noeflare-media-sync', target}),
-          {encoding: 'utf8', mode: 0o600},
-        )
-        const script = buildEgoSinglePageReadScript(payloadFile)
-        const {stdout} = await execFileAsync(egoPath, ['nodejs', '-e', script], {
-          timeout: 22_000,
-          maxBuffer: 4 * 1024 * 1024,
-        })
-        return extractSyncMarkerJson<RawPageExtract>(stdout)
-      } catch {
-        return null
-      } finally {
-        await rm(payloadFile, {force: true}).catch(() => {})
-      }
-    }
-
-    /**
-     * Step 3 (Optional): ONE fast lightweight LLM JSON-extraction call on the first ~2500 chars of visible page text.
-     * Strict try/catch + short timeout (12s); skipped when provider is 'offline' / 'clipboard' / unavailable.
-     */
-    const tryLlmProfileEnhance = async (input: {
-      url: string
-      platformName: string
-      visibleText: string
-      current: {
-        displayName: string
-        handle: string
-        notes: string
-        followers: number | null
-        totalPosts: number | null
-        totalViews: number | null
-        totalInteractions: number | null
-        previewPosts: ResolvedPreviewPost[]
-      }
-    }): Promise<{
-      displayName?: string
-      handle?: string
-      bio?: string
-      followers?: number
-      totalPosts?: number
-      totalViews?: number
-      totalInteractions?: number
-      previewPosts?: ResolvedPreviewPost[]
-    } | null> => {
-      const text = String(input.visibleText || '').trim().slice(0, 2500)
-      if (text.length < 40) return null
-
-      const llmSvc = ctx.get('llm' as any, true) as Llm | undefined
-      const settingsSvc = ctx.get('settings' as any, true) as any
-      if (!llmSvc?.chat) return null
-      const curSettings = await settingsSvc?.get?.().catch(() => null)
-      const providerId = String(curSettings?.provider || llmSvc.defaultRoute?.provider || '')
-      if (!providerId || providerId === 'offline' || providerId === 'clipboard') return null
-
-      try {
-        const res = await llmSvc.chat(
-          {},
-          {
-            json: true,
-            temperature: 0,
-            maxTokens: 900,
-            reasoningEffort: 'off',
-            signal: AbortSignal.timeout(12_000),
-            messages: [
-              {
-                role: 'system',
-                content:
-                  '你是一个严格只从给定网页可见文本中提取自媒体创作者资料的结构化提取器。只输出合法 JSON 对象，绝不编造文本中未出现的数据。字段：{"displayName":string|null,"handle":string|null,"bio":string|null,"followers":number|null,"totalPosts":number|null,"totalViews":number|null,"totalInteractions":number|null,"previewPosts":[{"title":string,"url":string,"publishedLabel":string,"views":number,"likes":number,"comments":number}]}。找不到的字段填 null 或空数组。',
-              },
-              {
-                role: 'user',
-                content: `平台：${input.platformName}\n链接：${input.url}\n页面可见文本（前 2500 字）：\n${text}`,
-              },
-            ],
-          },
-        )
-        const raw = String(res?.text || '').trim()
-        const jsonMatch = raw.match(/\{[\s\S]*\}/)
-        if (!jsonMatch) return null
-        const parsed = JSON.parse(jsonMatch[0])
-        if (!parsed || typeof parsed !== 'object') return null
-
-        const out: {
-          displayName?: string
-          handle?: string
-          bio?: string
-          followers?: number
-          totalPosts?: number
-          totalViews?: number
-          totalInteractions?: number
-          previewPosts?: ResolvedPreviewPost[]
-        } = {}
-
-        if (typeof parsed.displayName === 'string' && parsed.displayName.trim()) {
-          out.displayName = parsed.displayName.trim().slice(0, 80)
-        }
-        if (typeof parsed.handle === 'string' && parsed.handle.trim()) {
-          out.handle = parsed.handle.trim().replace(/^@+/, '').slice(0, 80)
-        }
-        if (typeof parsed.bio === 'string' && parsed.bio.trim()) {
-          out.bio = parsed.bio.trim().slice(0, 400)
-        }
-        const f = parseMetricNumber(parsed.followers)
-        const p = parseMetricNumber(parsed.totalPosts)
-        const v = parseMetricNumber(parsed.totalViews)
-        const inter = parseMetricNumber(parsed.totalInteractions)
-        if (f !== null) out.followers = f
-        if (p !== null) out.totalPosts = p
-        if (v !== null) out.totalViews = v
-        if (inter !== null) out.totalInteractions = inter
-        if (Array.isArray(parsed.previewPosts) && parsed.previewPosts.length > 0) {
-          const cleanPosts = sanitizePreviewPosts(
-            parsed.previewPosts.map((item: any) => ({
-              ...item,
-              url: item?.url || input.url,
-            })),
-            input.url,
-          )
-          if (cleanPosts.length > 0) out.previewPosts = cleanPosts
-        }
-        return Object.keys(out).length > 0 ? out : null
-      } catch {
-        return null
-      }
-    }
-
     /**
      * Magic Single-URL Resolver (`media.account.resolveUrl`).
+     * Delegates snapshot + AI-First semantic extraction + Referer-aware local avatar caching to `channel-extractor.ts`.
      */
     const resolveAccountUrl = async (rawUrl: string): Promise<{ok: true, resolved: ResolvedAccountProfile}> => {
+      await assertMediaCollectionAllowed()
       const route = detectPlatformFromUrl(rawUrl)
-      const settingsSvc = ctx.get('settings' as any, true) as any
       const llmSvc = ctx.get('llm' as any, true) as Llm | undefined
-      const curSettings = await settingsSvc?.get?.().catch(() => null)
+      const curSettings = await ctx.settings.get().catch(() => null)
       const isOfflineMode = curSettings?.provider === 'offline' || llmSvc?.defaultRoute?.provider === 'offline'
-
       const pubStatus = !isOfflineMode ? await ctx.publish.status().catch(() => null) : null
 
-      let extracted: RawPageExtract | null = null
-      let method: 'ego' | 'fetch' | 'heuristic' = 'heuristic'
-      let warning = ''
-
-      // Prefer real logged-in ego-browser session when available (skipping ego in offline test mode)
-      if (pubStatus?.egoAvailable && pubStatus.egoPath && !isOfflineMode) {
-        const egoRes = await runEgoSinglePageRead(pubStatus.egoPath, {
-          url: route.normalizedUrl,
+      const extracted = await extractChannelFromUrl({
+        ctx,
+        route: {
+          normalizedUrl: route.normalizedUrl,
           platformId: route.platformId,
-          handleHint: route.handleHint,
-          isArticleUrl: route.isArticleUrl,
-          isPublicHome: true,
-          exactUrl: true,
-        })
-        if (egoRes?.ok) {
-          extracted = egoRes
-          method = 'ego'
-        }
-      }
-
-      // Clean standard HTTP fetch HTML fallback (also ideal for WeChat MP `mp.weixin.qq.com/s/...` or when ego didn't extract displayName)
-      const needsFetchFallback =
-        !extracted ||
-        (!extracted.needsLogin && !extracted.displayName && (extracted.previewPosts?.length || 0) === 0)
-      if (needsFetchFallback) {
-        const fetchRes = await fetchPublicHtmlExtract(route)
-        if (fetchRes.ok) {
-          if (!extracted || (!extracted.displayName && fetchRes.displayName) || (fetchRes.previewPosts?.length || 0) > (extracted.previewPosts?.length || 0)) {
-            extracted = {
-              ...(extracted || {}),
-              ...fetchRes,
-              displayName: extracted?.displayName || fetchRes.displayName,
-              handle: extracted?.handle || fetchRes.handle,
-              avatarUrl: extracted?.avatarUrl || fetchRes.avatarUrl,
-              bio: extracted?.bio || fetchRes.bio,
-              followers: extracted?.followers ?? fetchRes.followers ?? null,
-              totalPosts: extracted?.totalPosts ?? fetchRes.totalPosts ?? null,
-              totalViews: extracted?.totalViews ?? fetchRes.totalViews ?? null,
-              totalInteractions: extracted?.totalInteractions ?? fetchRes.totalInteractions ?? null,
-              previewPosts: (extracted?.previewPosts?.length ? extracted.previewPosts : fetchRes.previewPosts) || [],
-              visibleText: extracted?.visibleText || fetchRes.visibleText || '',
-            }
-            if (method === 'heuristic') method = 'fetch'
-          }
-        } else if (fetchRes.needsLogin && !extracted) {
-          extracted = fetchRes
-          method = 'fetch'
-        }
-      }
-
-      let displayName = cleanProfileTitle(extracted?.displayName || '', route.platformId)
-      let handle = String(extracted?.handle || route.handleHint || '').trim().replace(/^@+/, '')
-      const avatarUrl = String(extracted?.avatarUrl || '').trim()
-      let notes = String(extracted?.bio || '').trim().slice(0, 400)
-      let followers: number | null = extracted?.followers ?? null
-      let totalPosts: number | null = extracted?.totalPosts ?? null
-      let totalViews: number | null = extracted?.totalViews ?? null
-      let totalInteractions: number | null = extracted?.totalInteractions ?? null
-      let previewPosts: ResolvedPreviewPost[] = sanitizePreviewPosts(extracted?.previewPosts || [], route.normalizedUrl)
-      let loginStatus: AccountLoginStatus = 'unknown'
-      let aiEnhanced = false
-
-      if (extracted?.needsLogin) {
-        loginStatus = 'expired'
-        warning = extracted.authGateReason || '该页面需要登录态才能读取完整主页数据，已先为你预填平台信息，可随时在浏览器登录后同步。'
-      } else if (extracted?.ok) {
-        loginStatus = method === 'ego' ? 'ready' : 'unknown'
-      }
-
-      // Step 3: Optional lightweight LLM structured extraction if key fields are still missing
-      const missingKeyFields = !displayName || (followers === null && totalPosts === null) || previewPosts.length === 0
-      if (missingKeyFields && !extracted?.needsLogin && extracted?.visibleText && !isOfflineMode) {
-        const llmData = await tryLlmProfileEnhance({
-          url: route.normalizedUrl,
           platformName: route.platform.name,
-          visibleText: extracted.visibleText,
-          current: {displayName, handle, notes, followers, totalPosts, totalViews, totalInteractions, previewPosts},
-        })
-        if (llmData) {
-          let changed = false
-          if (!displayName && llmData.displayName) { displayName = llmData.displayName; changed = true }
-          if (!handle && llmData.handle) { handle = llmData.handle; changed = true }
-          if (!notes && llmData.bio) { notes = llmData.bio; changed = true }
-          if (followers === null && llmData.followers !== undefined) { followers = llmData.followers; changed = true }
-          if (totalPosts === null && llmData.totalPosts !== undefined) { totalPosts = llmData.totalPosts; changed = true }
-          if (totalViews === null && llmData.totalViews !== undefined) { totalViews = llmData.totalViews; changed = true }
-          if (totalInteractions === null && llmData.totalInteractions !== undefined) { totalInteractions = llmData.totalInteractions; changed = true }
-          if (previewPosts.length === 0 && llmData.previewPosts?.length) { previewPosts = llmData.previewPosts; changed = true }
-          if (changed) aiEnhanced = true
+          platformShort: route.platform.short,
+          handleHint: route.handleHint,
+          canonicalHomeUrl: route.canonicalHomeUrl,
+          isArticleUrl: route.isArticleUrl,
+        },
+        egoPath: pubStatus?.egoAvailable ? pubStatus.egoPath : undefined,
+        isOfflineMode,
+        exactUrl: true,
+      })
+
+      let displayName = extracted.displayName
+      const handle = extracted.handle || route.handleHint
+      const avatarUrl = extracted.avatarUrl
+      const notes = extracted.bio
+      const followers = extracted.followers
+      const totalPosts = extracted.totalPosts
+      const totalViews = extracted.totalViews
+      const totalInteractions = extracted.totalInteractions
+      const previewPosts = extracted.previewPosts
+      let loginStatus: AccountLoginStatus = 'unknown'
+      let warning = extracted.warning || ''
+
+      if (extracted.needsLogin) {
+        loginStatus = 'expired'
+        if (!warning) {
+          warning = extracted.authGateReason || '该页面需要登录态才能读取完整主页数据，已先为你预填平台信息，可随时在浏览器登录后同步。'
         }
+      } else if (extracted.ok) {
+        loginStatus = extracted.method === 'ego' ? 'ready' : 'unknown'
       }
 
-      // Heuristic fallback when unreachable / offline / synthetic
       if (!displayName) {
         displayName = handle
           ? (route.platformId === 'wechat_mp' ? `${route.platform.short}账号` : handle)
           : `${route.platform.name}账号`
-        if (method === 'heuristic' && !warning) {
+        if (extracted.method === 'heuristic' && !warning) {
           warning = '未能直接读取公开页面内容，已根据链接自动识别平台与账号标识；确认添加后可随时点「同步」刷新。'
         }
       }
+
+      const avatarLocalPath = avatarUrl
+        ? await cacheAvatarLocally({
+            avatarUrl,
+            pageUrl: extracted.url || route.normalizedUrl,
+            dataDir: ledger.dir,
+            accountKey: `${route.platformId}_${handle || displayName}`,
+          })
+        : ''
 
       const resolved: ResolvedAccountProfile = {
         platformId: route.platformId,
@@ -1685,6 +783,7 @@ export const channelsAnalyticsPlugin = {
         displayName: displayName.slice(0, 80),
         handle: handle.slice(0, 80),
         avatarUrl: avatarUrl.slice(0, 1000),
+        avatarLocalPath,
         homeUrl: route.canonicalHomeUrl,
         loginStatus,
         followers: Math.max(0, followers ?? 0),
@@ -1693,8 +792,8 @@ export const channelsAnalyticsPlugin = {
         totalInteractions: Math.max(0, totalInteractions ?? 0),
         notes,
         previewPosts,
-        method,
-        aiEnhanced,
+        method: extracted.method,
+        aiEnhanced: extracted.aiEnhanced,
         ...(warning ? {warning} : {}),
       }
 
@@ -1709,6 +808,7 @@ export const channelsAnalyticsPlugin = {
      * - Safety Fuse: immediately stop for any account hitting a login/verification gate (zero retries/bypasses)
      */
     const runSyncNow = async (input: {accountId?: string, source?: 'manual' | 'auto', isScheduled?: boolean} = {}) => {
+      await assertMediaCollectionAllowed()
       return syncLock.run('media:sync', async () => {
         syncInFlight = true
         const startedAt = now()
@@ -1739,11 +839,9 @@ export const channelsAnalyticsPlugin = {
             }
           }
 
-          const settingsSvc = ctx.get('settings' as any, true) as any
           const llmSvc = ctx.get('llm' as any, true) as Llm | undefined
-          const curSettings = await settingsSvc?.get?.().catch(() => null)
+          const curSettings = await ctx.settings.get().catch(() => null)
           const isOfflineMode = curSettings?.provider === 'offline' || llmSvc?.defaultRoute?.provider === 'offline'
-
           const pubStatus = !isOfflineMode
             ? await ctx.publish.status().catch(() => null)
             : null
@@ -1771,7 +869,9 @@ export const channelsAnalyticsPlugin = {
             const localInteractions = acctBindings.reduce((s, b) => s + b.likes + b.comments + b.saves + b.shares, 0)
 
             let nextLoginStatus: AccountLoginStatus = acct.loginStatus
-            let nextAvatarUrl = acct.avatarUrl
+            let nextDisplayName = acct.displayName
+            let nextAvatarUrl = normalizeImageUrl(acct.avatarUrl) || acct.avatarUrl
+            let nextAvatarLocalPath = acct.avatarLocalPath || ''
             let nextNotes = acct.notes
             let remoteMetrics: {
               followers?: number
@@ -1786,52 +886,87 @@ export const channelsAnalyticsPlugin = {
               const hasHome = Boolean(acct.homeUrl && /^https?:\/\//i.test(acct.homeUrl))
               const targetUrl = hasHome ? acct.homeUrl : (plat.creatorUrl || plat.loginUrl)
 
-              let pageRes: RawPageExtract | null = null
-              if (targetUrl && pubStatus?.egoAvailable && pubStatus.egoPath) {
-                const route = hasHome ? detectPlatformFromUrl(targetUrl) : null
-                pageRes = await runEgoSinglePageRead(pubStatus.egoPath, {
-                  url: targetUrl,
-                  platformId: acct.platformId,
-                  handleHint: acct.handle,
-                  isArticleUrl: Boolean(route?.isArticleUrl),
-                  isPublicHome: hasHome,
+              if (targetUrl) {
+                const route = hasHome
+                  ? detectPlatformFromUrl(targetUrl)
+                  : {
+                      normalizedUrl: targetUrl,
+                      platformId: acct.platformId,
+                      platform: plat,
+                      handleHint: acct.handle,
+                      canonicalHomeUrl: targetUrl,
+                      isArticleUrl: false,
+                    }
+
+                const extracted = await extractChannelFromUrl({
+                  ctx,
+                  route: {
+                    normalizedUrl: route.normalizedUrl,
+                    platformId: acct.platformId,
+                    platformName: plat.name,
+                    platformShort: plat.short,
+                    handleHint: acct.handle || route.handleHint,
+                    canonicalHomeUrl: route.canonicalHomeUrl,
+                    isArticleUrl: route.isArticleUrl,
+                  },
+                  egoPath: pubStatus?.egoAvailable ? pubStatus.egoPath : undefined,
+                  isOfflineMode,
                   exactUrl: hasHome,
                 })
-              } else if (hasHome) {
-                const route = detectPlatformFromUrl(acct.homeUrl)
-                pageRes = await fetchPublicHtmlExtract(route)
-              }
 
-              // Safety Fuse: stop IMMEDIATELY on auth/verification gate (zero retries, zero bypasses!)
-              if (pageRes?.needsLogin) {
-                nextLoginStatus = 'expired'
-                expiredLogins++
-              } else if (pageRes?.ok) {
-                if (pubStatus?.egoAvailable) nextLoginStatus = 'ready'
-                if (!nextAvatarUrl && pageRes.avatarUrl) nextAvatarUrl = pageRes.avatarUrl
-                if (!nextNotes && pageRes.bio) nextNotes = pageRes.bio
-
-                const f = typeof pageRes.followers === 'number' ? pageRes.followers : null
-                const p = typeof pageRes.totalPosts === 'number' ? pageRes.totalPosts : null
-                const v = typeof pageRes.totalViews === 'number' ? pageRes.totalViews : null
-                const inter = typeof pageRes.totalInteractions === 'number' ? pageRes.totalInteractions : null
-                if (f !== null || p !== null || v !== null || inter !== null) {
-                  remoteMetrics = {
-                    ...(f !== null ? {followers: f} : {}),
-                    ...(p !== null ? {totalPosts: p} : {}),
-                    ...(v !== null ? {totalViews: v} : {}),
-                    ...(inter !== null ? {totalInteractions: inter} : {}),
+                // Safety Fuse: stop IMMEDIATELY on auth/verification gate (zero retries, zero bypasses!)
+                if (extracted.needsLogin) {
+                  nextLoginStatus = 'expired'
+                  expiredLogins++
+                } else if (extracted.ok) {
+                  if (extracted.method === 'ego') nextLoginStatus = 'ready'
+                  if (extracted.displayName && isGenericPlatformBrandName(nextDisplayName) && !isGenericPlatformBrandName(extracted.displayName)) {
+                    nextDisplayName = extracted.displayName
                   }
-                  remoteHits++
-                }
-                if (Array.isArray(pageRes.previewPosts) && pageRes.previewPosts.length > 0) {
-                  discoveredPosts = sanitizePreviewPosts(pageRes.previewPosts, targetUrl)
-                  if (!remoteMetrics) remoteHits++
+                  if (extracted.avatarUrl && (!nextAvatarUrl || extracted.avatarUrl !== nextAvatarUrl)) {
+                    nextAvatarUrl = extracted.avatarUrl
+                  }
+                  if (!nextNotes && extracted.bio) nextNotes = extracted.bio
+
+                  const f = typeof extracted.followers === 'number' ? extracted.followers : null
+                  const p = typeof extracted.totalPosts === 'number' ? extracted.totalPosts : null
+                  const v = typeof extracted.totalViews === 'number' ? extracted.totalViews : null
+                  const inter = typeof extracted.totalInteractions === 'number' ? extracted.totalInteractions : null
+                  if (f !== null || p !== null || v !== null || inter !== null) {
+                    remoteMetrics = {
+                      ...(f !== null ? {followers: f} : {}),
+                      ...(p !== null ? {totalPosts: p} : {}),
+                      ...(v !== null ? {totalViews: v} : {}),
+                      ...(inter !== null ? {totalInteractions: inter} : {}),
+                    }
+                    remoteHits++
+                  }
+                  if (Array.isArray(extracted.previewPosts) && extracted.previewPosts.length > 0) {
+                    discoveredPosts = sanitizeExtractedPosts(extracted.previewPosts, targetUrl, nextAvatarUrl)
+                    if (!remoteMetrics) remoteHits++
+                  }
                 }
               }
             }
 
-            // Upsert first-screen visible posts into permanent local `channel_posts` table + auto-match local works
+            // Referer-aware local avatar cache refresh when missing or avatar URL updated
+            if (nextAvatarUrl) {
+              const needsCache =
+                !nextAvatarLocalPath ||
+                nextAvatarUrl !== acct.avatarUrl ||
+                !existsSync(nextAvatarLocalPath)
+              if (needsCache) {
+                const cached = await cacheAvatarLocally({
+                  avatarUrl: nextAvatarUrl,
+                  pageUrl: acct.homeUrl || nextAvatarUrl,
+                  dataDir: ledger.dir,
+                  accountKey: acct.id,
+                })
+                if (cached) nextAvatarLocalPath = cached
+              }
+            }
+
+            // Upsert first-screen visible posts into permanent local `channel_posts` table + purge stale pseudo/avatar rows
             if (discoveredPosts.length > 0) {
               const matchedInputs: UpsertChannelPostInput[] = discoveredPosts.map(p => {
                 const hit = localWorkIndex.matchPost({url: p.url, title: p.title})
@@ -1841,8 +976,13 @@ export const channelsAnalyticsPlugin = {
                   matchedSpaceId: hit?.spaceId || '',
                 }
               })
-              const upserted = ledger.upsertChannelPosts(acct.id, acct.platformId, matchedInputs)
+              const upserted = ledger.upsertChannelPosts(acct.id, acct.platformId, matchedInputs, {
+                cleanStale: true,
+                accountAvatarUrl: nextAvatarUrl,
+              })
               postsSynced += upserted.length
+            } else {
+              ledger.cleanStaleChannelPosts(acct.id, nextAvatarUrl)
             }
 
             const existingPostCount = ledger.countPostsByAccount()[acct.id] || 0
@@ -1880,8 +1020,9 @@ export const channelsAnalyticsPlugin = {
               id: acct.id,
               platformId: acct.platformId,
               handle: acct.handle,
-              displayName: acct.displayName,
+              displayName: nextDisplayName,
               avatarUrl: nextAvatarUrl,
+              avatarLocalPath: nextAvatarLocalPath,
               homeUrl: acct.homeUrl,
               notes: nextNotes,
               loginStatus: nextLoginStatus,
@@ -1945,12 +1086,15 @@ export const channelsAnalyticsPlugin = {
     ctx.effect(() => {
       const timer = setInterval(() => {
         if (syncInFlight) return
-        try {
-          const sched = ledger.getSchedule()
-          if (isScheduleDue(sched, now())) {
-            void runSyncNow({source: 'auto', isScheduled: true}).catch(() => {})
-          }
-        } catch {}
+        void (async () => {
+          try {
+            if (!(await isMediaCollectionAllowed())) return
+            const sched = ledger.getSchedule()
+            if (isScheduleDue(sched, now())) {
+              await runSyncNow({source: 'auto', isScheduled: true})
+            }
+          } catch {}
+        })()
       }, 60_000)
       timer.unref?.()
       return () => clearInterval(timer)
@@ -1969,8 +1113,23 @@ export const channelsAnalyticsPlugin = {
       return enrichAccounts(ledger.listAccounts(), ledger.listBindings(), ledger.countPostsByAccount())
     }, '列出全部自媒体渠道账号（含多账号同平台支持、平台配色与关联作品统计）')
 
-    m('media.account.save', p => {
-      const saved = ledger.saveAccount(p || {})
+    m('media.account.save', async p => {
+      const input = {...(p || {})}
+      if (input.avatarUrl) {
+        input.avatarUrl = normalizeImageUrl(input.avatarUrl) || input.avatarUrl
+      }
+      let saved = ledger.saveAccount(input)
+      if (saved.avatarUrl && !saved.avatarLocalPath && (await isMediaCollectionAllowed())) {
+        const cached = await cacheAvatarLocally({
+          avatarUrl: saved.avatarUrl,
+          pageUrl: saved.homeUrl || saved.avatarUrl,
+          dataDir: ledger.dir,
+          accountKey: saved.id,
+        })
+        if (cached) {
+          saved = ledger.saveAccount({id: saved.id, avatarLocalPath: cached})
+        }
+      }
       const enriched = enrichAccounts([saved], ledger.listBindings(), ledger.countPostsByAccount())[0]
       notifyMediaChanged('account.save', {accountId: saved.id})
       return enriched
@@ -2016,7 +1175,10 @@ export const channelsAnalyticsPlugin = {
         }
       })
 
-      const upserted = ledger.upsertChannelPosts(accountId, platformId, inputs)
+      const upserted = ledger.upsertChannelPosts(accountId, platformId, inputs, {
+        cleanStale: true,
+        accountAvatarUrl: acct?.avatarUrl || '',
+      })
       const accountsById = new Map(ledger.listAccounts().map(a => [a.id, a]))
       const enriched = await autoMatchAndEnrichPosts(upserted, accountsById)
       notifyMediaChanged('posts.saveBatch', {accountId, count: enriched.length})
@@ -2267,6 +1429,7 @@ export const channelsAnalyticsPlugin = {
         },
       },
       async run(args) {
+        await assertMediaCollectionAllowed()
         return runSyncNow({
           accountId: args?.accountId ? String(args.accountId) : undefined,
           source: 'manual',

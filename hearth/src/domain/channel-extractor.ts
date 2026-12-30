@@ -1,0 +1,1622 @@
+import {execFile} from 'node:child_process'
+import {createHash} from 'node:crypto'
+import {mkdir, rm, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {promisify} from 'node:util'
+import type {Context} from 'cordis'
+import type {Llm} from '../agent/llm.ts'
+import {now, shortId} from '../core/util.ts'
+import {toLocalDateKey} from './media-ledger.ts'
+
+const execFileAsync = promisify(execFile)
+
+export const POLITE_BROWSER_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
+
+export interface SnapshotLinkCandidate {
+  text: string
+  href: string
+  nearbyText: string
+  imgUrl?: string
+}
+
+export interface SnapshotImageCandidate {
+  url: string
+  alt: string
+  width: number
+  height: number
+  nearTop: boolean
+}
+
+export interface PageSnapshot {
+  ok: boolean
+  url: string
+  title: string
+  needsLogin?: boolean
+  authGateReason?: string
+  meta: {
+    ogTitle: string
+    ogDescription: string
+    description: string
+    ogImage: string
+  }
+  jsonLd: Array<{
+    type?: string
+    name?: string
+    authorName?: string
+    image?: string
+    description?: string
+  }>
+  wechatMeta?: {
+    displayName?: string
+    handle?: string
+    avatarUrl?: string
+    bio?: string
+    msgTitle?: string
+    msgDesc?: string
+    msgCover?: string
+    publishedAt?: number
+    publishedLabel?: string
+  }
+  visibleText: string
+  links: SnapshotLinkCandidate[]
+  imageCandidates: SnapshotImageCandidate[]
+  error?: string
+}
+
+export interface ExtractedPreviewPost {
+  remotePostId?: string
+  url: string
+  title: string
+  excerpt?: string
+  coverUrl?: string
+  publishedAt?: number
+  publishedLabel?: string
+  views?: number
+  likes?: number
+  comments?: number
+  saves?: number
+}
+
+export interface ExtractChannelRoute {
+  normalizedUrl: string
+  platformId: string
+  platformName: string
+  platformShort: string
+  handleHint: string
+  canonicalHomeUrl: string
+  isArticleUrl: boolean
+}
+
+export interface ExtractChannelOptions {
+  ctx: Context
+  route: ExtractChannelRoute
+  egoPath?: string
+  isOfflineMode?: boolean
+  exactUrl?: boolean
+}
+
+export interface ExtractedChannelResult {
+  ok: boolean
+  url: string
+  method: 'ego' | 'fetch' | 'heuristic'
+  aiEnhanced: boolean
+  needsLogin: boolean
+  authGateReason?: string
+  displayName: string
+  handle: string
+  avatarUrl: string
+  bio: string
+  followers: number | null
+  totalPosts: number | null
+  totalViews: number | null
+  totalInteractions: number | null
+  previewPosts: ExtractedPreviewPost[]
+  warning?: string
+}
+
+/**
+ * Parse human-formatted Chinese/English numbers like `"1.28万"`, `"3.5w"`, `"12,480"`, `"9.2k"`.
+ */
+export function parseMetricNumber(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return Math.round(raw)
+  }
+  const s = String(raw ?? '').trim().replace(/,/g, '')
+  if (!s) return null
+  const m = s.match(/^([0-9]+(?:\.[0-9]+)?)\s*(亿|万|w|W|k|K|m|M)?\+?$/i)
+  if (!m) return null
+  const num = Number(m[1])
+  if (!Number.isFinite(num) || num < 0) return null
+  const unit = (m[2] || '').toLowerCase()
+  const mult = unit === '亿'
+    ? 100_000_000
+    : unit === '万' || unit === 'w'
+      ? 10_000
+      : unit === 'm'
+        ? 1_000_000
+        : unit === 'k'
+          ? 1_000
+          : 1
+  return Math.round(num * mult)
+}
+
+/**
+ * Normalize protocol-relative (`//i0.hdslb.com/...`) and relative URLs to absolute `https://` / `http://`.
+ */
+export function normalizeImageUrl(raw: unknown, baseUrl?: string): string {
+  const s = String(raw ?? '').trim()
+  if (!s || /^data:/i.test(s) || /^blob:/i.test(s) || /^javascript:/i.test(s)) return ''
+  const cleaned = s.replace(/\\x26/g, '&').replace(/\\\//g, '/')
+  if (cleaned.startsWith('//')) {
+    return `https:${cleaned}`.slice(0, 2000)
+  }
+  try {
+    const resolved = baseUrl ? new URL(cleaned, baseUrl).toString() : new URL(cleaned).toString()
+    if (!/^https?:\/\//i.test(resolved)) return ''
+    return resolved.slice(0, 2000)
+  } catch {
+    return ''
+  }
+}
+
+function normalizeUrlComparisonKey(raw: string): string {
+  const normalized = normalizeImageUrl(raw)
+  if (!normalized) return ''
+  try {
+    const u = new URL(normalized)
+    // Strip query string and Bilibili `@128w_128h...` resize suffixes for avatar equality comparison
+    const host = u.hostname.toLowerCase()
+    const path = u.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '').replace(/\/+$/, '')
+    return `${host}${path}`.toLowerCase()
+  } catch {
+    return normalized.toLowerCase()
+  }
+}
+
+// ── Post-Extraction Hygiene Guards ──────────────────────────────────────────
+
+const GENERIC_PLATFORM_BRAND_NAMES = new Set([
+  '抖音',
+  '抖音短视频',
+  'douyin',
+  '知乎',
+  'zhihu',
+  'b站',
+  '哔哩哔哩',
+  'bilibili',
+  '哔哩哔哩弹幕视频网',
+  '小红书',
+  'xiaohongshu',
+  'rednote',
+  '微博',
+  '新浪微博',
+  'weibo',
+  '微信公众平台',
+  '微信公众号',
+  '公众号',
+  'wechat',
+  '即刻',
+  'jike',
+  'youtube',
+  'x',
+  'twitter',
+  '首页',
+  '登录',
+  '安全验证',
+])
+
+const NAV_PSEUDO_TITLES = new Set([
+  '首页',
+  '动态',
+  '投稿',
+  '视频',
+  '合集',
+  '专栏',
+  '文章',
+  '回答',
+  '提问',
+  '想法',
+  '收藏',
+  '关注',
+  '粉丝',
+  '喜欢',
+  '作品',
+  '笔记',
+  '全部',
+  '更多',
+  '展开',
+  '收起',
+  '登录',
+  '注册',
+  '私信',
+  '分享',
+  '转发',
+  '评论',
+  '点赞',
+  '查看全部',
+  '查看更多',
+  '主页',
+  '个人主页',
+  '创作者中心',
+  '消息',
+  '设置',
+  '返回顶部',
+  '立即登录',
+  'home',
+  'videos',
+  'posts',
+  'shorts',
+  'playlists',
+  'community',
+  'about',
+])
+
+export function isGenericPlatformBrandName(rawName: string): boolean {
+  const s = String(rawName || '').replace(/\s+/g, ' ').trim()
+  if (!s) return true
+  const lower = s.toLowerCase()
+  if (GENERIC_PLATFORM_BRAND_NAMES.has(lower)) return true
+  if (/^(?:知乎\s*[-—·|]\s*有问题|抖音\s*[-—·|]\s*记录美好生活|哔哩哔哩\s*[(（]?゜-゜[)）]?つロ|小红书\s*[-—·|]\s*你的生活)/i.test(s)) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Reject pseudo-titles: video durations (`03:56`), bare publish/edit dates (`发布于2024-12-12 11:12`),
+ * relative timestamps, bare counters, and generic nav button labels.
+ */
+export function isPseudoPostTitle(rawTitle: string): boolean {
+  const t = String(rawTitle || '').replace(/\s+/g, ' ').trim()
+  if (t.length < 2) return true
+  // Video duration: 03:56, 12:34, 1:02:03
+  if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(t)) return true
+  // Bare publish/edit/update date labels
+  if (/^(?:发布|编辑|更新|发表|转载|创建)于\s*\d{4}/.test(t)) return true
+  if (/^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/.test(t)) return true
+  if (/^\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2})?$/.test(t)) return true
+  // Relative timestamps
+  if (/^(?:刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)前|昨天|前天)(?:\s+\d{1,2}:\d{2})?$/.test(t)) return true
+  // Pure numeric / metric counters
+  if (/^[\d.,]+\s*(?:亿|万|w|k|m)?\+?\s*(?:播放|观看|阅读|赞|点赞|赞同|评论|收藏|转发|分享|次|条)?$/i.test(t)) return true
+  // Generic nav buttons
+  if (NAV_PSEUDO_TITLES.has(t.toLowerCase())) return true
+  return false
+}
+
+const AVATAR_URL_PATTERN = /(?:avatar|\/face\/|head_img|round_head_img|noface|user_avatar|user-avatar|profile_images|v2-[a-z0-9]+_(?:xl|xs|is)\.)/i
+
+/**
+ * Reject cover URLs that equal the author's avatar or match avatar/face URL patterns.
+ */
+export function isLikelyAvatarUrl(url: string, accountAvatarUrl = ''): boolean {
+  const norm = normalizeImageUrl(url)
+  if (!norm) return true
+  if (accountAvatarUrl) {
+    const aNorm = normalizeImageUrl(accountAvatarUrl)
+    if (aNorm && (norm === aNorm || normalizeUrlComparisonKey(norm) === normalizeUrlComparisonKey(aNorm))) {
+      return true
+    }
+  }
+  if (AVATAR_URL_PATTERN.test(norm)) return true
+  return false
+}
+
+function stripPlatformTitleSuffix(rawTitle: string, platformId: string): string {
+  let t = String(rawTitle || '').replace(/\s+/g, ' ').trim()
+  if (!t) return ''
+  const suffixes = [
+    /\s*[-_|·—]\s*(?:知乎|Zhihu|哔哩哔哩|bilibili|小红书|抖音|微博|Weibo|即刻|YouTube|X|Twitter).*$/i,
+    /的(?:个人主页|知乎主页|个人空间|微博|小红书|抖音|即刻主页|主页).*$/i,
+    /\s*\(@[^)]+\)\s*\/\s*X$/i,
+    /\s*on\s+X$/i,
+  ]
+  for (const re of suffixes) {
+    const next = t.replace(re, '').trim()
+    if (next.length >= 1) t = next
+  }
+  if (platformId === 'wechat_mp' && /微信公众平台/.test(t)) return ''
+  return t.slice(0, 80)
+}
+
+function extractNameFromDescriptionText(rawDesc: string): string {
+  const text = String(rawDesc || '').replace(/\s+/g, ' ').trim()
+  if (!text) return ''
+
+  // Pattern 1: "徐宿。徐宿的抖音主页、视频、合集..." -> "徐宿"
+  const repeated = text.match(/^([^。，,、；;：:\n|·]{1,40})[。，,]\s*\1的/)
+  if (repeated?.[1]) {
+    const cand = repeated[1].trim()
+    if (cand && !isGenericPlatformBrandName(cand)) return cand
+  }
+
+  // Pattern 2: "XXX的抖音主页..." / "XXX的个人空间..." / "XXX的知乎主页..."
+  const possessive = text.match(/^([^。，,、；;：:\n|·]{1,40})的(?:抖音|知乎|小红书|微博|B站|哔哩哔哩|即刻|个人)?(?:主页|个人主页|个人空间|抖音|小红书|微博)/)
+  if (possessive?.[1]) {
+    const cand = possessive[1].trim()
+    if (cand && !isGenericPlatformBrandName(cand)) return cand
+  }
+
+  // Pattern 3: "XXX，..." when followed by bio/platform keywords
+  const bilibiliSpace = text.match(/^([^。，,、；;：:\n|·]{1,40})的个人空间/)
+  if (bilibiliSpace?.[1]) {
+    const cand = bilibiliSpace[1].trim()
+    if (cand && !isGenericPlatformBrandName(cand)) return cand
+  }
+
+  return ''
+}
+
+/**
+ * Clean creator displayName and rescue real creator names from title / og:description / description
+ * whenever the extracted name is empty or equals a generic platform brand word (e.g. `抖音`, `知乎`, `哔哩哔哩`).
+ */
+export function cleanCreatorDisplayName(
+  rawName: string,
+  platformId: string,
+  fallbacks?: {
+    ogTitle?: string
+    title?: string
+    ogDescription?: string
+    description?: string
+    visibleText?: string
+  },
+): string {
+  const cleanedPrimary = stripPlatformTitleSuffix(rawName, platformId)
+  if (cleanedPrimary && !isGenericPlatformBrandName(cleanedPrimary)) {
+    return cleanedPrimary
+  }
+
+  const descCandidates = [
+    fallbacks?.ogDescription || '',
+    fallbacks?.description || '',
+    fallbacks?.ogTitle || '',
+    fallbacks?.title || '',
+  ]
+  for (const src of descCandidates) {
+    const rescued = extractNameFromDescriptionText(src)
+    if (rescued && !isGenericPlatformBrandName(rescued)) {
+      return rescued.slice(0, 80)
+    }
+  }
+
+  for (const src of [fallbacks?.ogTitle || '', fallbacks?.title || '']) {
+    const stripped = stripPlatformTitleSuffix(src, platformId)
+    if (stripped && !isGenericPlatformBrandName(stripped)) {
+      return stripped.slice(0, 80)
+    }
+  }
+
+  if (fallbacks?.visibleText) {
+    const rescuedFromBody = extractNameFromDescriptionText(fallbacks.visibleText.slice(0, 600))
+    if (rescuedFromBody && !isGenericPlatformBrandName(rescuedFromBody)) {
+      return rescuedFromBody.slice(0, 80)
+    }
+  }
+
+  return ''
+}
+
+/**
+ * Post-extraction hygiene filter for preview posts:
+ * - Normalizes URLs and cover URLs (`//...` -> `https://...`)
+ * - Rejects pseudo-titles (durations, bare publish dates, nav buttons)
+ * - Strips author avatar URLs out of `coverUrl` so text-only posts stay clean (`coverUrl: ""`)
+ */
+export function sanitizeExtractedPosts(
+  rawPosts: unknown,
+  baseUrl: string,
+  accountAvatarUrl = '',
+): ExtractedPreviewPost[] {
+  if (!Array.isArray(rawPosts)) return []
+  const seen = new Set<string>()
+  const out: ExtractedPreviewPost[] = []
+
+  for (const item of rawPosts) {
+    if (!item || typeof item !== 'object') continue
+    const rawTitle = String((item as any).title || '').replace(/\s+/g, ' ').trim()
+    if (isPseudoPostTitle(rawTitle)) continue
+
+    const rawUrl = normalizeImageUrl((item as any).url || '', baseUrl)
+    if (!rawUrl || seen.has(rawUrl)) continue
+    seen.add(rawUrl)
+
+    let coverUrl = normalizeImageUrl((item as any).coverUrl || (item as any).cover_url || '', baseUrl)
+    if (coverUrl && isLikelyAvatarUrl(coverUrl, accountAvatarUrl)) {
+      coverUrl = ''
+    }
+
+    const rawPubAt = Number((item as any).publishedAt || (item as any).published_at || 0)
+    const publishedAt = Number.isFinite(rawPubAt) && rawPubAt > 0 ? Math.round(rawPubAt) : 0
+
+    out.push({
+      remotePostId: String((item as any).remotePostId || (item as any).remote_post_id || '').trim().slice(0, 128),
+      url: rawUrl.slice(0, 2000),
+      title: rawTitle.slice(0, 300),
+      excerpt: String((item as any).excerpt || '').replace(/\s+/g, ' ').trim().slice(0, 600),
+      coverUrl: coverUrl.slice(0, 2000),
+      publishedAt,
+      publishedLabel: String((item as any).publishedLabel || (item as any).published_label || '').trim().slice(0, 64),
+      views: parseMetricNumber((item as any).views) ?? 0,
+      likes: parseMetricNumber((item as any).likes) ?? 0,
+      comments: parseMetricNumber((item as any).comments) ?? 0,
+      saves: parseMetricNumber((item as any).saves) ?? 0,
+    })
+    if (out.length >= 20) break
+  }
+
+  return out
+}
+
+// ── Generic HTML / Text Helpers (Zero Platform CSS Selectors) ───────────────
+
+function decodeHtmlEntities(raw: string): string {
+  return String(raw || '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+      const code = parseInt(hex, 16)
+      return Number.isFinite(code) ? String.fromCodePoint(code) : ''
+    })
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = parseInt(dec, 10)
+      return Number.isFinite(code) ? String.fromCodePoint(code) : ''
+    })
+}
+
+function stripTagsToText(html: string): string {
+  return decodeHtmlEntities(
+    String(html || '')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim(),
+  )
+}
+
+function extractMetaContent(html: string, attrName: 'property' | 'name', value: string): string {
+  const esc = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re1 = new RegExp(`<meta[^>]+${attrName}=["']${esc}["'][^>]+content=["']([^"']*)["']`, 'i')
+  const m1 = html.match(re1)
+  if (m1?.[1]) return decodeHtmlEntities(m1[1]).trim()
+  const re2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]+${attrName}=["']${esc}["']`, 'i')
+  const m2 = html.match(re2)
+  if (m2?.[1]) return decodeHtmlEntities(m2[1]).trim()
+  return ''
+}
+
+function detectAuthGateText(url: string, title: string, bodyText: string, hasPassword = false): {
+  gated: boolean
+  reason?: string
+} {
+  const u = String(url || '')
+  const t = String(title || '')
+  const b = String(bodyText || '').slice(0, 4000)
+  const isLoginUrl = /(?:\/login|\/signin|passport\.|\/i\/flow\/login|\/verify|captcha|waf|antispam|sec\.|access_denied)/i.test(u)
+  const isSecurityText =
+    /(?:安全验证|环境异常|请完成(?:安全)?验证|滑块验证|人机验证|访问过于频繁|请拖动滑块|验证身份|verify you are human|captcha)/i.test(t + '\n' + b.slice(0, 1200))
+  const isLoginWall =
+    /^(?:登录|扫码登录|请登录|账号登录|登录\/注册|Sign in|Log in)/im.test(b.slice(0, 600)) ||
+    /^(?:登录|扫码登录|安全验证|Sign in|Log in)/i.test(t.trim())
+
+  if (isSecurityText) {
+    return {gated: true, reason: '登录已过期或触发平台安全校验，请前往浏览器重新登录'}
+  }
+  if (hasPassword || isLoginUrl || isLoginWall) {
+    return {gated: true, reason: '登录已过期，请前往浏览器重新登录'}
+  }
+  return {gated: false}
+}
+
+function extractMetricsFromText(bodyText: string): {
+  followers: number | null
+  totalPosts: number | null
+  totalViews: number | null
+  totalInteractions: number | null
+} {
+  const text = String(bodyText || '').slice(0, 16000)
+  const extractPair = (patterns: RegExp[]) => {
+    for (const re of patterns) {
+      const m = text.match(re)
+      if (m?.[1]) {
+        const n = parseMetricNumber(m[1])
+        if (n !== null && n >= 0) return n
+      }
+    }
+    return null
+  }
+  const numToken = '([0-9][0-9,]*(?:\\.[0-9]+)?\\s*(?:亿|万|w|W|k|K|m|M)?\\+?)'
+  return {
+    followers: extractPair([
+      new RegExp('(?:粉丝数?|总粉丝|关注者|订阅者|Followers|Subscribers)[\\s:：\\n]{0,12}' + numToken, 'i'),
+      new RegExp(numToken + '[\\s\\n]{0,8}(?:粉丝|关注者|订阅者|Followers|Subscribers)', 'i'),
+    ]),
+    totalPosts: extractPair([
+      new RegExp('(?:作品数?|笔记数?|文章数?|内容数?|投稿数?|总发布|回答数?|Posts|Videos)[\\s:：\\n]{0,12}' + numToken, 'i'),
+      new RegExp(numToken + '[\\s\\n]{0,8}(?:篇作品|条笔记|篇内容|篇文章|投稿|个视频|回答)', 'i'),
+    ]),
+    totalViews: extractPair([
+      new RegExp('(?:总?阅读量?|总?播放量?|浏览量?|展现量?|Views)[\\s:：\\n]{0,12}' + numToken, 'i'),
+      new RegExp(numToken + '[\\s\\n]{0,8}(?:阅读|播放|浏览)', 'i'),
+    ]),
+    totalInteractions: extractPair([
+      new RegExp('(?:获赞与收藏|总?获赞|总?互动量?|赞藏|获赞数?|点赞数?)[\\s:：\\n]{0,12}' + numToken, 'i'),
+      new RegExp(numToken + '[\\s\\n]{0,8}(?:获赞与收藏|获赞|赞藏)', 'i'),
+    ]),
+  }
+}
+
+// Generic post URL pattern matching (includes Douyin /video/\d+ and /note/\d+, Bilibili, Zhihu, XHS, WeChat, X, Weibo, Jike, YouTube)
+export const GENERIC_POST_HREF_PATTERN =
+  /(?:\/video\/\d+|\/note\/\d+|\/video\/BV[\w]+|\/read\/cv\d+|\/opus\/\d+|\/p\/\d+|\/question\/\d+\/answer\/\d+|\/zvideo\/\d+|\/explore\/[0-9a-zA-Z]+|\/discovery\/item\/[0-9a-zA-Z]+|\/status\/\d+|\/originalPost\/[\w-]+|\/watch\?v=[\w-]+|\/shorts\/[\w-]+|\/detail\/\d+|\/ttarticle\/|mp\.weixin\.qq\.com\/s)/i
+
+function recoverTitleFromLinkCandidate(link: SnapshotLinkCandidate): string {
+  const direct = String(link.text || '').replace(/\s+/g, ' ').trim()
+  if (direct && !isPseudoPostTitle(direct) && direct.length <= 220) {
+    return direct
+  }
+  const nearby = String(link.nearbyText || '').trim()
+  if (!nearby) return ''
+  // Split nearbyText into segments by newline or double spaces and pick the cleanest non-pseudo line
+  const parts = nearby
+    .split(/[\n\r]+|\s{2,}/)
+    .map(p => p.replace(/\s+/g, ' ').trim())
+    .filter(p => p.length >= 4 && p.length <= 200 && !isPseudoPostTitle(p))
+  if (parts.length > 0) {
+    // Prefer the longest descriptive segment that isn't a pure date/counter
+    parts.sort((a, b) => b.length - a.length)
+    return parts[0]
+  }
+  return ''
+}
+
+function extractPostMetricsFromNearby(nearbyText: string): {
+  publishedLabel: string
+  views: number
+  likes: number
+  comments: number
+} {
+  const text = String(nearbyText || '').slice(0, 400)
+  const numToken = '([0-9][0-9,]*(?:\\.[0-9]+)?\\s*(?:亿|万|w|W|k|K|m|M)?\\+?)'
+  const vMatch = text.match(new RegExp(numToken + '\\s*(?:播放|阅读|浏览|次观看|views)', 'i'))
+  const lMatch = text.match(new RegExp('(?:赞同|点赞|赞)\\s*' + numToken + '|' + numToken + '\\s*(?:赞|点赞|likes)', 'i'))
+  const cMatch = text.match(new RegExp(numToken + '\\s*(?:评论|条评论|comments)', 'i'))
+  const dateMatch = text.match(/(?:\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?|\d+\s*(?:分钟|小时|天|周|个月)前|昨天|前天)/)
+  return {
+    publishedLabel: dateMatch?.[0] || '',
+    views: vMatch ? (parseMetricNumber(vMatch[1]) ?? 0) : 0,
+    likes: lMatch ? (parseMetricNumber(lMatch[1] || lMatch[2]) ?? 0) : 0,
+    comments: cMatch ? (parseMetricNumber(cMatch[1]) ?? 0) : 0,
+  }
+}
+
+function pickAvatarFromCandidates(
+  candidates: SnapshotImageCandidate[],
+  ogImage: string,
+  baseUrl: string,
+): string {
+  // 1) Explicit avatar URL pattern near top
+  const ranked = candidates
+    .map(c => ({
+      ...c,
+      normUrl: normalizeImageUrl(c.url, baseUrl),
+    }))
+    .filter(c => Boolean(c.normUrl))
+
+  const explicitTop = ranked.find(c => c.nearTop && AVATAR_URL_PATTERN.test(c.normUrl))
+  if (explicitTop) return explicitTop.normUrl
+
+  // 2) Square-ish image near top (width & height between 32 and 360, aspect ratio ~1:1)
+  const squareTop = ranked.find(c => {
+    if (!c.nearTop) return false
+    if (c.width >= 32 && c.height >= 32 && c.width <= 360 && c.height <= 360) {
+      const ratio = c.width / c.height
+      return ratio >= 0.75 && ratio <= 1.35
+    }
+    return false
+  })
+  if (squareTop) return squareTop.normUrl
+
+  // 3) Any explicit avatar URL
+  const explicitAny = ranked.find(c => AVATAR_URL_PATTERN.test(c.normUrl))
+  if (explicitAny) return explicitAny.normUrl
+
+  // 4) Fallback to og:image
+  return normalizeImageUrl(ogImage, baseUrl)
+}
+
+// ── Generic Read-Only Page Snapshotter (Path 1: ego-browser) ────────────────
+
+/**
+ * Strictly READ-ONLY, FIRST-SCREEN-ONLY, ZERO-PLATFORM-SELECTOR ego-browser page snapshotter.
+ * Uses ONLY generic browser DOM APIs (meta tags, JSON-LD, visible text, anchor links, dimensioned images).
+ */
+function buildGenericEgoSnapshotScript(payloadPath: string): string {
+  const pathLit = JSON.stringify(payloadPath)
+  return `
+const fs = await import("node:fs/promises");
+const payload = JSON.parse(await fs.readFile(${pathLit}, "utf8"));
+const spaceName = payload.taskSpaceName || "noeflare-media-sync";
+
+async function acquireTask() {
+  try {
+    return await useTaskSpace(spaceName);
+  } catch {
+    try {
+      return await createTaskSpace(spaceName);
+    } catch {
+      return await claimTaskSpace(spaceName);
+    }
+  }
+}
+
+const task = await acquireTask();
+const item = payload.target;
+let result = { ok: false, error: "no_target" };
+
+try {
+  const targetUrl = item?.url;
+  if (!targetUrl) {
+    result = { ok: false, error: "no_url" };
+  } else {
+    const tabs = await task.tabs().catch(() => []);
+    const targetHost = (() => { try { return new URL(targetUrl).hostname.replace(/^www\\./, ""); } catch { return ""; } })();
+    let matchTab = tabs.find(t => {
+      if (!t || !t.label) return false;
+      try {
+        const u = new URL(t.url || "");
+        return item.exactUrl ? t.url === targetUrl : (targetHost && u.hostname.replace(/^www\\./, "").endsWith(targetHost));
+      } catch { return false; }
+    });
+    const blankTab = !matchTab
+      ? tabs.find(t => t && t.label && t.openedBy !== "unknown" && (!t.url || t.url === "about:blank"))
+      : null;
+    const page = matchTab ? task.page(matchTab.label) : (blankTab ? task.page(blankTab.label) : await task.newPage());
+    const curUrl = await page.url().catch(() => "");
+    if (!curUrl || curUrl === "about:blank" || (item.exactUrl && curUrl !== targetUrl)) {
+      await page.goto(targetUrl);
+    }
+    await page.waitForFunction(() => document.readyState === "interactive" || document.readyState === "complete", undefined, { timeout: 8000 }).catch(() => {});
+    // Brief read-only settle for SPA hydration (zero scrolling, zero clicking)
+    await new Promise(r => setTimeout(r, 1200));
+
+    const snap = await page.evaluate(() => {
+      const href = String(location.href || "");
+      const docTitle = String(document.title || "").trim();
+      const hasPassword = !!document.querySelector('input[type="password"]');
+      const isLoginUrl = /(?:\\/login|\\/signin|passport\\.|\\/i\\/flow\\/login|\\/verify|captcha|waf|antispam|sec\\.|access_denied)/i.test(href);
+      const rawBodyText = (document.body?.innerText || "").replace(/\\r/g, "");
+      const bodyText = rawBodyText.replace(/[ \\t]+/g, " ").replace(/\\n{3,}/g, "\\n\\n").trim().slice(0, 12000);
+      const secGate = /(?:安全验证|环境异常|请完成(?:安全)?验证|滑块验证|人机验证|访问过于频繁|请拖动滑块|verify you are human|captcha)/i.test(docTitle + "\\n" + bodyText.slice(0, 1200));
+      const loginWall = hasPassword || isLoginUrl || /^(?:登录|扫码登录|请登录|账号登录|登录\\/注册|Sign in|Log in)/m.test(bodyText.slice(0, 600));
+
+      const normUrl = (raw) => {
+        const s = String(raw || "").trim();
+        if (!s || /^data:/i.test(s) || /^blob:/i.test(s) || /^javascript:/i.test(s)) return "";
+        if (s.startsWith("//")) return "https:" + s;
+        try {
+          const u = new URL(s, href).toString();
+          return /^https?:\\/\\//i.test(u) ? u : "";
+        } catch {
+          return "";
+        }
+      };
+
+      const metaVal = (attr, val) => {
+        const el = document.querySelector('meta[' + attr + '="' + val + '"]');
+        return (el?.getAttribute("content") || "").trim();
+      };
+
+      const meta = {
+        ogTitle: metaVal("property", "og:title") || metaVal("name", "twitter:title") || "",
+        ogDescription: metaVal("property", "og:description") || metaVal("name", "twitter:description") || "",
+        description: metaVal("name", "description") || "",
+        ogImage: normUrl(metaVal("property", "og:image") || metaVal("name", "twitter:image") || ""),
+      };
+
+      // Standard W3C JSON-LD metadata
+      const jsonLd = [];
+      for (const s of Array.from(document.querySelectorAll('script[type="application/ld+json"]')).slice(0, 6)) {
+        try {
+          const parsed = JSON.parse(s.textContent || "");
+          const items = Array.isArray(parsed) ? parsed : [parsed];
+          for (const node of items) {
+            if (!node || typeof node !== "object") continue;
+            const imgRaw = typeof node.image === "string"
+              ? node.image
+              : (typeof node.author?.image === "string" ? node.author.image : (typeof node.mainEntity?.image === "string" ? node.mainEntity.image : ""));
+            jsonLd.push({
+              type: String(node["@type"] || ""),
+              name: String(node.mainEntity?.name || node.name || "").trim().slice(0, 120),
+              authorName: String(node.author?.name || "").trim().slice(0, 120),
+              image: normUrl(imgRaw),
+              description: String(node.description || "").trim().slice(0, 300),
+            });
+          }
+        } catch {}
+      }
+
+      // Generic anchor link collection (ZERO platform CSS selectors!)
+      const links = [];
+      const seenHref = new Set();
+      const anchors = Array.from(document.querySelectorAll("a[href]")).slice(0, 350);
+      for (const a of anchors) {
+        if (links.length >= 120) break;
+        const absHref = normUrl(a.getAttribute("href") || "");
+        if (!absHref || seenHref.has(absHref)) continue;
+        const text = String(a.getAttribute("title") || a.innerText || a.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 200);
+
+        // Find smallest meaningful generic ancestor container for nearbyText & cover image context
+        let nearbyText = "";
+        let imgUrl = "";
+        let cur = a;
+        for (let depth = 0; depth < 5 && cur && cur !== document.body; depth++) {
+          const txt = String(cur.innerText || "").replace(/[ \\t]+/g, " ").replace(/\\n{2,}/g, "\\n").trim();
+          if (txt.length >= 12 && txt.length <= 420) {
+            nearbyText = txt;
+          }
+          if (!imgUrl) {
+            const img = cur.querySelector("img");
+            if (img) {
+              const r = img.getBoundingClientRect();
+              const w = r.width || img.naturalWidth || 0;
+              const h = r.height || img.naturalHeight || 0;
+              // Prefer non-tiny images
+              if ((w === 0 && h === 0) || (w >= 80 && h >= 45)) {
+                imgUrl = normUrl(img.currentSrc || img.getAttribute("src") || img.getAttribute("data-src") || img.getAttribute("data-original") || "");
+              }
+            }
+          }
+          if (nearbyText.length >= 25 && imgUrl) break;
+          cur = cur.parentElement;
+        }
+
+        if (!text && !nearbyText) continue;
+        seenHref.add(absHref);
+        links.push({
+          text,
+          href: absHref.slice(0, 1000),
+          nearbyText: nearbyText.slice(0, 360),
+          ...(imgUrl ? { imgUrl: imgUrl.slice(0, 1000) } : {}),
+        });
+      }
+
+      // Generic dimensioned image candidates (ALWAYS normalized to https://)
+      const imageCandidates = [];
+      const seenImg = new Set();
+      const imgs = Array.from(document.querySelectorAll("img")).slice(0, 180);
+      for (const img of imgs) {
+        if (imageCandidates.length >= 50) break;
+        const src = normUrl(img.currentSrc || img.getAttribute("src") || img.getAttribute("data-src") || img.getAttribute("data-original") || "");
+        if (!src || seenImg.has(src)) continue;
+        const rect = img.getBoundingClientRect();
+        const width = Math.round(rect.width || img.naturalWidth || 0);
+        const height = Math.round(rect.height || img.naturalHeight || 0);
+        // Skip tiny icons / tracking pixels when dimensions are known
+        if (width > 0 && height > 0 && width < 24 && height < 24) continue;
+        const nearTop = rect.top >= -40 && rect.top <= 560;
+        seenImg.add(src);
+        imageCandidates.push({
+          url: src.slice(0, 1000),
+          alt: String(img.getAttribute("alt") || "").replace(/\\s+/g, " ").trim().slice(0, 120),
+          width,
+          height,
+          nearTop,
+        });
+      }
+
+      const hasUsefulData = Boolean(
+        meta.ogTitle ||
+        jsonLd.length > 0 ||
+        links.length > 0 ||
+        bodyText.length > 200
+      );
+      const needsLogin = secGate || (loginWall && !hasUsefulData);
+
+      return {
+        ok: true,
+        url: href,
+        title: docTitle,
+        needsLogin,
+        authGateReason: secGate
+          ? "登录已过期或触发平台安全校验，请前往浏览器重新登录"
+          : (needsLogin ? "登录已过期，请前往浏览器重新登录" : ""),
+        meta,
+        jsonLd,
+        visibleText: bodyText,
+        links,
+        imageCandidates,
+      };
+    });
+
+    result = snap;
+  }
+} catch (err) {
+  result = { ok: false, error: String(err?.message || err) };
+}
+
+console.log("__NF_MEDIA_SYNC__" + JSON.stringify(result));
+`.trim()
+}
+
+function extractSyncMarkerJson<T>(stdout: string): T | null {
+  const lines = String(stdout || '').split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const idx = lines[i].indexOf('__NF_MEDIA_SYNC__')
+    if (idx >= 0) {
+      try {
+        return JSON.parse(lines[i].slice(idx + '__NF_MEDIA_SYNC__'.length)) as T
+      } catch {}
+    }
+  }
+  return null
+}
+
+async function captureEgoPageSnapshot(
+  egoPath: string,
+  target: {url: string, exactUrl?: boolean},
+): Promise<PageSnapshot | null> {
+  const payloadFile = join(tmpdir(), `noeflare-media-snap-${shortId('msnap')}-${now()}.json`)
+  try {
+    await writeFile(
+      payloadFile,
+      JSON.stringify({taskSpaceName: 'noeflare-media-sync', target}),
+      {encoding: 'utf8', mode: 0o600},
+    )
+    const script = buildGenericEgoSnapshotScript(payloadFile)
+    const {stdout} = await execFileAsync(egoPath, ['nodejs', '-e', script], {
+      timeout: 22_000,
+      maxBuffer: 4 * 1024 * 1024,
+    })
+    return extractSyncMarkerJson<PageSnapshot>(stdout)
+  } catch {
+    return null
+  } finally {
+    await rm(payloadFile, {force: true}).catch(() => {})
+  }
+}
+
+// ── Generic Read-Only Page Snapshotter (Path 2: Polite Fetch HTML Fallback) ─
+
+async function fetchGenericHtmlSnapshot(route: ExtractChannelRoute): Promise<PageSnapshot> {
+  try {
+    const res = await fetch(route.normalizedUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(8000),
+      headers: {
+        'user-agent': POLITE_BROWSER_UA,
+        'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      },
+    })
+    const finalUrl = res.url || route.normalizedUrl
+    if (!res.ok) {
+      const needsLogin = res.status === 401 || res.status === 403
+      return {
+        ok: false,
+        url: finalUrl,
+        title: '',
+        needsLogin,
+        authGateReason: needsLogin ? '登录已过期或该页面需要登录访问，请前往浏览器重新登录' : undefined,
+        meta: {ogTitle: '', ogDescription: '', description: '', ogImage: ''},
+        jsonLd: [],
+        visibleText: '',
+        links: [],
+        imageCandidates: [],
+        error: `HTTP ${res.status}`,
+      }
+    }
+
+    const html = (await res.text()).slice(0, 480_000)
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+    const pageTitle = decodeHtmlEntities(titleMatch?.[1] || '').replace(/\s+/g, ' ').trim()
+    const ogTitle = extractMetaContent(html, 'property', 'og:title') || extractMetaContent(html, 'name', 'twitter:title')
+    const ogDescription = extractMetaContent(html, 'property', 'og:description') || extractMetaContent(html, 'name', 'twitter:description')
+    const description = extractMetaContent(html, 'name', 'description')
+    const ogImage = normalizeImageUrl(
+      extractMetaContent(html, 'property', 'og:image') || extractMetaContent(html, 'name', 'twitter:image'),
+      finalUrl,
+    )
+    const visibleText = stripTagsToText(html).slice(0, 12000)
+    const gate = detectAuthGateText(finalUrl, pageTitle, visibleText, /<input[^>]+type=["']password["']/i.test(html))
+
+    // Standard JSON-LD extraction
+    const jsonLd: PageSnapshot['jsonLd'] = []
+    const ldMatches = [...html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)]
+    for (const m of ldMatches.slice(0, 6)) {
+      try {
+        const parsed = JSON.parse(m[1])
+        const items = Array.isArray(parsed) ? parsed : [parsed]
+        for (const node of items) {
+          if (!node || typeof node !== 'object') continue
+          const imgRaw = typeof node.image === 'string'
+            ? node.image
+            : (typeof node.author?.image === 'string' ? node.author.image : (typeof node.mainEntity?.image === 'string' ? node.mainEntity.image : ''))
+          jsonLd.push({
+            type: String(node['@type'] || ''),
+            name: String(node.mainEntity?.name || node.name || '').trim().slice(0, 120),
+            authorName: String(node.author?.name || '').trim().slice(0, 120),
+            image: normalizeImageUrl(imgRaw, finalUrl),
+            description: String(node.description || '').trim().slice(0, 300),
+          })
+        }
+      } catch {}
+    }
+
+    // Standard WeChat MP page script globals (JS metadata, no fragile CSS selectors)
+    let wechatMeta: PageSnapshot['wechatMeta']
+    if (route.platformId === 'wechat_mp') {
+      const varNicknameMatch =
+        html.match(/var\s+nickname\s*=\s*(?:htmlDecode\()?\s*["']([^"']+)["']/i) ||
+        html.match(/nickname\s*:\s*["']([^"']+)["']/i)
+      const jsNameMatch = html.match(/id=["']js_name["'][^>]*>([\s\S]*?)<\/a>/i)
+      const wxName = decodeHtmlEntities(
+        (jsNameMatch?.[1] ? stripTagsToText(jsNameMatch[1]) : '') || varNicknameMatch?.[1] || '',
+      ).trim()
+      const wxUserName = html.match(/var\s+user_name\s*=\s*["']([^"']+)["']/i)?.[1]?.trim() || ''
+      const wxAvatar = normalizeImageUrl(
+        html.match(/var\s+round_head_img\s*=\s*["']([^"']+)["']/i)?.[1] ||
+        html.match(/var\s+ori_head_img_url\s*=\s*["']([^"']+)["']/i)?.[1] ||
+        html.match(/hd_head_img\s*:\s*["']([^"']+)["']/i)?.[1] ||
+        '',
+        finalUrl,
+      )
+      const msgTitle = decodeHtmlEntities(
+        html.match(/var\s+msg_title\s*=\s*['"]([^'"]+)['"]/i)?.[1] || ogTitle || pageTitle,
+      ).trim()
+      const msgDesc = decodeHtmlEntities(
+        html.match(/var\s+msg_desc\s*=\s*['"]([^'"]+)['"]/i)?.[1] || ogDescription || description,
+      ).trim()
+      const msgCover = normalizeImageUrl(
+        html.match(/var\s+msg_cdn_url\s*=\s*["']([^"']+)["']/i)?.[1] || ogImage || '',
+        finalUrl,
+      )
+      const ctMatch = html.match(/var\s+ct\s*=\s*["'](\d{9,11})["']/i)
+      const pubTimeSec = ctMatch ? Number(ctMatch[1]) : 0
+      const publishedAt = pubTimeSec > 0 ? pubTimeSec * 1000 : 0
+      const pubLabelMatch = html.match(/var\s+publish_time\s*=\s*["']([^"']+)["']/i)
+      const publishedLabel = pubLabelMatch?.[1] || (publishedAt ? toLocalDateKey(publishedAt) : '')
+      wechatMeta = {
+        displayName: wxName,
+        handle: wxUserName,
+        avatarUrl: wxAvatar,
+        bio: msgDesc,
+        msgTitle,
+        msgDesc,
+        msgCover,
+        publishedAt,
+        publishedLabel,
+      }
+    }
+
+    // Generic <a href="..."> link candidates
+    const links: SnapshotLinkCandidate[] = []
+    const seenHref = new Set<string>()
+    const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
+    let aMatch: RegExpExecArray | null
+    let scannedLinks = 0
+    while ((aMatch = anchorRe.exec(html)) !== null && links.length < 120 && scannedLinks < 1000) {
+      scannedLinks++
+      const absHref = normalizeImageUrl(decodeHtmlEntities(aMatch[1] || ''), finalUrl)
+      if (!absHref || seenHref.has(absHref)) continue
+      const text = stripTagsToText(aMatch[2] || '').slice(0, 200)
+      const ctxStart = Math.max(0, aMatch.index - 180)
+      const ctxEnd = Math.min(html.length, aMatch.index + aMatch[0].length + 220)
+      const nearbyText = stripTagsToText(html.slice(ctxStart, ctxEnd)).slice(0, 320)
+      const innerImg = aMatch[2]?.match(/<img[^>]+(?:src|data-src)=["']([^"']+)["']/i)?.[1]
+      const imgUrl = innerImg ? normalizeImageUrl(decodeHtmlEntities(innerImg), finalUrl) : ''
+      if (!text && !nearbyText) continue
+      seenHref.add(absHref)
+      links.push({
+        text,
+        href: absHref.slice(0, 1000),
+        nearbyText,
+        ...(imgUrl ? {imgUrl: imgUrl.slice(0, 1000)} : {}),
+      })
+    }
+
+    // Generic <img> candidates (normalized to https://)
+    const imageCandidates: SnapshotImageCandidate[] = []
+    const seenImg = new Set<string>()
+    const imgRe = /<img\b([^>]*)>/gi
+    let imgMatch: RegExpExecArray | null
+    const topThreshold = Math.max(4000, Math.floor(html.length * 0.3))
+    let scannedImgs = 0
+    while ((imgMatch = imgRe.exec(html)) !== null && imageCandidates.length < 50 && scannedImgs < 300) {
+      scannedImgs++
+      const attrs = imgMatch[1] || ''
+      const rawSrc =
+        attrs.match(/\bsrc=["']([^"']+)["']/i)?.[1] ||
+        attrs.match(/\bdata-src=["']([^"']+)["']/i)?.[1] ||
+        attrs.match(/\bdata-original=["']([^"']+)["']/i)?.[1] ||
+        ''
+      const norm = normalizeImageUrl(decodeHtmlEntities(rawSrc), finalUrl)
+      if (!norm || seenImg.has(norm)) continue
+      const alt = decodeHtmlEntities(attrs.match(/\balt=["']([^"']*)["']/i)?.[1] || '').trim().slice(0, 120)
+      const width = Number(attrs.match(/\bwidth=["']?(\d+)/i)?.[1] || 0) || 0
+      const height = Number(attrs.match(/\bheight=["']?(\d+)/i)?.[1] || 0) || 0
+      if (width > 0 && height > 0 && width < 24 && height < 24) continue
+      seenImg.add(norm)
+      imageCandidates.push({
+        url: norm.slice(0, 1000),
+        alt,
+        width,
+        height,
+        nearTop: imgMatch.index <= topThreshold,
+      })
+    }
+
+    const hasUsefulData = Boolean(
+      ogTitle ||
+      jsonLd.length > 0 ||
+      wechatMeta?.displayName ||
+      wechatMeta?.msgTitle ||
+      links.some(l => GENERIC_POST_HREF_PATTERN.test(l.href)),
+    )
+    const needsLogin = gate.gated && !hasUsefulData
+
+    return {
+      ok: true,
+      url: finalUrl,
+      title: pageTitle,
+      needsLogin,
+      authGateReason: needsLogin ? gate.reason : undefined,
+      meta: {ogTitle, ogDescription, description, ogImage},
+      jsonLd,
+      ...(wechatMeta ? {wechatMeta} : {}),
+      visibleText,
+      links,
+      imageCandidates,
+    }
+  } catch (err: any) {
+    return {
+      ok: false,
+      url: route.normalizedUrl,
+      title: '',
+      meta: {ogTitle: '', ogDescription: '', description: '', ogImage: ''},
+      jsonLd: [],
+      visibleText: '',
+      links: [],
+      imageCandidates: [],
+      error: String(err?.message || err),
+    }
+  }
+}
+
+// ── AI-First Structured JSON Extraction (`ctx.llm`) ─────────────────────────
+
+interface LlmExtractedPayload {
+  displayName?: string
+  handle?: string
+  bio?: string
+  avatarUrl?: string
+  followers?: number | null
+  totalPosts?: number | null
+  totalViews?: number | null
+  totalInteractions?: number | null
+  previewPosts?: ExtractedPreviewPost[]
+}
+
+function selectTopLinksForLlm(links: SnapshotLinkCandidate[], maxCount = 42): SnapshotLinkCandidate[] {
+  const scored = links.map((l, idx) => {
+    let score = 0
+    if (GENERIC_POST_HREF_PATTERN.test(l.href)) score += 100
+    if (l.text && !isPseudoPostTitle(l.text) && l.text.length >= 6) score += 20
+    if (l.nearbyText && l.nearbyText.length >= 20) score += 10
+    if (l.imgUrl) score += 5
+    return {l, score, idx}
+  })
+  scored.sort((a, b) => (b.score - a.score) || (a.idx - b.idx))
+  return scored.slice(0, maxCount).map(x => x.l)
+}
+
+function selectTopImagesForLlm(images: SnapshotImageCandidate[], maxCount = 24): SnapshotImageCandidate[] {
+  const scored = images.map((img, idx) => {
+    let score = 0
+    if (img.nearTop) score += 30
+    if (AVATAR_URL_PATTERN.test(img.url)) score += 25
+    if (img.width >= 40 && img.height >= 40) score += 15
+    if (img.alt) score += 5
+    return {img, score, idx}
+  })
+  scored.sort((a, b) => (b.score - a.score) || (a.idx - b.idx))
+  return scored.slice(0, maxCount).map(x => x.img)
+}
+
+async function runAiSemanticExtraction(
+  ctx: Context,
+  route: ExtractChannelRoute,
+  snapshot: PageSnapshot,
+): Promise<LlmExtractedPayload | null> {
+  const llmSvc = ctx.get('llm' as any, true) as Llm | undefined
+  const settingsSvc = ctx.get('settings' as any, true) as any
+  if (!llmSvc?.chat) return null
+
+  const curSettings = await settingsSvc?.get?.().catch(() => null)
+  const providerId = String(curSettings?.provider || llmSvc.defaultRoute?.provider || '')
+  if (!providerId || providerId === 'offline' || providerId === 'clipboard') return null
+
+  const cleanText = String(snapshot.visibleText || '').trim().slice(0, 3500)
+  const topLinks = selectTopLinksForLlm(snapshot.links, 40)
+  const topImages = selectTopImagesForLlm(snapshot.imageCandidates, 24)
+  if (cleanText.length < 25 && topLinks.length === 0 && !snapshot.meta.ogTitle) return null
+
+  const promptContext = {
+    platform: route.platformName,
+    platformId: route.platformId,
+    url: snapshot.url || route.normalizedUrl,
+    isArticleUrl: route.isArticleUrl,
+    title: snapshot.title,
+    meta: snapshot.meta,
+    jsonLd: snapshot.jsonLd.slice(0, 4),
+    visibleText: cleanText,
+    linkCandidates: topLinks.map(l => ({
+      text: l.text.slice(0, 140),
+      href: l.href,
+      nearbyText: l.nearbyText.slice(0, 220),
+      ...(l.imgUrl ? {imgUrl: l.imgUrl} : {}),
+    })),
+    imageCandidates: topImages.map(img => ({
+      url: img.url,
+      alt: img.alt.slice(0, 60),
+      width: img.width,
+      height: img.height,
+      nearTop: img.nearTop,
+    })),
+  }
+
+  const systemPrompt = [
+    '你是一个严格基于网页拍平快照（Stagehand/Firecrawl AI-First 模式）的自媒体创作者信息与首屏作品结构化抽取器。',
+    '只输出严格合法的 JSON 对象，绝不编造快照中不存在的数据。',
+    '输出 Schema：',
+    '{"displayName":string|null,"handle":string|null,"bio":string|null,"avatarUrl":string|null,"followers":number|null,"totalPosts":number|null,"totalViews":number|null,"totalInteractions":number|null,"previewPosts":[{"title":string,"url":string,"coverUrl":string,"publishedLabel":string,"views":number,"likes":number,"comments":number}]}',
+    '强制规则（必须严格遵守）：',
+    '1. displayName 绝不能是平台品牌名或站名（如 抖音、知乎、哔哩哔哩、B站、小红书、微博、微信公众平台、即刻、YouTube、X）。如果页面 title/meta.ogDescription/meta.description/visibleText 中出现真实创作者昵称（例如 "徐宿。徐宿的抖音主页..." -> "徐宿"），必须抽取真实创作者昵称。',
+    '2. previewPosts 中的 title 绝不能是视频时长（如 03:56、12:08）、发布/编辑时间戳（如 发布于2024-12-12 11:12、2024-12-12）、纯数字指标或导航按钮（如 首页、动态、投稿、合集、全部）。若 linkCandidates.text 是时长或日期，请结合 nearbyText 还原真实作品标题；若无法还原真实标题则丢弃该条。',
+    '3. avatarUrl 必须从 imageCandidates（优先 nearTop=true 的小图/方形头像或明确头像链接）或 meta.ogImage 中选取真实作者头像，并确保以 https:// 开头。',
+    '4. 绝不能把作者头像 URL 放进任何 post.coverUrl 中！若某篇作品是纯文字内容（例如知乎回答、无封面的文章/动态），其 coverUrl 必须为空字符串 ""。',
+    '5. 将中文/英文简写数字（如 1.8万、3.2k）准确转换为整数；找不到数字填 null（previewPosts 内部找不到的指标填 0）。最多返回 20 篇首屏真实作品。',
+  ].join('\n')
+
+  const routeOverride = curSettings?.provider
+    ? {provider: String(curSettings.provider), ...(curSettings.model ? {model: String(curSettings.model)} : {})}
+    : {}
+
+  try {
+    const res = await llmSvc.chat(
+      routeOverride,
+      {
+        json: true,
+        temperature: 0,
+        maxTokens: 1600,
+        reasoningEffort: 'off',
+        signal: AbortSignal.timeout(15_000),
+        messages: [
+          {role: 'system', content: systemPrompt},
+          {role: 'user', content: JSON.stringify(promptContext)},
+        ],
+      },
+    )
+
+    const raw = String(res?.text || '').trim()
+    const jsonMatch = raw.match(/\{[\s\S]*\}/)
+    if (!jsonMatch) return null
+    const parsed = JSON.parse(jsonMatch[0])
+    if (!parsed || typeof parsed !== 'object') return null
+
+    const out: LlmExtractedPayload = {}
+    if (typeof parsed.displayName === 'string' && parsed.displayName.trim()) {
+      out.displayName = parsed.displayName.trim().slice(0, 80)
+    }
+    if (typeof parsed.handle === 'string' && parsed.handle.trim()) {
+      out.handle = parsed.handle.trim().replace(/^@+/, '').slice(0, 80)
+    }
+    if (typeof parsed.bio === 'string' && parsed.bio.trim()) {
+      out.bio = parsed.bio.trim().slice(0, 400)
+    }
+    if (typeof parsed.avatarUrl === 'string' && parsed.avatarUrl.trim()) {
+      const normAvatar = normalizeImageUrl(parsed.avatarUrl, snapshot.url || route.normalizedUrl)
+      if (normAvatar) out.avatarUrl = normAvatar
+    }
+    const f = parseMetricNumber(parsed.followers)
+    const p = parseMetricNumber(parsed.totalPosts)
+    const v = parseMetricNumber(parsed.totalViews)
+    const inter = parseMetricNumber(parsed.totalInteractions)
+    if (f !== null) out.followers = f
+    if (p !== null) out.totalPosts = p
+    if (v !== null) out.totalViews = v
+    if (inter !== null) out.totalInteractions = inter
+
+    if (Array.isArray(parsed.previewPosts) && parsed.previewPosts.length > 0) {
+      out.previewPosts = sanitizeExtractedPosts(
+        parsed.previewPosts.map((item: any) => ({
+          ...item,
+          url: item?.url || (route.isArticleUrl ? (snapshot.url || route.normalizedUrl) : ''),
+        })),
+        snapshot.url || route.normalizedUrl,
+        out.avatarUrl || '',
+      )
+    }
+
+    return out
+  } catch {
+    return null
+  }
+}
+
+// ── Deterministic Snapshot Fallback (Offline / LLM-Unavailable Safety) ──────
+
+function extractDeterministicFromSnapshot(
+  route: ExtractChannelRoute,
+  snapshot: PageSnapshot,
+): {
+  displayName: string
+  handle: string
+  avatarUrl: string
+  bio: string
+  followers: number | null
+  totalPosts: number | null
+  totalViews: number | null
+  totalInteractions: number | null
+  previewPosts: ExtractedPreviewPost[]
+} {
+  const baseUrl = snapshot.url || route.normalizedUrl
+  let rawDisplayName = ''
+  let handle = route.handleHint
+  let avatarUrl = ''
+  let bio = snapshot.meta.ogDescription || snapshot.meta.description || ''
+  const rawPosts: ExtractedPreviewPost[] = []
+
+  // 1) WeChat MP article JS metadata
+  if (snapshot.wechatMeta) {
+    if (snapshot.wechatMeta.displayName) rawDisplayName = snapshot.wechatMeta.displayName
+    if (snapshot.wechatMeta.handle) handle = snapshot.wechatMeta.handle
+    if (snapshot.wechatMeta.avatarUrl) avatarUrl = snapshot.wechatMeta.avatarUrl
+    if (snapshot.wechatMeta.bio) bio = snapshot.wechatMeta.bio
+    if (snapshot.wechatMeta.msgTitle && !/微信公众平台|验证|环境异常/.test(snapshot.wechatMeta.msgTitle)) {
+      rawPosts.push({
+        url: baseUrl,
+        title: snapshot.wechatMeta.msgTitle,
+        excerpt: snapshot.wechatMeta.msgDesc || '',
+        coverUrl: snapshot.wechatMeta.msgCover || '',
+        publishedAt: snapshot.wechatMeta.publishedAt || 0,
+        publishedLabel: snapshot.wechatMeta.publishedLabel || '',
+      })
+    }
+  }
+
+  // 2) Standard JSON-LD metadata
+  for (const node of snapshot.jsonLd) {
+    if (!rawDisplayName && node.authorName) rawDisplayName = node.authorName
+    if (!rawDisplayName && (node.type === 'Person' || node.type === 'ProfilePage') && node.name) {
+      rawDisplayName = node.name
+    }
+    if (!avatarUrl && node.image) avatarUrl = node.image
+    if (!bio && node.description) bio = node.description
+  }
+
+  const displayName = cleanCreatorDisplayName(rawDisplayName, route.platformId, {
+    ogTitle: route.isArticleUrl ? '' : snapshot.meta.ogTitle,
+    title: route.isArticleUrl ? '' : snapshot.title,
+    ogDescription: snapshot.meta.ogDescription,
+    description: snapshot.meta.description,
+    visibleText: snapshot.visibleText,
+  })
+
+  if (!avatarUrl && !route.isArticleUrl) {
+    avatarUrl = pickAvatarFromCandidates(snapshot.imageCandidates, snapshot.meta.ogImage, baseUrl)
+  }
+
+  // 3) Posts fallback (article page vs profile link scan including Douyin /video/\d+ & /note/\d+)
+  if (route.isArticleUrl && rawPosts.length === 0) {
+    const postTitle = stripPlatformTitleSuffix(snapshot.meta.ogTitle || snapshot.title, route.platformId) || snapshot.meta.ogTitle || snapshot.title
+    if (postTitle && !isPseudoPostTitle(postTitle)) {
+      rawPosts.push({
+        url: baseUrl,
+        title: postTitle,
+        excerpt: bio,
+        coverUrl: snapshot.meta.ogImage || '',
+      })
+    }
+  } else if (!route.isArticleUrl && rawPosts.length === 0) {
+    for (const link of snapshot.links) {
+      if (rawPosts.length >= 20) break
+      if (!GENERIC_POST_HREF_PATTERN.test(link.href)) continue
+      const title = recoverTitleFromLinkCandidate(link)
+      if (!title) continue
+      const m = extractPostMetricsFromNearby(link.nearbyText)
+      rawPosts.push({
+        url: link.href,
+        title,
+        coverUrl: link.imgUrl || '',
+        publishedLabel: m.publishedLabel,
+        views: m.views,
+        likes: m.likes,
+        comments: m.comments,
+      })
+    }
+  }
+
+  const metrics = extractMetricsFromText(snapshot.visibleText)
+  const previewPosts = sanitizeExtractedPosts(rawPosts, baseUrl, avatarUrl)
+
+  return {
+    displayName,
+    handle: String(handle || '').trim().replace(/^@+/, '').slice(0, 80),
+    avatarUrl: normalizeImageUrl(avatarUrl, baseUrl),
+    bio: String(bio || '').trim().slice(0, 400),
+    followers: metrics.followers,
+    totalPosts: metrics.totalPosts,
+    totalViews: metrics.totalViews,
+    totalInteractions: metrics.totalInteractions,
+    previewPosts,
+  }
+}
+
+// ── Main Orchestrator (`extractChannelFromUrl`) ─────────────────────────────
+
+/**
+ * Modern Stagehand/Firecrawl AI-First Semantic Channel Extractor:
+ * 1. Generic Read-Only Page Snapshot (ego-browser real session when available, or polite fetch HTML fallback; zero platform CSS selectors).
+ * 2. AI-First Structured JSON Extraction (`ctx.llm`) whenever online & configured.
+ * 3. Deterministic fallback + Post-Extraction Hygiene Guard (rejects pseudo-titles, strips avatar covers, rescues real creator names).
+ */
+export async function extractChannelFromUrl(opts: ExtractChannelOptions): Promise<ExtractedChannelResult> {
+  const {ctx, route, egoPath, isOfflineMode = false, exactUrl = true} = opts
+  let snapshot: PageSnapshot | null = null
+  let method: 'ego' | 'fetch' | 'heuristic' = 'heuristic'
+
+  // Step 1A: Prefer real logged-in ego-browser session when available (skipped in offline test mode)
+  if (egoPath && !isOfflineMode) {
+    const egoSnap = await captureEgoPageSnapshot(egoPath, {
+      url: route.normalizedUrl,
+      exactUrl,
+    })
+    if (egoSnap?.ok) {
+      snapshot = egoSnap
+      method = 'ego'
+    }
+  }
+
+  // Step 1B: Polite HTTP fetch HTML fallback (ideal for public pages, WeChat MP articles, or when ego had thin content)
+  const needsFetchFallback =
+    !snapshot ||
+    (!snapshot.needsLogin && snapshot.visibleText.length < 120 && snapshot.links.length === 0 && !snapshot.meta.ogTitle)
+  if (needsFetchFallback) {
+    const fetchSnap = await fetchGenericHtmlSnapshot(route)
+    if (fetchSnap.ok) {
+      if (!snapshot || fetchSnap.visibleText.length > snapshot.visibleText.length || fetchSnap.links.length > snapshot.links.length) {
+        snapshot = {
+          ...fetchSnap,
+          meta: {
+            ogTitle: snapshot?.meta.ogTitle || fetchSnap.meta.ogTitle,
+            ogDescription: snapshot?.meta.ogDescription || fetchSnap.meta.ogDescription,
+            description: snapshot?.meta.description || fetchSnap.meta.description,
+            ogImage: snapshot?.meta.ogImage || fetchSnap.meta.ogImage,
+          },
+          links: snapshot?.links.length ? snapshot.links : fetchSnap.links,
+          imageCandidates: snapshot?.imageCandidates.length ? snapshot.imageCandidates : fetchSnap.imageCandidates,
+          visibleText: snapshot?.visibleText.length ? snapshot.visibleText : fetchSnap.visibleText,
+        }
+        if (method === 'heuristic') method = 'fetch'
+      }
+    } else if (fetchSnap.needsLogin && !snapshot) {
+      snapshot = fetchSnap
+      method = 'fetch'
+    }
+  }
+
+  if (!snapshot || (!snapshot.ok && !snapshot.needsLogin)) {
+    return {
+      ok: false,
+      url: route.normalizedUrl,
+      method: 'heuristic',
+      aiEnhanced: false,
+      needsLogin: false,
+      displayName: '',
+      handle: route.handleHint,
+      avatarUrl: '',
+      bio: '',
+      followers: null,
+      totalPosts: null,
+      totalViews: null,
+      totalInteractions: null,
+      previewPosts: [],
+    }
+  }
+
+  if (snapshot.needsLogin) {
+    return {
+      ok: true,
+      url: snapshot.url || route.normalizedUrl,
+      method,
+      aiEnhanced: false,
+      needsLogin: true,
+      authGateReason: snapshot.authGateReason || '登录已过期，请前往浏览器重新登录',
+      displayName: '',
+      handle: route.handleHint,
+      avatarUrl: '',
+      bio: '',
+      followers: null,
+      totalPosts: null,
+      totalViews: null,
+      totalInteractions: null,
+      previewPosts: [],
+      warning: snapshot.authGateReason || '该页面需要登录态才能读取完整主页数据，已先为你预填平台信息，可随时在浏览器登录后同步。',
+    }
+  }
+
+  // Step 2: Deterministic baseline from generic snapshot
+  const fallback = extractDeterministicFromSnapshot(route, snapshot)
+
+  // Step 3: AI-First Structured JSON Extraction whenever LLM is configured & online
+  let aiData: LlmExtractedPayload | null = null
+  if (!isOfflineMode) {
+    aiData = await runAiSemanticExtraction(ctx, route, snapshot)
+  }
+
+  // Step 4: Merge (AI-First takes precedence when valid) + Post-Extraction Hygiene Guard
+  const baseUrl = snapshot.url || route.normalizedUrl
+  const mergedAvatarUrl = normalizeImageUrl(aiData?.avatarUrl || fallback.avatarUrl || '', baseUrl)
+
+  const aiCleanName = aiData?.displayName
+    ? cleanCreatorDisplayName(aiData.displayName, route.platformId, {
+        ogTitle: route.isArticleUrl ? '' : snapshot.meta.ogTitle,
+        title: route.isArticleUrl ? '' : snapshot.title,
+        ogDescription: snapshot.meta.ogDescription,
+        description: snapshot.meta.description,
+        visibleText: snapshot.visibleText,
+      })
+    : ''
+  const displayName = aiCleanName || fallback.displayName
+  const handle = String(aiData?.handle || fallback.handle || route.handleHint || '').trim().replace(/^@+/, '').slice(0, 80)
+  const bio = String(aiData?.bio || fallback.bio || '').trim().slice(0, 400)
+
+  const followers = aiData?.followers !== undefined && aiData.followers !== null ? aiData.followers : fallback.followers
+  const totalPosts = aiData?.totalPosts !== undefined && aiData.totalPosts !== null ? aiData.totalPosts : fallback.totalPosts
+  const totalViews = aiData?.totalViews !== undefined && aiData.totalViews !== null ? aiData.totalViews : fallback.totalViews
+  const totalInteractions = aiData?.totalInteractions !== undefined && aiData.totalInteractions !== null
+    ? aiData.totalInteractions
+    : fallback.totalInteractions
+
+  // Re-run hygiene guard with the final merged avatarUrl so NO post cover can ever match the author avatar
+  const rawMergedPosts = (aiData?.previewPosts && aiData.previewPosts.length > 0)
+    ? aiData.previewPosts
+    : fallback.previewPosts
+  const previewPosts = sanitizeExtractedPosts(rawMergedPosts, baseUrl, mergedAvatarUrl)
+
+  return {
+    ok: true,
+    url: baseUrl,
+    method,
+    aiEnhanced: Boolean(aiData),
+    needsLogin: false,
+    displayName: displayName.slice(0, 80),
+    handle,
+    avatarUrl: mergedAvatarUrl.slice(0, 1000),
+    bio,
+    followers,
+    totalPosts,
+    totalViews,
+    totalInteractions,
+    previewPosts,
+  }
+}
+
+// ── Universal Referer-Aware Local Avatar Cache ──────────────────────────────
+
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024 // 2 MB
+
+function extFromContentTypeOrUrl(contentType: string, url: string): string {
+  const ct = String(contentType || '').toLowerCase()
+  if (ct.includes('image/webp')) return 'webp'
+  if (ct.includes('image/png')) return 'png'
+  if (ct.includes('image/gif')) return 'gif'
+  if (ct.includes('image/avif')) return 'avif'
+  if (ct.includes('image/jpeg') || ct.includes('image/jpg')) return 'jpg'
+  try {
+    const pathname = new URL(url).pathname.toLowerCase()
+    const m = pathname.match(/\.(webp|png|gif|avif|jpe?g)(?:@|$)/i)
+    if (m?.[1]) return m[1] === 'jpeg' ? 'jpg' : m[1]
+  } catch {}
+  return 'jpg'
+}
+
+function looksLikeImageBuffer(buf: Buffer, contentType: string): boolean {
+  if (buf.length < 32 || buf.length > MAX_AVATAR_BYTES) return false
+  const ct = String(contentType || '').toLowerCase()
+  if (ct.includes('text/html') || ct.includes('application/json') || ct.includes('text/plain')) {
+    return false
+  }
+  if (ct.startsWith('image/')) return true
+  // Check magic bytes for JPEG / PNG / GIF / WEBP / AVIF when server omits content-type
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true // JPEG
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true // PNG
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return true // GIF
+  if (buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP') return true // WEBP
+  if (buf.slice(4, 8).toString('ascii') === 'ftyp') return true // AVIF / HEIF
+  return false
+}
+
+/**
+ * Download and locally cache a creator avatar with Referer header (`<origin of pageUrl>/`)
+ * so anti-hotlink CDNs (Bilibili `i0.hdslb.com`, Douyin `douyinpic.com`, XHS `xhscdn.com`) pass cleanly.
+ * Saves to `<dataDir>/media-avatars/<safeId>.<ext>` and returns the absolute local path (or `""` on failure).
+ */
+export async function cacheAvatarLocally(opts: {
+  avatarUrl: string
+  pageUrl?: string
+  dataDir: string
+  accountKey: string
+}): Promise<string> {
+  const normalizedAvatar = normalizeImageUrl(opts.avatarUrl, opts.pageUrl)
+  if (!normalizedAvatar || !opts.dataDir) return ''
+
+  let avatarParsed: URL
+  try {
+    avatarParsed = new URL(normalizedAvatar)
+  } catch {
+    return ''
+  }
+  // Skip RFC 2606 synthetic test domains immediately
+  if (avatarParsed.hostname.endsWith('.invalid') || avatarParsed.hostname.endsWith('.example')) {
+    return ''
+  }
+
+  let referer = `${avatarParsed.origin}/`
+  if (opts.pageUrl) {
+    try {
+      const pageParsed = new URL(opts.pageUrl)
+      if (/^https?:$/i.test(pageParsed.protocol)) {
+        referer = `${pageParsed.origin}/`
+      }
+    } catch {}
+  }
+
+  try {
+    const res = await fetch(normalizedAvatar, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(6000),
+      headers: {
+        'user-agent': POLITE_BROWSER_UA,
+        'referer': referer,
+        'accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      },
+    })
+    if (!res.ok) return ''
+
+    const contentLength = Number(res.headers.get('content-length') || 0)
+    if (contentLength > MAX_AVATAR_BYTES) return ''
+
+    const contentType = res.headers.get('content-type') || ''
+    const arrBuf = await res.arrayBuffer()
+    const buf = Buffer.from(arrBuf)
+    if (!looksLikeImageBuffer(buf, contentType)) return ''
+
+    const ext = extFromContentTypeOrUrl(contentType, normalizedAvatar)
+    const urlHash = createHash('sha1').update(normalizedAvatar).digest('hex').slice(0, 10)
+    const keyBase = String(opts.accountKey || 'acct')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48) || 'acct'
+    const safeId = `${keyBase}_${urlHash}`
+
+    const avatarDir = join(opts.dataDir, 'media-avatars')
+    await mkdir(avatarDir, {recursive: true})
+    const outPath = join(avatarDir, `${safeId}.${ext}`)
+    await writeFile(outPath, buf)
+    return outPath
+  } catch {
+    return ''
+  }
+}

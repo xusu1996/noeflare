@@ -32,6 +32,7 @@ export interface KernelPermissions {
   allowWebSearch: boolean
   allowShellExec: boolean
   allowLocalFiles: boolean
+  allowMediaCollection?: boolean
 }
 
 export interface CustomProviderConfig {
@@ -260,6 +261,7 @@ const DEFAULT_PERMISSIONS: KernelPermissions = {
   allowWebSearch: true,
   allowShellExec: true,
   allowLocalFiles: true,
+  allowMediaCollection: true,
 }
 
 const DEFAULTS: KernelSettings = {
@@ -448,7 +450,7 @@ export class Settings extends Service {
       if (patch.permissions !== undefined && typeof patch.permissions === 'object') {
         const merged = {...next.permissions}
         const p = patch.permissions as any
-        for (const k of ['sendNotes', 'allowWorkspaceRead', 'allowWebPageContext', 'allowWebSearch', 'allowShellExec', 'allowLocalFiles'] as const) {
+        for (const k of ['sendNotes', 'allowWorkspaceRead', 'allowWebPageContext', 'allowWebSearch', 'allowShellExec', 'allowLocalFiles', 'allowMediaCollection'] as const) {
           if (typeof p[k] === 'boolean') merged[k] = p[k]
         }
         if (typeof p.allowCorpusSearch === 'boolean') {

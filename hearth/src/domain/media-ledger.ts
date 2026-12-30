@@ -21,6 +21,7 @@ export interface ChannelAccount {
   handle: string
   displayName: string
   avatarUrl: string
+  avatarLocalPath: string
   homeUrl: string
   notes: string
   loginStatus: AccountLoginStatus
@@ -44,6 +45,8 @@ export interface ChannelAccountInput {
   name?: string
   avatarUrl?: string
   avatar_url?: string
+  avatarLocalPath?: string
+  avatar_local_path?: string
   homeUrl?: string
   home_url?: string
   notes?: string
@@ -246,6 +249,10 @@ export class MediaLedger extends Service {
     }, 'mediaLedger:close')
   }
 
+  get dir(): string {
+    return this.dataDir
+  }
+
   get filePath(): string {
     return this.dbPath
   }
@@ -267,6 +274,7 @@ export class MediaLedger extends Service {
         handle TEXT,
         display_name TEXT NOT NULL,
         avatar_url TEXT,
+        avatar_local_path TEXT DEFAULT '',
         home_url TEXT,
         notes TEXT,
         login_status TEXT DEFAULT 'unknown',
@@ -350,6 +358,11 @@ export class MediaLedger extends Service {
       CREATE INDEX IF NOT EXISTS idx_channel_posts_platform ON channel_posts(platform_id);
     `)
 
+    const acctCols = db.prepare('PRAGMA table_info(channel_accounts)').all() as Array<{name?: string}>
+    if (!acctCols.some(c => c?.name === 'avatar_local_path')) {
+      db.exec("ALTER TABLE channel_accounts ADD COLUMN avatar_local_path TEXT DEFAULT ''")
+    }
+
     const schemaRow = db.prepare("SELECT value FROM meta WHERE key = 'schema'").get() as {value?: string} | undefined
     if (!schemaRow) {
       db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema', ?)").run(String(SCHEMA_VERSION))
@@ -426,6 +439,7 @@ export class MediaLedger extends Service {
       handle: String(r.handle || ''),
       displayName: String(r.display_name || ''),
       avatarUrl: String(r.avatar_url || ''),
+      avatarLocalPath: String(r.avatar_local_path || ''),
       homeUrl: String(r.home_url || ''),
       notes: String(r.notes || ''),
       loginStatus: VALID_LOGIN_STATUS.has(ls) ? ls : 'unknown',
@@ -470,6 +484,9 @@ export class MediaLedger extends Service {
     const ts = now()
     const id = existing?.id || (input?.id && /^[\w:-]{3,64}$/.test(String(input.id)) ? String(input.id) : shortId('acct'))
     const avatarUrl = String(input?.avatarUrl ?? input?.avatar_url ?? existing?.avatarUrl ?? '').trim().slice(0, 1000)
+    const avatarLocalPath = String(
+      input?.avatarLocalPath ?? input?.avatar_local_path ?? existing?.avatarLocalPath ?? '',
+    ).trim().slice(0, 1000)
     const homeUrl = String(input?.homeUrl ?? input?.home_url ?? existing?.homeUrl ?? '').trim().slice(0, 1000)
     const notes = String(input?.notes ?? existing?.notes ?? '').trim().slice(0, 1000)
     const rawLogin = String(input?.loginStatus ?? input?.login_status ?? existing?.loginStatus ?? 'unknown') as AccountLoginStatus
@@ -515,15 +532,16 @@ export class MediaLedger extends Service {
 
     db.prepare(`
       INSERT INTO channel_accounts (
-        id, platform_id, handle, display_name, avatar_url, home_url, notes,
+        id, platform_id, handle, display_name, avatar_url, avatar_local_path, home_url, notes,
         login_status, followers, followers_delta, total_posts, total_views,
         total_interactions, last_synced_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         platform_id = excluded.platform_id,
         handle = excluded.handle,
         display_name = excluded.display_name,
         avatar_url = excluded.avatar_url,
+        avatar_local_path = excluded.avatar_local_path,
         home_url = excluded.home_url,
         notes = excluded.notes,
         login_status = excluded.login_status,
@@ -540,6 +558,7 @@ export class MediaLedger extends Service {
       rawHandle.slice(0, 80),
       displayName,
       avatarUrl,
+      avatarLocalPath,
       homeUrl,
       notes,
       loginStatus,
@@ -916,12 +935,77 @@ export class MediaLedger extends Service {
     return rows.map(r => this.toChannelPost(r))
   }
 
-  upsertChannelPosts(accountId: string, platformId: string, posts: UpsertChannelPostInput[]): ChannelPost[] {
+  private static isStalePseudoTitle(title: string): boolean {
+    const t = String(title || '').replace(/\s+/g, ' ').trim()
+    if (t.length < 2) return true
+    if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(t)) return true
+    if (/^(?:发布|编辑|更新|发表|转载|创建)于\s*\d{4}/.test(t)) return true
+    if (/^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/.test(t)) return true
+    return false
+  }
+
+  private static isStaleAvatarCover(coverUrl: string, accountAvatarUrl = ''): boolean {
+    const c = String(coverUrl || '').trim()
+    if (!c) return false
+    if (accountAvatarUrl && c === accountAvatarUrl.trim()) return true
+    if (accountAvatarUrl) {
+      try {
+        const cu = new URL(c)
+        const au = new URL(accountAvatarUrl.trim())
+        if (cu.hostname === au.hostname && cu.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '') === au.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '')) {
+          return true
+        }
+      } catch {}
+    }
+    return /(?:avatar|\/face\/|head_img|round_head_img|noface|user_avatar|user-avatar|profile_images|v2-[a-z0-9]+_(?:xl|xs|is)\.)/i.test(c)
+  }
+
+  /**
+   * Purge stale pseudo-title rows (e.g. video durations `03:56`, bare dates `发布于2024-...`)
+   * and clear bad avatar-as-cover URLs for an account.
+   */
+  cleanStaleChannelPosts(accountId: string, accountAvatarUrl = ''): {removed: number, clearedCovers: number} {
+    const cleanAcctId = String(accountId || '').trim()
+    if (!cleanAcctId) return {removed: 0, clearedCovers: 0}
+    const db = this.db()
+    const acctAvatar = accountAvatarUrl || this.getAccount(cleanAcctId)?.avatarUrl || ''
+    const rows = db
+      .prepare('SELECT id, title, cover_url FROM channel_posts WHERE account_id = ?')
+      .all(cleanAcctId) as Array<{id: string, title: string, cover_url: string}>
+
+    let removed = 0
+    let clearedCovers = 0
+    const delStmt = db.prepare('DELETE FROM channel_posts WHERE id = ?')
+    const clearCoverStmt = db.prepare("UPDATE channel_posts SET cover_url = '' WHERE id = ?")
+
+    for (const row of rows) {
+      if (MediaLedger.isStalePseudoTitle(row.title)) {
+        delStmt.run(row.id)
+        removed++
+      } else if (row.cover_url && MediaLedger.isStaleAvatarCover(row.cover_url, acctAvatar)) {
+        clearCoverStmt.run(row.id)
+        clearedCovers++
+      }
+    }
+    return {removed, clearedCovers}
+  }
+
+  upsertChannelPosts(
+    accountId: string,
+    platformId: string,
+    posts: UpsertChannelPostInput[],
+    opts: {cleanStale?: boolean, accountAvatarUrl?: string} = {},
+  ): ChannelPost[] {
     const cleanAcctId = String(accountId || '').trim()
     const cleanPlatId = String(platformId || '').trim()
     if (!cleanAcctId) fail('E_INVALID', '缺少线上作品所属 accountId')
     if (!cleanPlatId) fail('E_INVALID', '缺少线上作品所属 platformId')
     if (!Array.isArray(posts) || posts.length === 0) return []
+
+    const acctAvatar = opts.accountAvatarUrl ?? this.getAccount(cleanAcctId)?.avatarUrl ?? ''
+    if (opts.cleanStale !== false) {
+      this.cleanStaleChannelPosts(cleanAcctId, acctAvatar)
+    }
 
     const db = this.db()
     const ts = now()
@@ -955,14 +1039,17 @@ export class MediaLedger extends Service {
     for (const raw of posts.slice(0, 100)) {
       const url = String(raw?.url || '').trim().slice(0, 2000)
       const title = String(raw?.title || '').trim().slice(0, 300)
-      if (!url || !title) continue
+      if (!url || !title || MediaLedger.isStalePseudoTitle(title)) continue
       if (seenUrls.has(url)) continue
       seenUrls.add(url)
 
       const id = raw?.id && /^[\w:-]{3,64}$/.test(String(raw.id)) ? String(raw.id) : shortId('cpost')
       const remotePostId = String(raw?.remotePostId ?? raw?.remote_post_id ?? '').trim().slice(0, 128)
       const excerpt = String(raw?.excerpt || '').trim().slice(0, 600)
-      const coverUrl = String(raw?.coverUrl ?? raw?.cover_url ?? '').trim().slice(0, 2000)
+      let coverUrl = String(raw?.coverUrl ?? raw?.cover_url ?? '').trim().slice(0, 2000)
+      if (coverUrl && MediaLedger.isStaleAvatarCover(coverUrl, acctAvatar)) {
+        coverUrl = ''
+      }
       const publishedAt = clampNonNegInt(raw?.publishedAt ?? raw?.published_at, 0)
       const publishedLabel = String(raw?.publishedLabel ?? raw?.published_label ?? '').trim().slice(0, 64)
       const views = clampNonNegInt(raw?.views, 0)

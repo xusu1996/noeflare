@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import {
-  Cpu, FileText, Globe, Library, Search, ShieldCheck, StickyNote, Terminal
+  BarChart3, Cpu, FileText, Globe, Library, Search, ShieldCheck, StickyNote, Terminal
 } from 'lucide-react'
 import { desk as d } from '../services/desk.js'
 import { noe } from '../hearth.js'
@@ -18,8 +18,9 @@ const useNoeHub = () => useSyncExternalStore(subscribeNoe, readNoeVersion)
 const BUILTIN_TOOLS = [
   { key: 'allowWebPageContext', label: '内置浏览器', desc: '浏览网页、读取当前页面正文、截图与操作网页。', Icon: Globe },
   { key: 'allowWebSearch', label: '联网搜索', desc: '主动检索实时资讯并提取公开网页参考内容。', Icon: Search },
-  { key: 'workspaceCorpus', label: '作品库与统一语料', desc: '浏览工作区文稿结构、历史对话与全部语料摘录。', Icon: Library },
-  { key: 'sendNotes', label: '语料私人备注', desc: '关闭后伙伴仅读取摘录原文与出处，不读取你的私人备注。', Icon: StickyNote },
+  { key: 'allowMediaCollection', label: '渠道数据采集', desc: '只读拍平自媒体主页、AI 语义抽取粉丝与首屏作品并本地缓存头像。', Icon: BarChart3 },
+  { key: 'workspaceCorpus', label: '作品库与原料库', desc: '浏览工作区文稿结构、历史对话与全部原料摘录。', Icon: Library },
+  { key: 'sendNotes', label: '原料私人备注', desc: '关闭后伙伴仅读取摘录原文与出处，不读取你的私人备注。', Icon: StickyNote },
   { key: 'allowLocalFiles', label: '本机参考文件', desc: '查阅你指定的本地 Markdown 与文本参考资料。', Icon: FileText },
   { key: 'allowShellExec', label: '终端诊断命令', desc: '只读与诊断命令自动放行，修改类命令按审批策略弹窗确认。', Icon: Terminal },
 ]
@@ -62,6 +63,7 @@ export function ToolsRuntimePanel({ query = '' }) {
     allowCorpusSearch: true,
     allowWebPageContext: true,
     allowWebSearch: true,
+    allowMediaCollection: true,
     allowShellExec: true,
     allowLocalFiles: true,
     ...(settings.permissions || {}),
