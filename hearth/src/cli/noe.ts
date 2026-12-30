@@ -18,7 +18,13 @@ import {scanScratchArtifacts, isSubagentToolAllowed, normalizeSubagentRole, dete
 import {decodeModifiedUtf7, decodeRfc2047, decodeMimeBody} from '../mcp-servers/mail-mime.ts'
 import {sanitizeForPublish} from '../plugins/publish.ts'
 import {encodeQrSvg, encodePbbp2Frame, decodePbbp2Frame} from '../plugins/im-bots.ts'
-import {extractChannelFromUrl, selectDominantRepeatingGroupLinks} from '../domain/channel-extractor.ts'
+import {
+  extractChannelFromUrl,
+  extractPostMetricsFromNearby,
+  isSiteFaviconUrl,
+  sanitizeExtractedPosts,
+  selectDominantRepeatingGroupLinks,
+} from '../domain/channel-extractor.ts'
 import {MediaLedger} from '../domain/media-ledger.ts'
 import {Context} from 'cordis'
 import {DatabaseSync} from 'node:sqlite'
@@ -2453,6 +2459,26 @@ rl.on('line', line => {
           res.end(validPngBytes14d)
           return
         }
+        if (reqUrl.startsWith('/space/bili_demo')) {
+          const biliHtml = [
+            '<!doctype html><html><head><meta charset="utf-8">',
+            '<title>徐宿的个人空间-哔哩哔哩</title>',
+            '<meta property="og:title" content="徐宿的个人空间">',
+            '<meta property="og:description" content="徐宿的个人空间，提供徐宿在其B站空间发布的视频与专栏。">',
+            '<meta property="og:image" content="//www.bilibili.com/favicon.ico">',
+            '</head><body>',
+            '<div><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-src="//i0.hdslb.com/bfs/face/xusu_real_face.jpg@128w_128h.webp" width="64" height="64" alt="avatar"><span>粉丝 3.6万 · 获赞 12.8万</span></div>',
+            '<ul>',
+            '<li><a href="/video/BV1demo001"><picture><source type="image/avif" srcset="//i0.hdslb.com/bfs/archive/demo1.jpg@672w.avif"><source type="image/webp" srcset="//i0.hdslb.com/bfs/archive/demo1.jpg@672w.webp"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-src="//i0.hdslb.com/bfs/archive/demo.jpg" alt="cover1"></picture><span>1.2万</span><span>18</span><span>03:56</span></a><div><a href="/video/BV1demo001">提高理解力最快的方法</a></div></li>',
+            '<li><a href="/video/BV1demo002"><picture><source type="image/avif" srcset="//i0.hdslb.com/bfs/archive/demo2.jpg@672w.avif"><source type="image/webp" srcset="//i0.hdslb.com/bfs/archive/demo2.jpg@672w.webp"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="cover2"></picture><span>4320</span><span>08:12</span></a><div><a href="/video/BV1demo002">为什么大多数笔记越记越乱</a></div></li>',
+            '<li><a href="/video/BV1demo003"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" srcset="//i0.hdslb.com/bfs/archive/demo3.jpg@672w.webp 1x" alt="cover3"><span>8900</span><span>12:08</span></a><div><a href="/video/BV1demo003">建立长期写作系统的三个底层习惯</a></div></li>',
+            '</ul>',
+            '</body></html>',
+          ].join('')
+          res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'})
+          res.end(biliHtml)
+          return
+        }
         if (reqUrl.startsWith('/user/xusu_dy_wall')) {
           const douyinWallHtml = [
             '<!doctype html><html><head><meta charset="utf-8">',
@@ -2509,6 +2535,7 @@ rl.on('line', line => {
       let resLocal14d: any = null
       let resDouyin14d: any = null
       let resDouyinWall14d: any = null
+      let resBili14d: any = null
       let deniedErrCode14d = ''
       let deniedErrMsg14d = ''
       try {
@@ -2526,6 +2553,21 @@ rl.on('line', line => {
             platformShort: '抖音',
             handleHint: 'xusu_dy_wall',
             canonicalHomeUrl: wallUrl14d,
+            isArticleUrl: false,
+          },
+          isOfflineMode: true,
+          exactUrl: true,
+        })
+        const biliUrl14d = `http://127.0.0.1:${port}/space/bili_demo`
+        resBili14d = await extractChannelFromUrl({
+          ctx: k14.ctx,
+          route: {
+            normalizedUrl: biliUrl14d,
+            platformId: 'bilibili_article',
+            platformName: 'B站',
+            platformShort: 'B站',
+            handleHint: 'bili_demo',
+            canonicalHomeUrl: biliUrl14d,
             isArticleUrl: false,
           },
           isOfflineMode: true,
@@ -2587,11 +2629,54 @@ rl.on('line', line => {
         domGroupTest14d.filteredLinks.length === 3 &&
         !domGroupTest14d.filteredLinks.some(l => l.text.includes('两位帅弟弟') || l.text.includes('徐梦桃'))
 
+      // Bilibili lazy-load data-src + <picture><source srcset> + favicon rejection + bare video views checks
+      const biliPosts14d: any[] = Array.isArray(resBili14d?.previewPosts) ? resBili14d.previewPosts : []
+      const biliPost1 = biliPosts14d.find(p => String(p.url || '').includes('BV1demo001'))
+      const biliPost2 = biliPosts14d.find(p => String(p.url || '').includes('BV1demo002'))
+      const biliPost3 = biliPosts14d.find(p => String(p.url || '').includes('BV1demo003'))
+      const biliAvatarRealOk =
+        resBili14d?.avatarUrl === 'https://i0.hdslb.com/bfs/face/xusu_real_face.jpg@128w_128h.webp' &&
+        isSiteFaviconUrl('//www.bilibili.com/favicon.ico') &&
+        !isSiteFaviconUrl(resBili14d?.avatarUrl || '')
+      const biliCoversOk =
+        biliPost1?.coverUrl === 'https://i0.hdslb.com/bfs/archive/demo.jpg' &&
+        biliPost2?.coverUrl === 'https://i0.hdslb.com/bfs/archive/demo2.jpg@672w.webp' &&
+        biliPost3?.coverUrl === 'https://i0.hdslb.com/bfs/archive/demo3.jpg@672w.webp'
+      const biliNearbyMetrics = extractPostMetricsFromNearby('1.2万\n18\n03:56\n提高理解力最快的方法')
+      const biliBareViewsOk =
+        biliNearbyMetrics.views === 12000 &&
+        biliPost1?.views === 12000 &&
+        biliPost2?.views === 4320 &&
+        biliPost3?.views === 8900
+
+      // Cross-CDN shard Zhihu avatar-cover equivalence in sanitizeExtractedPosts (strips shard avatar, preserves real cover)
+      const zhihuSanitized14d = sanitizeExtractedPosts(
+        [
+          {
+            url: 'https://zhuanlan.zhihu.com/p/880001',
+            title: '知乎纯文字回答不应误用跨分片作者头像作封面',
+            coverUrl: 'https://picx.zhimg.com/v2-abc123_l.jpg',
+          },
+          {
+            url: 'https://zhuanlan.zhihu.com/p/880002',
+            title: '知乎真实专栏文章大图封面必须保留',
+            coverUrl: 'https://picx.zhimg.com/v2-realcover999_720w.jpg',
+          },
+        ],
+        'https://www.zhihu.com/people/xusu',
+        'https://pica.zhimg.com/v2-abc123_xl.jpg',
+      )
+      const zhihuShardSanitizeOk =
+        zhihuSanitized14d.length === 2 &&
+        zhihuSanitized14d[0].coverUrl === '' &&
+        zhihuSanitized14d[1].coverUrl === 'https://picx.zhimg.com/v2-realcover999_720w.jpg'
+
       // Startup SQLite cleanDirtyChannelPosts() self-cleaning check (isolated temp SQLite DB opened via fresh MediaLedger)
       const cleanTestDir14d = mkdtempSync(join(tmpdir(), 'hearth-clean14d-'))
       let cleanStartupOk14d = false
+      let cleanZhihuShardAndFaviconOk14d = false
       try {
-        // 1) Bootstrap schema & account, then close
+        // 1) Bootstrap schema & accounts, then close
         const bootCtx = new Context()
         const bootLedger = new MediaLedger(bootCtx, {dataDir: cleanTestDir14d})
         const cleanAcct = bootLedger.saveAccount({
@@ -2599,6 +2684,19 @@ rl.on('line', line => {
           displayName: '徐宿',
           handle: 'xusu_dy_clean',
           avatarUrl: 'https://p3-pc.douyinpic.com/avatar/xusu_avatar.jpg',
+        })
+        const zhihuShardAcct = bootLedger.saveAccount({
+          platformId: 'zhihu',
+          displayName: '徐宿知乎',
+          handle: 'xusu_zh_clean',
+          avatarUrl: 'https://pica.zhimg.com/v2-abc123_xl.jpg',
+        })
+        const biliFavAcct = bootLedger.saveAccount({
+          platformId: 'bilibili_article',
+          displayName: '徐宿B站',
+          handle: 'xusu_bili_clean',
+          avatarUrl: '//www.bilibili.com/favicon.ico',
+          avatarLocalPath: '/tmp/stale-bili-favicon.ico',
         })
         await bootCtx.fiber.dispose?.()
 
@@ -2609,31 +2707,40 @@ rl.on('line', line => {
             id, account_id, platform_id, remote_post_id, url, title, excerpt, cover_url,
             published_at, published_label, views, likes, comments, saves,
             matched_work_id, matched_space_id, first_seen_at, last_synced_at
-          ) VALUES (?, ?, 'douyin', '', ?, ?, '', ?, 0, '', 0, ?, 0, 0, ?, '', 1000, 1000)
+          ) VALUES (?, ?, ?, '', ?, ?, '', ?, 0, '', 0, ?, 0, 0, ?, '', 1000, 1000)
         `)
-        insDirty.run('d_dur', cleanAcct.id, 'https://www.douyin.com/video/9001', '03:56', '', 0, '')
-        insDirty.run('d_date', cleanAcct.id, 'https://www.douyin.com/video/9002', '发布于2024-12-12 11:12', '', 0, '')
-        insDirty.run('d_avatar', cleanAcct.id, 'https://www.douyin.com/video/9003', '头像误作封面历史视频', 'https://p3-pc.douyinpic.com/avatar/xusu_avatar.jpg', 0, 'work_matched_avatar')
-        insDirty.run('d_glued', cleanAcct.id, 'https://www.douyin.com/video/9004', '2305 卖不出东西怎么办？三个核心动作', 'https://p3-pc.douyinpic.com/cover/c1.jpg', 0, '')
-        insDirty.run('d_clean2', cleanAcct.id, 'https://www.douyin.com/video/9005', '1.4万 建立个人知识体系的核心框架', 'https://p3-pc.douyinpic.com/cover/c2.jpg', 0, '')
-        insDirty.run('d_clean3', cleanAcct.id, 'https://www.douyin.com/video/9006', '如何把读书笔记变成长期复利', 'https://p3-pc.douyinpic.com/cover/c3.jpg', 120, '')
-        insDirty.run('d_stray1', cleanAcct.id, 'https://www.douyin.com/video/9007', '两位帅弟弟在店里', '', 0, '')
-        insDirty.run('d_stray2', cleanAcct.id, 'https://www.douyin.com/video/9008', '徐梦桃笑称这是第一枚奥运铜牌', '', 0, '')
-        insDirty.run('d_matched_nocover', cleanAcct.id, 'https://www.douyin.com/video/9009', '已绑定本地原稿的无封面视频', '', 50, 'work_matched_keep')
+        insDirty.run('d_dur', cleanAcct.id, 'douyin', 'https://www.douyin.com/video/9001', '03:56', '', 0, '')
+        insDirty.run('d_date', cleanAcct.id, 'douyin', 'https://www.douyin.com/video/9002', '发布于2024-12-12 11:12', '', 0, '')
+        insDirty.run('d_avatar', cleanAcct.id, 'douyin', 'https://www.douyin.com/video/9003', '头像误作封面历史视频', 'https://p3-pc.douyinpic.com/avatar/xusu_avatar.jpg', 0, 'work_matched_avatar')
+        insDirty.run('d_glued', cleanAcct.id, 'douyin', 'https://www.douyin.com/video/9004', '2305 卖不出东西怎么办？三个核心动作', 'https://p3-pc.douyinpic.com/cover/c1.jpg', 0, '')
+        insDirty.run('d_clean2', cleanAcct.id, 'douyin', 'https://www.douyin.com/video/9005', '1.4万 建立个人知识体系的核心框架', 'https://p3-pc.douyinpic.com/cover/c2.jpg', 0, '')
+        insDirty.run('d_clean3', cleanAcct.id, 'douyin', 'https://www.douyin.com/video/9006', '如何把读书笔记变成长期复利', 'https://p3-pc.douyinpic.com/cover/c3.jpg', 120, '')
+        insDirty.run('d_stray1', cleanAcct.id, 'douyin', 'https://www.douyin.com/video/9007', '两位帅弟弟在店里', '', 0, '')
+        insDirty.run('d_stray2', cleanAcct.id, 'douyin', 'https://www.douyin.com/video/9008', '徐梦桃笑称这是第一枚奥运铜牌', '', 0, '')
+        insDirty.run('d_matched_nocover', cleanAcct.id, 'douyin', 'https://www.douyin.com/video/9009', '已绑定本地原稿的无封面视频', '', 50, 'work_matched_keep')
+        // Cross-CDN shard Zhihu avatar cover vs real article cover
+        insDirty.run('z_avatar_shard', zhihuShardAcct.id, 'zhihu', 'https://zhuanlan.zhihu.com/p/7001', '历史知乎跨分片头像误作封面', 'https://picx.zhimg.com/v2-abc123_l.jpg', 10, '')
+        insDirty.run('z_real_cover', zhihuShardAcct.id, 'zhihu', 'https://zhuanlan.zhihu.com/p/7002', '历史知乎真实文章封面保留', 'https://picx.zhimg.com/v2-realcover999_720w.jpg', 20, '')
+        // Ensure dirty favicon exists in channel_accounts before reopening
+        rawDb.prepare("UPDATE channel_accounts SET avatar_url = '//www.bilibili.com/favicon.ico', avatar_local_path = '/tmp/stale-bili-favicon.ico' WHERE id = ?").run(biliFavAcct.id)
         rawDb.close()
 
         // 3) Re-open a fresh MediaLedger -> db() automatically triggers cleanDirtyChannelPosts() on startup!
         const reopenCtx = new Context()
         const reopenLedger = new MediaLedger(reopenCtx, {dataDir: cleanTestDir14d})
         const cleanedPosts = reopenLedger.listChannelPosts({accountId: cleanAcct.id, limit: 50})
+        const cleanedZhihuPosts = reopenLedger.listChannelPosts({accountId: zhihuShardAcct.id, limit: 50})
+        const cleanedBiliAcct = reopenLedger.getAccount(biliFavAcct.id)
         // Also verify idempotency: second explicit run should report 0 changes
-        const secondClean = reopenLedger.cleanDirtyChannelPosts(cleanAcct.id)
+        const secondClean = reopenLedger.cleanDirtyChannelPosts()
         await reopenCtx.fiber.dispose?.()
 
         const avatarRow = cleanedPosts.find(p => p.id === 'd_avatar')
         const gluedRow = cleanedPosts.find(p => p.id === 'd_glued')
         const wanRow = cleanedPosts.find(p => p.id === 'd_clean2')
         const keptMatchedRow = cleanedPosts.find(p => p.id === 'd_matched_nocover')
+        const zhShardRow = cleanedZhihuPosts.find(p => p.id === 'z_avatar_shard')
+        const zhRealRow = cleanedZhihuPosts.find(p => p.id === 'z_real_cover')
         cleanStartupOk14d =
           cleanedPosts.length === 5 &&
           !cleanedPosts.some(p => p.id === 'd_dur' || p.id === 'd_date' || p.id === 'd_stray1' || p.id === 'd_stray2') &&
@@ -2641,7 +2748,11 @@ rl.on('line', line => {
           Boolean(gluedRow) && gluedRow!.title === '卖不出东西怎么办？三个核心动作' && gluedRow!.likes === 2305 &&
           Boolean(wanRow) && wanRow!.title === '建立个人知识体系的核心框架' && wanRow!.likes === 14000 &&
           Boolean(keptMatchedRow) && keptMatchedRow!.matchedWorkId === 'work_matched_keep' &&
-          secondClean.removed === 0 && secondClean.clearedCovers === 0 && secondClean.splitTitles === 0 && secondClean.prunedCoverless === 0
+          secondClean.removed === 0 && secondClean.clearedCovers === 0 && secondClean.splitTitles === 0 && secondClean.prunedCoverless === 0 && secondClean.clearedAvatars === 0
+        cleanZhihuShardAndFaviconOk14d =
+          Boolean(zhShardRow) && zhShardRow!.coverUrl === '' &&
+          Boolean(zhRealRow) && zhRealRow!.coverUrl === 'https://picx.zhimg.com/v2-realcover999_720w.jpg' &&
+          Boolean(cleanedBiliAcct) && cleanedBiliAcct!.avatarUrl === '' && cleanedBiliAcct!.avatarLocalPath === ''
       } finally {
         safeRm(cleanTestDir14d)
       }
@@ -2751,7 +2862,12 @@ rl.on('line', line => {
         wallSplitGluedTitle: wallSplitGlued?.title === '卖不出东西怎么办？三个核心动作',
         wallSplitGluedLikes: wallSplitGlued?.likes === 2305,
         domGroupOk14d,
+        biliAvatarRealOk,
+        biliCoversOk,
+        biliBareViewsOk,
+        zhihuShardSanitizeOk,
         cleanStartupOk14d,
+        cleanZhihuShardAndFaviconOk14d,
         deniedErrCode: deniedErrCode14d === 'E_DENIED',
         deniedErrMsg: deniedErrMsg14d.includes('渠道数据采集'),
         resWxOk: resWx14d?.ok === true && resWx14d.resolved?.platformId === 'wechat_mp',

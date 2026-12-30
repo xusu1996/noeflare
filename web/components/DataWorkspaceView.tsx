@@ -312,6 +312,7 @@ function emitLocalMediaChanged() {
 }
 
 const AVATAR_COVER_RE = /(?:avatar|\/face\/|head_img|round_head_img|noface|user_avatar|user-avatar|profile_images|v2-[a-z0-9]+_(?:xl|xs|is)\.)/i
+const SITE_FAVICON_RE = /(?:\/favicon(?:-[a-z0-9x]+)?(?:\.[a-z0-9]+)?$|\/favicon\.ico$|apple-touch-icon)/i
 
 function normalizeHttpImgUrl(url?: string): string {
   const s = String(url || '').trim()
@@ -320,20 +321,52 @@ function normalizeHttpImgUrl(url?: string): string {
   return /^https?:\/\//i.test(s) ? s : ''
 }
 
+function isSiteFaviconUrl(url?: string): boolean {
+  const s = String(url || '').trim()
+  if (!s) return false
+  const withProto = s.startsWith('//') ? `https:${s}` : s
+  let target = withProto
+  try {
+    target = new URL(withProto).pathname
+  } catch {
+    target = withProto.split(/[?#]/)[0]
+  }
+  return SITE_FAVICON_RE.test(target)
+}
+
+function normalizeImageComparisonKey(url?: string): string {
+  const norm = normalizeHttpImgUrl(url)
+  if (!norm) return ''
+  try {
+    const u = new URL(norm)
+    const host = u.hostname.toLowerCase()
+    const parts = host.split('.').filter(Boolean)
+    const rootDomain = /^\d+\.\d+\.\d+\.\d+$/.test(host)
+      ? host
+      : (parts.length >= 2 ? parts.slice(-2).join('.') : host)
+    const path = u.pathname
+      .replace(/\/+$/, '')
+      .replace(/@[0-9a-zA-Z_.-]+$/, '')
+      .replace(/\.(?:jpe?g|png|webp|gif|avif|bmp|heic|jfif)$/i, '')
+      .replace(/_(?:xl|l|m|s|xs|is|hd|r|b|qhd|720w|1080w)$/i, '')
+    if (!path) return ''
+    return `${rootDomain}${path}`.toLowerCase()
+  } catch {
+    return norm.toLowerCase()
+  }
+}
+
 function isValidPostCover(coverUrl?: string, accountAvatarUrl?: string): boolean {
   const normCover = normalizeHttpImgUrl(coverUrl)
   if (!normCover) return false
+  if (isSiteFaviconUrl(normCover)) return false
   if (AVATAR_COVER_RE.test(normCover)) return false
   const normAvatar = normalizeHttpImgUrl(accountAvatarUrl)
-  if (normAvatar) {
+  if (normAvatar && !isSiteFaviconUrl(normAvatar)) {
     if (normCover === normAvatar) return false
-    try {
-      const cu = new URL(normCover)
-      const au = new URL(normAvatar)
-      const cp = cu.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '').replace(/\/+$/, '')
-      const ap = au.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '').replace(/\/+$/, '')
-      if (cu.hostname.toLowerCase() === au.hostname.toLowerCase() && cp === ap) return false
-    } catch {}
+    const k1 = normalizeImageComparisonKey(normCover)
+    const k2 = normalizeImageComparisonKey(normAvatar)
+    if (k1 && k2 && k1 === k2) return false
   }
   return true
 }
@@ -372,12 +405,13 @@ function AccountAvatar({
 }) {
   const candidates = useMemo(() => {
     const out: string[] = []
+    if (avatarUrl && isSiteFaviconUrl(avatarUrl)) return out
     if (avatarLocalPath && String(avatarLocalPath).trim()) {
       const localSrc = buildLocalPreviewUrl(avatarLocalPath)
       if (localSrc) out.push(localSrc)
     }
     const remoteSrc = normalizeHttpImgUrl(avatarUrl)
-    if (remoteSrc) out.push(remoteSrc)
+    if (remoteSrc && !isSiteFaviconUrl(remoteSrc)) out.push(remoteSrc)
     return out
   }, [avatarLocalPath, avatarUrl])
 

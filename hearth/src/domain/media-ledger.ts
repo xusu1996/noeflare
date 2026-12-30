@@ -983,22 +983,60 @@ export class MediaLedger extends Service {
     return false
   }
 
+  private static normalizeLedgerHttpUrl(raw: string): string {
+    const s = String(raw || '').trim()
+    if (!s) return ''
+    if (s.startsWith('//')) return `https:${s}`
+    return /^https?:\/\//i.test(s) ? s : ''
+  }
+
+  private static isSiteFaviconUrl(raw: string): boolean {
+    const s = String(raw || '').trim()
+    if (!s) return false
+    const withProto = s.startsWith('//') ? `https:${s}` : s
+    let target = withProto
+    try {
+      target = new URL(withProto).pathname
+    } catch {
+      target = withProto.split(/[?#]/)[0]
+    }
+    return /(?:\/favicon(?:-[a-z0-9x]+)?(?:\.[a-z0-9]+)?$|\/favicon\.ico$|apple-touch-icon)/i.test(target)
+  }
+
+  private static normalizeUrlComparisonKey(raw: string): string {
+    const normalized = MediaLedger.normalizeLedgerHttpUrl(raw)
+    if (!normalized) return ''
+    try {
+      const u = new URL(normalized)
+      const host = u.hostname.toLowerCase()
+      const parts = host.split('.').filter(Boolean)
+      const rootDomain = /^\d+\.\d+\.\d+\.\d+$/.test(host)
+        ? host
+        : (parts.length >= 2 ? parts.slice(-2).join('.') : host)
+      const path = u.pathname
+        .replace(/\/+$/, '')
+        .replace(/@[0-9a-zA-Z_.-]+$/, '')
+        .replace(/\.(?:jpe?g|png|webp|gif|avif|bmp|heic|jfif)$/i, '')
+        .replace(/_(?:xl|l|m|s|xs|is|hd|r|b|qhd|720w|1080w)$/i, '')
+      if (!path) return ''
+      return `${rootDomain}${path}`.toLowerCase()
+    } catch {
+      return normalized.toLowerCase()
+    }
+  }
+
   private static isStaleAvatarCover(coverUrl: string, accountAvatarUrl = ''): boolean {
     const c = String(coverUrl || '').trim()
     if (!c) return false
-    if (accountAvatarUrl && c === accountAvatarUrl.trim()) return true
+    if (MediaLedger.isSiteFaviconUrl(c)) return true
     if (accountAvatarUrl) {
-      try {
-        const cu = new URL(c)
-        const au = new URL(accountAvatarUrl.trim())
-        if (
-          cu.hostname.toLowerCase() === au.hostname.toLowerCase() &&
-          cu.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '').replace(/\/+$/, '') ===
-            au.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '').replace(/\/+$/, '')
-        ) {
-          return true
-        }
-      } catch {}
+      const trimmedAvatar = accountAvatarUrl.trim()
+      if (c === trimmedAvatar) return true
+      if (!MediaLedger.isSiteFaviconUrl(trimmedAvatar)) {
+        const k1 = MediaLedger.normalizeUrlComparisonKey(c)
+        const k2 = MediaLedger.normalizeUrlComparisonKey(trimmedAvatar)
+        if (k1 && k2 && k1 === k2) return true
+      }
     }
     return /(?:avatar|\/face\/|head_img|round_head_img|noface|user_avatar|user-avatar|profile_images|v2-[a-z0-9]+_(?:xl|xs|is)\.)/i.test(c)
   }
@@ -1057,8 +1095,9 @@ export class MediaLedger extends Service {
 
   /**
    * Idempotent historical dirty-row self-cleaning helper (invoked cleanly on DB init & sync):
+   * 0. Clears `avatar_url` and `avatar_local_path` on `channel_accounts` when `avatar_url` is a site favicon (e.g. `//www.bilibili.com/favicon.ico`).
    * 1. Deletes unmatched rows (`matched_work_id = ''`) whose title is a pure duration (`03:56`) or pure date (`发布于2024-12-12 11:12`).
-   * 2. Clears `cover_url` where it equals the account's `avatar_url` or matches avatar URL patterns.
+   * 2. Clears `cover_url` where it equals the account's `avatar_url` (including cross-CDN shard + size-suffix equivalence) or matches avatar URL patterns.
    * 3. Splits leading glued engagement counts (`"2305 卖不出东西..."` -> `title: "卖不出东西..."`, `likes: 2305`;
    *    `"1.4万 建立个人知识体系..."` -> `title: "建立个人知识体系..."`, `likes: 14000`).
    * 4. For visual platforms (`douyin`, `xiaohongshu`, `youtube`), when an account already has >= 3 cover-bearing
@@ -1067,7 +1106,7 @@ export class MediaLedger extends Service {
   cleanDirtyChannelPosts(
     accountId?: string,
     accountAvatarUrl?: string,
-  ): {removed: number, clearedCovers: number, splitTitles: number, prunedCoverless: number} {
+  ): {removed: number, clearedCovers: number, splitTitles: number, prunedCoverless: number, clearedAvatars: number} {
     const db = this.db()
     const cleanAcctId = accountId ? String(accountId).trim() : ''
 
@@ -1083,18 +1122,27 @@ export class MediaLedger extends Service {
           avatar_url: string
         }>)
 
+    let clearedAvatars = 0
+    const clearAcctFaviconStmt = db.prepare("UPDATE channel_accounts SET avatar_url = '', avatar_local_path = '' WHERE id = ?")
     const acctMeta = new Map<string, {platformId: string, avatarUrl: string}>()
     for (const a of acctRows) {
+      let av = String(a.avatar_url || '')
+      if (av && MediaLedger.isSiteFaviconUrl(av)) {
+        clearAcctFaviconStmt.run(a.id)
+        av = ''
+        clearedAvatars++
+      }
       acctMeta.set(String(a.id), {
         platformId: String(a.platform_id || ''),
-        avatarUrl: String(a.avatar_url || ''),
+        avatarUrl: av,
       })
     }
     if (cleanAcctId && accountAvatarUrl !== undefined) {
       const existing = acctMeta.get(cleanAcctId)
+      const overrideAv = String(accountAvatarUrl || '')
       acctMeta.set(cleanAcctId, {
         platformId: existing?.platformId || '',
-        avatarUrl: String(accountAvatarUrl || existing?.avatarUrl || ''),
+        avatarUrl: overrideAv && !MediaLedger.isSiteFaviconUrl(overrideAv) ? overrideAv : (existing?.avatarUrl || ''),
       })
     }
 
@@ -1185,7 +1233,7 @@ export class MediaLedger extends Service {
       }
     }
 
-    return {removed, clearedCovers, splitTitles, prunedCoverless}
+    return {removed, clearedCovers, splitTitles, prunedCoverless, clearedAvatars}
   }
 
   /**
