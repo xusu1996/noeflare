@@ -5,17 +5,14 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   BarChart3,
-  BookmarkPlus,
   Check,
   ChevronRight,
   Clock,
   ExternalLink,
   Eye,
   FileText,
-  Filter,
   Globe,
   Heart,
-  Layers,
   Link2,
   MessageSquare,
   PanelLeft,
@@ -25,13 +22,12 @@ import {
   Search,
   Sparkles,
   Trash2,
-  TrendingUp,
-  Users,
   X,
 } from 'lucide-react'
 import { noe } from '../hearth.js'
 import { dialog, toast } from '../ui.js'
 import { AnimatedColumn } from '../motion.js'
+import { buildLocalPreviewUrl } from '../ArtifactPane.jsx'
 import { SecondarySidebarShell } from './SecondarySidebarShell.tsx'
 import { Toggle } from '../SettingsExtensions.jsx'
 import { PUBLISH_PLATFORMS } from '../extensions/PublishPluginPanel.jsx'
@@ -46,6 +42,7 @@ export interface ChannelAccountRow {
   handle: string
   displayName: string
   avatarUrl: string
+  avatarLocalPath?: string
   homeUrl: string
   notes: string
   loginStatus: 'ready' | 'expired' | 'unknown'
@@ -84,6 +81,7 @@ export interface ChannelPostRow {
   accountName: string
   accountHandle: string
   accountAvatarUrl: string
+  accountAvatarLocalPath?: string
   remotePostId: string
   url: string
   title: string
@@ -158,6 +156,7 @@ interface ResolvedAccountDraft {
   displayName: string
   handle: string
   avatarUrl: string
+  avatarLocalPath?: string
   homeUrl: string
   loginStatus: 'ready' | 'expired' | 'unknown'
   followers: number
@@ -287,21 +286,63 @@ function emitLocalMediaChanged() {
   }
 }
 
+const AVATAR_COVER_RE = /(?:avatar|\/face\/|head_img|round_head_img|noface|user_avatar|user-avatar|profile_images|v2-[a-z0-9]+_(?:xl|xs|is)\.)/i
+
+function normalizeHttpImgUrl(url?: string): string {
+  const s = String(url || '').trim()
+  if (!s) return ''
+  if (s.startsWith('//')) return `https:${s}`
+  return /^https?:\/\//i.test(s) ? s : ''
+}
+
+function isValidPostCover(coverUrl?: string, accountAvatarUrl?: string): boolean {
+  const normCover = normalizeHttpImgUrl(coverUrl)
+  if (!normCover) return false
+  if (AVATAR_COVER_RE.test(normCover)) return false
+  const normAvatar = normalizeHttpImgUrl(accountAvatarUrl)
+  if (normAvatar) {
+    if (normCover === normAvatar) return false
+    try {
+      const cu = new URL(normCover)
+      const au = new URL(normAvatar)
+      const cp = cu.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '').replace(/\/+$/, '')
+      const ap = au.pathname.replace(/@[0-9a-zA-Z_.-]+$/, '').replace(/\/+$/, '')
+      if (cu.hostname.toLowerCase() === au.hostname.toLowerCase() && cp === ap) return false
+    } catch {}
+  }
+  return true
+}
+
 function AccountAvatar({
+  avatarLocalPath,
   avatarUrl,
   label,
   color,
   size = 'md',
 }: {
+  avatarLocalPath?: string
   avatarUrl?: string
   label: string
   color: string
   size?: 'sm' | 'md' | 'lg'
 }) {
-  const [imgFailed, setImgFailed] = useState(false)
-  useEffect(() => { setImgFailed(false) }, [avatarUrl])
+  const candidates = useMemo(() => {
+    const out: string[] = []
+    if (avatarLocalPath && String(avatarLocalPath).trim()) {
+      const localSrc = buildLocalPreviewUrl(avatarLocalPath)
+      if (localSrc) out.push(localSrc)
+    }
+    const remoteSrc = normalizeHttpImgUrl(avatarUrl)
+    if (remoteSrc) out.push(remoteSrc)
+    return out
+  }, [avatarLocalPath, avatarUrl])
 
-  const showImg = isSafeHttpUrl(avatarUrl) && !imgFailed
+  const [srcIdx, setSrcIdx] = useState(0)
+  useEffect(() => { setSrcIdx(0) }, [avatarLocalPath, avatarUrl])
+
+  const activeSrc = srcIdx < candidates.length ? candidates[srcIdx] : ''
+  const isRemote = activeSrc.startsWith('http://') || activeSrc.startsWith('https://')
+
   return (
     <span
       className={`nf-data-plat-avatar is-${size}`}
@@ -310,12 +351,12 @@ function AccountAvatar({
         color: color || 'var(--ink)',
       }}
     >
-      {showImg ? (
+      {activeSrc ? (
         <img
-          src={avatarUrl}
+          src={activeSrc}
           alt={label}
-          referrerPolicy="no-referrer"
-          onError={() => setImgFailed(true)}
+          referrerPolicy={isRemote ? 'no-referrer' : undefined}
+          onError={() => setSrcIdx(i => i + 1)}
         />
       ) : (
         <span>{(label || '号').slice(0, size === 'sm' ? 1 : 3)}</span>
@@ -324,18 +365,22 @@ function AccountAvatar({
   )
 }
 
-function PostCoverThumb({ url, title }: { url?: string; title: string }) {
+function PostCoverThumb({ url, title, onBroken }: { url?: string; title: string; onBroken?: () => void }) {
   const [failed, setFailed] = useState(false)
-  useEffect(() => { setFailed(false) }, [url])
-  if (!isSafeHttpUrl(url) || failed) return null
+  const normUrl = normalizeHttpImgUrl(url)
+  useEffect(() => { setFailed(false) }, [normUrl])
+  if (!normUrl || failed) return null
   return (
     <div className="nf-data-post-cover">
       <img
-        src={url}
+        src={normUrl}
         alt={title}
         loading="lazy"
         referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
+        onError={() => {
+          setFailed(true)
+          onBroken?.()
+        }}
       />
     </div>
   )
@@ -428,10 +473,6 @@ export function DataWorkspaceView({
   const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft_filled' | 'planned'>('all')
   const [platformFilter, setPlatformFilter] = useState('all')
   const [searchQuery, setSearchQuery] = useState('')
-
-  // Import-to-corpus tracking
-  const [importingPostId, setImportingPostId] = useState('')
-  const [importedPostIds, setImportedPostIds] = useState<Record<string, boolean>>({})
 
   // Schedule config modal
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false)
@@ -705,6 +746,7 @@ export function DataWorkspaceView({
         displayName: cleanName,
         handle: resolvedDraft.handle.trim().replace(/^@+/, ''),
         avatarUrl: resolvedDraft.avatarUrl || '',
+        avatarLocalPath: resolvedDraft.avatarLocalPath || '',
         homeUrl: resolvedDraft.homeUrl || urlInput.trim(),
         followers: Math.max(0, Number(resolvedDraft.followers) || 0),
         totalPosts: Math.max(0, Number(resolvedDraft.totalPosts) || 0),
@@ -833,20 +875,6 @@ export function DataWorkspaceView({
       }
     } finally {
       setOpeningAcctId('')
-    }
-  }
-
-  const handleImportPostToCorpus = async (post: ChannelPostRow) => {
-    if (!noe.connected) { toast('Hearth 未连接'); return }
-    setImportingPostId(post.id)
-    try {
-      const res = await noe.request('media.posts.importToCorpus', { postId: post.id })
-      setImportedPostIds(prev => ({ ...prev, [post.id]: true }))
-      toast(res?.duplicate ? '该篇作品已在原料库中' : `已收入原料库：《${post.title.slice(0, 24)}》`)
-    } catch (err: any) {
-      toast(err?.message || '收入原料库失败')
-    } finally {
-      setImportingPostId('')
     }
   }
 
@@ -1069,33 +1097,37 @@ export function DataWorkspaceView({
     return (
       <div className="nf-data-posts-grid">
         {postsList.map(post => {
-          const isImporting = importingPostId === post.id
-          const isImported = Boolean(importedPostIds[post.id])
           const dateText = fmtPostDate(post)
           const hasMetrics = post.views > 0 || post.likes > 0 || post.comments > 0
+          const acctAvatar = post.accountAvatarUrl || selectedAccount?.avatarUrl || ''
+          const hasCover = isValidPostCover(post.coverUrl, acctAvatar)
+          const hasLink = isSafeHttpUrl(post.url)
+          const showFooter = Boolean(post.matchedWorkId || hasLink)
 
           return (
-            <article key={post.id} className="nf-data-post-card">
-              <PostCoverThumb url={post.coverUrl} title={post.title} />
+            <article key={post.id} className={'nf-data-post-card' + (hasCover ? '' : ' is-text-only')}>
+              {hasCover && <PostCoverThumb url={post.coverUrl} title={post.title} />}
 
               <div className="nf-data-post-body">
-                <div className="nf-data-post-meta-top">
-                  {showAccountBadge && (
-                    <span
-                      className="nf-data-plat-tag"
-                      style={{
-                        background: `color-mix(in srgb, ${post.color} 13%, transparent)`,
-                        color: post.color,
-                      }}
-                    >
-                      {post.platformShort}
-                      {post.accountName ? ` · ${post.accountName}` : ''}
-                    </span>
-                  )}
-                  {dateText && <span className="nf-data-post-date">{dateText}</span>}
-                </div>
+                {(showAccountBadge || dateText) && (
+                  <div className="nf-data-post-meta-top">
+                    {showAccountBadge && (
+                      <span
+                        className="nf-data-plat-tag"
+                        style={{
+                          background: `color-mix(in srgb, ${post.color} 13%, transparent)`,
+                          color: post.color,
+                        }}
+                      >
+                        {post.platformShort}
+                        {post.accountName ? ` · ${post.accountName}` : ''}
+                      </span>
+                    )}
+                    {dateText && <span className="nf-data-post-date">{dateText}</span>}
+                  </div>
+                )}
 
-                {isSafeHttpUrl(post.url) ? (
+                {hasLink ? (
                   <a
                     className="nf-data-post-title"
                     href={post.url}
@@ -1130,47 +1162,40 @@ export function DataWorkspaceView({
                   </div>
                 )}
 
-                <div className="nf-data-post-foot">
-                  {post.matchedWorkId ? (
-                    <button
-                      type="button"
-                      className="nf-data-matched-badge"
-                      title="打开关联的本地作品详情"
-                      onClick={() =>
-                        handleOpenMatchedWork(
-                          post.matchedWorkId,
-                          post.matchedSpaceId,
-                          post.matchedWorkTitle || post.title,
-                        )
-                      }
-                    >
-                      <Link2 size={12} />
-                      <span>已关联本地作品</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className={'nf-data-corpus-btn ' + (isImported ? 'is-done' : '')}
-                      disabled={isImporting}
-                      onClick={() => handleImportPostToCorpus(post)}
-                    >
-                      {isImported ? <Check size={12} /> : <BookmarkPlus size={12} />}
-                      <span>{isImporting ? '收入中…' : (isImported ? '已收入原料库' : '收入原料库')}</span>
-                    </button>
-                  )}
+                {showFooter && (
+                  <div className="nf-data-post-foot">
+                    {post.matchedWorkId && (
+                      <button
+                        type="button"
+                        className="nf-data-matched-badge"
+                        title="打开关联的本地作品原稿"
+                        onClick={() =>
+                          handleOpenMatchedWork(
+                            post.matchedWorkId,
+                            post.matchedSpaceId,
+                            post.matchedWorkTitle || post.title,
+                          )
+                        }
+                      >
+                        <Link2 size={12} />
+                        <span>查看本地原稿</span>
+                        <ArrowUpRight size={11.5} />
+                      </button>
+                    )}
 
-                  {isSafeHttpUrl(post.url) && (
-                    <a
-                      className="nf-data-post-open"
-                      href={post.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <span>原文</span>
-                      <ExternalLink size={11.5} />
-                    </a>
-                  )}
-                </div>
+                    {hasLink && (
+                      <a
+                        className="nf-data-post-open"
+                        href={post.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <span>原文</span>
+                        <ArrowUpRight size={11.5} />
+                      </a>
+                    )}
+                  </div>
+                )}
               </div>
             </article>
           )
@@ -1443,6 +1468,7 @@ export function DataWorkspaceView({
                     }}
                   >
                     <AccountAvatar
+                      avatarLocalPath={acct.avatarLocalPath}
                       avatarUrl={acct.avatarUrl}
                       label={acct.platformShort || acct.displayName}
                       color={acct.color}
@@ -1558,12 +1584,11 @@ export function DataWorkspaceView({
                   </div>
                 </header>
 
-                {/* 4 Cross-Platform Summary Cards */}
+                {/* 4 Cross-Platform Summary Cards (Crisp minimal typography, zero corner icons) */}
                 <section className="nf-data-summary-grid" aria-label="渠道与分发核心指标">
                   <div className="nf-data-stat-card">
                     <div className="nf-data-stat-head">
                       <span>持有渠道账号</span>
-                      <span className="nf-data-stat-ico"><Layers size={14} /></span>
                     </div>
                     <div className="nf-data-stat-main">
                       <span className="nf-data-stat-val">{summary.accountCount}</span>
@@ -1577,7 +1602,6 @@ export function DataWorkspaceView({
                   <div className="nf-data-stat-card">
                     <div className="nf-data-stat-head">
                       <span>全网总粉丝</span>
-                      <span className="nf-data-stat-ico"><Users size={14} /></span>
                     </div>
                     <div className="nf-data-stat-main">
                       <span className="nf-data-stat-val">{fmtCompact(summary.totalFollowers)}</span>
@@ -1600,7 +1624,6 @@ export function DataWorkspaceView({
                   <div className="nf-data-stat-card">
                     <div className="nf-data-stat-head">
                       <span>线上作品 / 绑定去向</span>
-                      <span className="nf-data-stat-ico"><FileText size={14} /></span>
                     </div>
                     <div className="nf-data-stat-main">
                       <span className="nf-data-stat-val">{totalOnlinePosts}</span>
@@ -1614,7 +1637,6 @@ export function DataWorkspaceView({
                   <div className="nf-data-stat-card">
                     <div className="nf-data-stat-head">
                       <span>累计阅读播放 / 互动</span>
-                      <span className="nf-data-stat-ico"><TrendingUp size={14} /></span>
                     </div>
                     <div className="nf-data-stat-main">
                       <span className="nf-data-stat-val">{fmtCompact(summary.totalViews)}</span>
@@ -1686,6 +1708,7 @@ export function DataWorkspaceView({
                             <div className="nf-data-acct-top">
                               <div className="nf-data-acct-ident">
                                 <AccountAvatar
+                                  avatarLocalPath={acct.avatarLocalPath}
                                   avatarUrl={acct.avatarUrl}
                                   label={acct.platformShort || acct.platformName || '号'}
                                   color={acct.color}
@@ -1871,6 +1894,7 @@ export function DataWorkspaceView({
                         </button>
                       )}
                       <AccountAvatar
+                        avatarLocalPath={selectedAccount.avatarLocalPath}
                         avatarUrl={selectedAccount.avatarUrl}
                         label={selectedAccount.platformShort || selectedAccount.displayName}
                         color={selectedAccount.color}
@@ -2158,6 +2182,7 @@ export function DataWorkspaceView({
                   <div className="nf-data-confirm-card">
                     <div className="nf-data-confirm-top">
                       <AccountAvatar
+                        avatarLocalPath={resolvedDraft.avatarLocalPath}
                         avatarUrl={resolvedDraft.avatarUrl}
                         label={resolvedDraft.platformShort || resolvedDraft.displayName}
                         color={resolvedDraft.color}

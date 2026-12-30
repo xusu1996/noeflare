@@ -469,32 +469,21 @@
   background: var(--panel);
   border: 1px solid var(--line-soft);
   border-radius: 13px;
-  padding: 15px 17px;
+  padding: 16px 18px;
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
 }
 
 .nf-data-stat-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   color: var(--muted);
   font-size: 12px;
-}
-
-.nf-data-stat-ico {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: var(--pale);
-  color: var(--muted);
-  display: grid;
-  place-items: center;
-  flex: none;
+  font-weight: 500;
+  letter-spacing: 0.01em;
 }
 
 .nf-data-stat-main {
@@ -944,6 +933,7 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
+  align-items: start;
 }
 
 @container (max-width: 920px) {
@@ -974,6 +964,15 @@
   transform: translateY(-1px);
   box-shadow: var(--shadow-lift);
   border-color: color-mix(in srgb, var(--ink) 14%, var(--line));
+}
+
+.nf-data-post-card.is-text-only .nf-data-post-body {
+  padding: 15px 16px;
+  gap: 8px;
+}
+
+.nf-data-post-card.is-text-only .nf-data-post-excerpt {
+  -webkit-line-clamp: 3;
 }
 
 .nf-data-post-card.is-skeleton {
@@ -1089,8 +1088,8 @@ a.nf-data-post-title:hover .nf-data-post-ext-ico {
 .nf-data-matched-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 26px;
+  gap: 4px;
+  height: 25px;
   padding: 0 9px;
   border-radius: 7px;
   font-size: 11.5px;
@@ -1104,31 +1103,8 @@ a.nf-data-post-title:hover .nf-data-post-ext-ico {
   opacity: 0.88;
 }
 
-.nf-data-corpus-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 7px;
-  font-size: 11.5px;
-  font-weight: 500;
-  background: var(--pale);
-  color: var(--ink);
-  transition: background var(--dur-fast), color var(--dur-fast);
-}
-
-.nf-data-corpus-btn:hover:not(:disabled) {
-  background: var(--point-soft);
-  color: var(--point);
-}
-
-.nf-data-corpus-btn.is-done {
-  background: var(--ok-bg);
-  color: var(--ok-fg);
-}
-
 .nf-data-post-open {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 3px;
