@@ -18,6 +18,10 @@ import {scanScratchArtifacts, isSubagentToolAllowed, normalizeSubagentRole, dete
 import {decodeModifiedUtf7, decodeRfc2047, decodeMimeBody} from '../mcp-servers/mail-mime.ts'
 import {sanitizeForPublish} from '../plugins/publish.ts'
 import {encodeQrSvg, encodePbbp2Frame, decodePbbp2Frame} from '../plugins/im-bots.ts'
+import {extractChannelFromUrl, selectDominantRepeatingGroupLinks} from '../domain/channel-extractor.ts'
+import {MediaLedger} from '../domain/media-ledger.ts'
+import {Context} from 'cordis'
+import {DatabaseSync} from 'node:sqlite'
 import {execFile} from 'node:child_process'
 import {createServer} from 'node:http'
 
@@ -2449,6 +2453,31 @@ rl.on('line', line => {
           res.end(validPngBytes14d)
           return
         }
+        if (reqUrl.startsWith('/user/xusu_dy_wall')) {
+          const douyinWallHtml = [
+            '<!doctype html><html><head><meta charset="utf-8">',
+            '<title>抖音</title>',
+            '<meta property="og:title" content="抖音">',
+            '<meta property="og:description" content="徐宿。徐宿的抖音主页、视频、合集以及作品的粉丝量、点赞量。">',
+            `<meta property="og:image" content="http://${hostHeader}/avatar/xusu.png">`,
+            '</head><body>',
+            '<div>粉丝 2.4万 · 获赞 18.6万 · 作品 56</div>',
+            '<div class="search-suggest">',
+            '<a href="/video/7390888001">两位帅弟弟在店里跳舞太绝了</a>',
+            '<a href="/video/7390888002">徐梦桃笑称这是第一枚奥运铜牌</a>',
+            '</div>',
+            '<ul>',
+            `<li><a href="/video/7390777001"><img src="http://${hostHeader}/cover/wall-1.jpg" alt="c1">2305 卖不出东西怎么办？三个核心动作</a></li>`,
+            `<li><a href="/video/7390777002"><img src="http://${hostHeader}/cover/wall-2.jpg" alt="c2">1.4万 建立个人知识体系的核心框架</a></li>`,
+            `<li><a href="/note/7390777003"><img src="http://${hostHeader}/cover/wall-3.jpg" alt="c3">如何把读书笔记变成长期复利</a></li>`,
+            `<li><a href="/video/7390777004"><img src="http://${hostHeader}/cover/wall-4.jpg" alt="c4">AI 时代创作者如何保持表达密度</a></li>`,
+            '</ul>',
+            '</body></html>',
+          ].join('')
+          res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'})
+          res.end(douyinWallHtml)
+          return
+        }
         if (reqUrl.startsWith('/user/xusu_dy')) {
           const douyinHtml = [
             '<!doctype html><html><head><meta charset="utf-8">',
@@ -2479,6 +2508,7 @@ rl.on('line', line => {
       await new Promise<void>(resolve => mockSrv14d.listen(0, '127.0.0.1', resolve))
       let resLocal14d: any = null
       let resDouyin14d: any = null
+      let resDouyinWall14d: any = null
       let deniedErrCode14d = ''
       let deniedErrMsg14d = ''
       try {
@@ -2486,6 +2516,21 @@ rl.on('line', line => {
         const port = typeof addr === 'object' && addr ? addr.port : 0
         resLocal14d = await k14.call('media.account.resolveUrl', {url: `http://127.0.0.1:${port}/people/linshen`})
         resDouyin14d = await k14.call('media.account.resolveUrl', {url: `http://127.0.0.1:${port}/user/xusu_dy`})
+        const wallUrl14d = `http://127.0.0.1:${port}/user/xusu_dy_wall`
+        resDouyinWall14d = await extractChannelFromUrl({
+          ctx: k14.ctx,
+          route: {
+            normalizedUrl: wallUrl14d,
+            platformId: 'douyin',
+            platformName: '抖音',
+            platformShort: '抖音',
+            handleHint: 'xusu_dy_wall',
+            canonicalHomeUrl: wallUrl14d,
+            isArticleUrl: false,
+          },
+          isOfflineMode: true,
+          exactUrl: true,
+        })
 
         // Built-in tool permission gate: allowMediaCollection: false -> E_DENIED
         await k14.call('settings.update', {permissions: {allowMediaCollection: false}})
@@ -2515,6 +2560,91 @@ rl.on('line', line => {
         douyinAvatarLocal.includes('media-avatars') &&
         existsSync(douyinAvatarLocal)
       )
+
+      // Dominant Repeating Sibling Group checks (both end-to-end HTML fallback on /user/xusu_dy_wall and direct DOM-group clustering)
+      const douyinWallPosts14d: any[] = Array.isArray(resDouyinWall14d?.previewPosts) ? resDouyinWall14d.previewPosts : []
+      const wallKeptAll4Covers =
+        douyinWallPosts14d.length === 4 &&
+        douyinWallPosts14d.every(p => String(p.coverUrl || '').includes('/cover/wall-'))
+      const wallExcludedStraySuggestions = !douyinWallPosts14d.some(p =>
+        String(p.title || '').includes('两位帅弟弟') ||
+        String(p.title || '').includes('徐梦桃') ||
+        String(p.url || '').includes('7390888001') ||
+        String(p.url || '').includes('7390888002')
+      )
+      const wallSplitGlued = douyinWallPosts14d.find(p => String(p.url || '').includes('7390777001'))
+      const domGroupTest14d = selectDominantRepeatingGroupLinks([
+        {href: 'https://www.douyin.com/video/7390888001', text: '两位帅弟弟在店里跳舞太绝了', imgUrl: ''},
+        {href: 'https://www.douyin.com/video/7390888002', text: '徐梦桃笑称这是第一枚奥运铜牌', imgUrl: ''},
+        {href: 'https://www.douyin.com/video/7390777001', text: '2305 卖不出东西怎么办', imgUrl: 'https://p3-pc.douyinpic.com/cover/w1.jpg', groupKey: 'dom-group-0'},
+        {href: 'https://www.douyin.com/video/7390777002', text: '1.4万 个人知识体系核心框架', imgUrl: 'https://p3-pc.douyinpic.com/cover/w2.jpg', groupKey: 'dom-group-0'},
+        {href: 'https://www.douyin.com/note/7390777003', text: '读书笔记变成长期复利', imgUrl: 'https://p3-pc.douyinpic.com/cover/w3.jpg', groupKey: 'dom-group-0'},
+      ], 'douyin', 'https://p3-pc.douyinpic.com/avatar/xusu.jpg')
+      const domGroupOk14d =
+        domGroupTest14d.dominantGroupKey === 'dom-group-0' &&
+        domGroupTest14d.dominantCoverCount === 3 &&
+        domGroupTest14d.excludedCount === 2 &&
+        domGroupTest14d.filteredLinks.length === 3 &&
+        !domGroupTest14d.filteredLinks.some(l => l.text.includes('两位帅弟弟') || l.text.includes('徐梦桃'))
+
+      // Startup SQLite cleanDirtyChannelPosts() self-cleaning check (isolated temp SQLite DB opened via fresh MediaLedger)
+      const cleanTestDir14d = mkdtempSync(join(tmpdir(), 'hearth-clean14d-'))
+      let cleanStartupOk14d = false
+      try {
+        // 1) Bootstrap schema & account, then close
+        const bootCtx = new Context()
+        const bootLedger = new MediaLedger(bootCtx, {dataDir: cleanTestDir14d})
+        const cleanAcct = bootLedger.saveAccount({
+          platformId: 'douyin',
+          displayName: '徐宿',
+          handle: 'xusu_dy_clean',
+          avatarUrl: 'https://p3-pc.douyinpic.com/avatar/xusu_avatar.jpg',
+        })
+        await bootCtx.fiber.dispose?.()
+
+        // 2) Inject legacy dirty historical rows directly into SQLite (bypassing upsertChannelPosts)
+        const rawDb = new DatabaseSync(join(cleanTestDir14d, 'media-os.sqlite'))
+        const insDirty = rawDb.prepare(`
+          INSERT INTO channel_posts (
+            id, account_id, platform_id, remote_post_id, url, title, excerpt, cover_url,
+            published_at, published_label, views, likes, comments, saves,
+            matched_work_id, matched_space_id, first_seen_at, last_synced_at
+          ) VALUES (?, ?, 'douyin', '', ?, ?, '', ?, 0, '', 0, ?, 0, 0, ?, '', 1000, 1000)
+        `)
+        insDirty.run('d_dur', cleanAcct.id, 'https://www.douyin.com/video/9001', '03:56', '', 0, '')
+        insDirty.run('d_date', cleanAcct.id, 'https://www.douyin.com/video/9002', '发布于2024-12-12 11:12', '', 0, '')
+        insDirty.run('d_avatar', cleanAcct.id, 'https://www.douyin.com/video/9003', '头像误作封面历史视频', 'https://p3-pc.douyinpic.com/avatar/xusu_avatar.jpg', 0, 'work_matched_avatar')
+        insDirty.run('d_glued', cleanAcct.id, 'https://www.douyin.com/video/9004', '2305 卖不出东西怎么办？三个核心动作', 'https://p3-pc.douyinpic.com/cover/c1.jpg', 0, '')
+        insDirty.run('d_clean2', cleanAcct.id, 'https://www.douyin.com/video/9005', '1.4万 建立个人知识体系的核心框架', 'https://p3-pc.douyinpic.com/cover/c2.jpg', 0, '')
+        insDirty.run('d_clean3', cleanAcct.id, 'https://www.douyin.com/video/9006', '如何把读书笔记变成长期复利', 'https://p3-pc.douyinpic.com/cover/c3.jpg', 120, '')
+        insDirty.run('d_stray1', cleanAcct.id, 'https://www.douyin.com/video/9007', '两位帅弟弟在店里', '', 0, '')
+        insDirty.run('d_stray2', cleanAcct.id, 'https://www.douyin.com/video/9008', '徐梦桃笑称这是第一枚奥运铜牌', '', 0, '')
+        insDirty.run('d_matched_nocover', cleanAcct.id, 'https://www.douyin.com/video/9009', '已绑定本地原稿的无封面视频', '', 50, 'work_matched_keep')
+        rawDb.close()
+
+        // 3) Re-open a fresh MediaLedger -> db() automatically triggers cleanDirtyChannelPosts() on startup!
+        const reopenCtx = new Context()
+        const reopenLedger = new MediaLedger(reopenCtx, {dataDir: cleanTestDir14d})
+        const cleanedPosts = reopenLedger.listChannelPosts({accountId: cleanAcct.id, limit: 50})
+        // Also verify idempotency: second explicit run should report 0 changes
+        const secondClean = reopenLedger.cleanDirtyChannelPosts(cleanAcct.id)
+        await reopenCtx.fiber.dispose?.()
+
+        const avatarRow = cleanedPosts.find(p => p.id === 'd_avatar')
+        const gluedRow = cleanedPosts.find(p => p.id === 'd_glued')
+        const wanRow = cleanedPosts.find(p => p.id === 'd_clean2')
+        const keptMatchedRow = cleanedPosts.find(p => p.id === 'd_matched_nocover')
+        cleanStartupOk14d =
+          cleanedPosts.length === 5 &&
+          !cleanedPosts.some(p => p.id === 'd_dur' || p.id === 'd_date' || p.id === 'd_stray1' || p.id === 'd_stray2') &&
+          Boolean(avatarRow) && avatarRow!.coverUrl === '' &&
+          Boolean(gluedRow) && gluedRow!.title === '卖不出东西怎么办？三个核心动作' && gluedRow!.likes === 2305 &&
+          Boolean(wanRow) && wanRow!.title === '建立个人知识体系的核心框架' && wanRow!.likes === 14000 &&
+          Boolean(keptMatchedRow) && keptMatchedRow!.matchedWorkId === 'work_matched_keep' &&
+          secondClean.removed === 0 && secondClean.clearedCovers === 0 && secondClean.splitTitles === 0 && secondClean.prunedCoverless === 0
+      } finally {
+        safeRm(cleanTestDir14d)
+      }
 
       // Heuristic & platform router checks for profile URL + WeChat MP single-article URL (graceful offline/fallback safety)
       const resWx14d: any = await k14.call('media.account.resolveUrl', {url: 'https://mp.weixin.qq.com/s/selftest-article-demo'})
@@ -2594,43 +2724,54 @@ rl.on('line', line => {
       await k14.call('media.account.remove', {id: tmpAcct14d.id})
       const tmpPostsAfter: any[] = await k14.call('media.posts.list', {accountId: tmpAcct14d.id})
 
+      const checks14d: Record<string, boolean> = {
+        resLocalOk: resLocal14d?.ok === true,
+        resLocalMethod: resLocal14d?.resolved?.method === 'fetch',
+        resLocalName: resLocal14d?.resolved?.displayName === '林深见鹿',
+        resLocalFollowers: resLocal14d?.resolved?.followers === 18000,
+        resDouyinOk: resDouyin14d?.ok === true,
+        resDouyinName: resDouyin14d?.resolved?.displayName === '徐宿',
+        resDouyinFollowers: resDouyin14d?.resolved?.followers === 24000,
+        douyinVideoPost: Boolean(douyinVideoPost),
+        douyinVideoNoCover: !douyinVideoPost?.coverUrl,
+        douyinNotePost: Boolean(douyinNotePost),
+        douyinNoteRealCover: String(douyinNotePost?.coverUrl || '').includes('/cover/real-cover.jpg'),
+        douyinStrippedIntTitle: douyinStrippedIntPost?.title === '表达能力 99%取决于结构化输入',
+        douyinStrippedIntLikes: douyinStrippedIntPost?.likes === 2990,
+        douyinStrippedWanTitle: douyinStrippedWanPost?.title === '建立个人知识体系的核心框架',
+        douyinStrippedWanLikes: douyinStrippedWanPost?.likes === 14000,
+        douyinNoRecCutoff: !douyinRecCutoffPost,
+        douyinNoBadDur: !douyinBadDuration,
+        douyinNoBadDate: !douyinBadDate,
+        douyinAvatarCached: douyinAvatarCachedOnDisk,
+        avatarReferer: avatarRefererSeen14d.startsWith('http://127.0.0.1:'),
+        resDouyinWall: Boolean(resDouyinWall14d),
+        wallKeptAll4Covers,
+        wallExcludedStraySuggestions,
+        wallSplitGluedTitle: wallSplitGlued?.title === '卖不出东西怎么办？三个核心动作',
+        wallSplitGluedLikes: wallSplitGlued?.likes === 2305,
+        domGroupOk14d,
+        cleanStartupOk14d,
+        deniedErrCode: deniedErrCode14d === 'E_DENIED',
+        deniedErrMsg: deniedErrMsg14d.includes('渠道数据采集'),
+        resWxOk: resWx14d?.ok === true && resWx14d.resolved?.platformId === 'wechat_mp',
+        resZhihuOk: resZhihu14d?.ok === true && resZhihu14d.resolved?.platformId === 'zhihu',
+        batch1Ok: batch1.ok === true && batch1.count === 3,
+        batch2Ok: batch2.ok === true && batch2.count === 1,
+        postsWxLen: postsWx14d.length === 3,
+        postByUrlViews: postByUrlMatch?.views === 21400,
+        postByUrlMatch: postByUrlMatch?.matchedWorkId === wArt14.id,
+        postByTitleMatch: postByTitleMatch?.matchedWorkId === wImg14.id,
+        postExternalUnmatched: !postExternal?.matchedWorkId,
+        ov14dCount: ov14d.postsCountByAccount?.[wxAcct.id] === 3,
+        ov14dPosts: Array.isArray(ov14d.posts) && ov14d.posts.length >= 3,
+        tmpPostsCascade: tmpPostsBefore.length === 1 && tmpPostsAfter.length === 0,
+      }
+      const failed14d = Object.entries(checks14d).filter(([, v]) => !v).map(([k]) => k)
+      if (failed14d.length > 0) err('14d failed checks:', failed14d.join(', '))
       ok(
-        resLocal14d?.ok === true &&
-        resLocal14d.resolved?.method === 'fetch' &&
-        resLocal14d.resolved?.displayName === '林深见鹿' &&
-        resLocal14d.resolved?.followers === 18000 &&
-        resDouyin14d?.ok === true &&
-        resDouyin14d.resolved?.displayName === '徐宿' &&
-        resDouyin14d.resolved?.followers === 24000 &&
-        Boolean(douyinVideoPost) &&
-        !douyinVideoPost?.coverUrl &&
-        Boolean(douyinNotePost) &&
-        String(douyinNotePost?.coverUrl || '').includes('/cover/real-cover.jpg') &&
-        douyinStrippedIntPost?.title === '表达能力 99%取决于结构化输入' &&
-        douyinStrippedIntPost?.likes === 2990 &&
-        douyinStrippedWanPost?.title === '建立个人知识体系的核心框架' &&
-        douyinStrippedWanPost?.likes === 14000 &&
-        !douyinRecCutoffPost &&
-        !douyinBadDuration &&
-        !douyinBadDate &&
-        douyinAvatarCachedOnDisk &&
-        avatarRefererSeen14d.startsWith('http://127.0.0.1:') &&
-        deniedErrCode14d === 'E_DENIED' &&
-        deniedErrMsg14d.includes('渠道数据采集') &&
-        resWx14d?.ok === true && resWx14d.resolved?.platformId === 'wechat_mp' &&
-        resZhihu14d?.ok === true && resZhihu14d.resolved?.platformId === 'zhihu' &&
-        batch1.ok === true && batch1.count === 3 &&
-        batch2.ok === true && batch2.count === 1 &&
-        postsWx14d.length === 3 &&
-        postByUrlMatch?.views === 21400 &&
-        postByUrlMatch?.matchedWorkId === wArt14.id &&
-        postByTitleMatch?.matchedWorkId === wImg14.id &&
-        !postExternal?.matchedWorkId &&
-        ov14d.postsCountByAccount?.[wxAcct.id] === 3 &&
-        Array.isArray(ov14d.posts) && ov14d.posts.length >= 3 &&
-        tmpPostsBefore.length === 1 &&
-        tmpPostsAfter.length === 0,
-        '14d 单链接抽取(含抖音/video与徐宿名救回、前缀互动数剥离、猜你喜欢推荐区截断、时长/日期/头像作封面清洗、Referer本地头像缓存与allowMediaCollection权限门控)、陈列墙幂等回链与级联清理全部通过'
+        failed14d.length === 0,
+        '14d 单链接抽取(含抖音/video与徐宿名救回、最大同类兄弟卡片群剔除无封面推荐、前缀互动数剥离、猜你喜欢截断、SQLite启动历史脏数据自净、Referer本地头像缓存与allowMediaCollection权限门控)、陈列墙幂等回链与级联清理全部通过'
       )
     } finally {
       await k14.dispose()

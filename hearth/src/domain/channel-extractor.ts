@@ -929,7 +929,7 @@ function extractPostMetricsFromNearby(nearbyText: string): {
   const text = String(nearbyText || '').slice(0, 400)
   const numToken = '([0-9][0-9,]*(?:\\.[0-9]+)?\\s*(?:亿|万|w|W|k|K|m|M)?\\+?)'
   const vMatch = text.match(new RegExp(numToken + '\\s*(?:播放|阅读|浏览|次观看|views)', 'i'))
-  const lMatch = text.match(new RegExp('(?:赞同|点赞|赞)\\s*' + numToken + '|' + numToken + '\\s*(?:赞|点赞|likes)', 'i'))
+  const lMatch = text.match(new RegExp('(?:赞同|点赞|(?<!获)赞)\\s*' + numToken + '|' + numToken + '\\s*(?:赞|点赞|likes)', 'i'))
   const cMatch = text.match(new RegExp(numToken + '\\s*(?:评论|条评论|comments)', 'i'))
   const dateMatch = text.match(/(?:\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?|\d+\s*(?:分钟|小时|天|周|个月)前|昨天|前天)/)
   return {
