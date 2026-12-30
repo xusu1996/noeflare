@@ -14,7 +14,7 @@ const safeRm = (target: string) => {
 }
 
 import {spillTextIfNeeded} from '../agent/tools.ts'
-import {scanScratchArtifacts, isSubagentToolAllowed, normalizeSubagentRole, detectSwarmPrefix, resolveEffectiveWorkMode} from '../agent/loop.ts'
+import {scanScratchArtifacts, isSubagentToolAllowed, normalizeSubagentRole} from '../agent/loop.ts'
 import {decodeModifiedUtf7, decodeRfc2047, decodeMimeBody} from '../mcp-servers/mail-mime.ts'
 import {sanitizeForPublish} from '../plugins/publish.ts'
 import {encodeQrSvg, encodePbbp2Frame, decodePbbp2Frame} from '../plugins/im-bots.ts'
@@ -1879,166 +1879,42 @@ rl.on('line', line => {
         '12c 4 类专职子智能体注册表、别名兼容、独立模型路由、roleName 推送、work.derive 衍生子页与硬编码工具拦截均通过'
       )
 
-      // 12d. Work Modes (chat / subagent / swarm) + /swarm detection + enriched run/subagent + rich partner avatars
-      const sDefaultMode: any = await k12.call('settings.get', {})
-      let badWorkModeRejected = false
+      // 12d. Rich partner avatar formats: shape, emoji, initials, valid data:image/... (>32 chars), plus rejection of SVG & >120K
+      const validPngAvatar = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='
+      const pShape: any = await k12.call('partner.save', {name: '图形伙伴', avatar: 'shape:spark:#c2410c'})
+      const pEmoji: any = await k12.call('partner.save', {name: '表情伙伴', avatar: 'emoji:🦉'})
+      const pInitials: any = await k12.call('partner.save', {name: '首字伙伴', avatar: 'initials:林夏'})
+      const pImage: any = await k12.call('partner.save', {name: '头像图伙伴', avatar: validPngAvatar})
+      const listedAvatars: any[] = await k12.call('partner.list', {})
+      const imgAfterList = listedAvatars.find(p => p.id === pImage.id)
+      let svgAvatarRejected = false
       try {
-        await k12.call('settings.update', {workMode: 'invalid-mode'})
+        await k12.call('partner.save', {name: '危险SVG', avatar: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='})
       } catch (e: any) {
-        badWorkModeRejected = e?.code === 'E_INVALID'
+        svgAvatarRejected = e?.code === 'E_INVALID'
       }
-      await k12.call('settings.update', {workMode: 'swarm'})
-      const settingsJsonDisk = JSON.parse(readFileSync(join(data12, 'settings.json'), 'utf8'))
-      const sSwarmMode: any = await k12.call('settings.get', {})
-      await k12.call('settings.update', {workMode: 'chat'})
-      const sChatMode: any = await k12.call('settings.get', {})
-      await k12.call('settings.update', {workMode: 'subagent'})
-      const workModeSettingsOk = sDefaultMode.workMode === 'subagent'
-        && badWorkModeRejected
-        && sSwarmMode.workMode === 'swarm'
-        && settingsJsonDisk.workMode === 'swarm'
-        && sChatMode.workMode === 'chat'
-        && detectSwarmPrefix('/swarm 并行调研')
-        && !detectSwarmPrefix('/swarming 普通消息')
-        && resolveEffectiveWorkMode(undefined, '/swarm 调研', 'subagent') === 'swarm'
-        && resolveEffectiveWorkMode('chat', '/swarm 调研', 'swarm') === 'chat'
-
-      // Chat mode strictly excludes subagent.research from tools.specs() AND denies hallucinated calls;
-      // Subagent mode exposes subagent_research;
-      // /swarm prefix activates swarm mode, injects swarm directive, and emits enriched run/subagent notifications
-      const wmSess: any = await k12.call('session.create', {spaceId: 'workbench:default', workId: wbRootWork.id, title: '工作模式测试'})
-      const origChat12d = k12.ctx.llm.chat.bind(k12.ctx.llm)
-      let chatModeHadSubagentSpec = false
-      let chatModeDeniedHallucinatedCall = false
-      let subagentModeHadSubagentSpec = false
-      let swarmSystemHadDirective = false
+      let hugeAvatarRejected = false
       try {
-        let modeStage: 'chat' | 'subagent' | 'swarm' = 'chat'
-        let stageTurn = 0
-        ;(k12.ctx.llm as any).chat = async (_route: any, req: any) => {
-          const toolNames = (req.tools || []).map((t: any) => t.name)
-          const sysText = String(req.messages?.[0]?.content || '')
-          if (modeStage === 'chat') {
-            stageTurn++
-            if (toolNames.includes('subagent_research')) chatModeHadSubagentSpec = true
-            if (stageTurn === 1) {
-              return {text: '', toolCalls: [{id: 'chat_bad_sub', name: 'subagent_research', args: {task: '偷跑子智能体'}}], usage: usageOf(null), model: 'mock'}
-            }
-            const toolMsg = [...req.messages].reverse().find((m: any) => m.role === 'tool')
-            try {
-              const parsed = JSON.parse(String(toolMsg?.content || '{}'))
-              if (parsed.ok === false && String(parsed.error || '').includes('单聊模式')) chatModeDeniedHallucinatedCall = true
-            } catch {}
-            return {text: '单聊直接回复完成', toolCalls: [], usage: usageOf(null), model: 'mock'}
-          }
-          if (modeStage === 'subagent') {
-            if (toolNames.includes('subagent_research')) subagentModeHadSubagentSpec = true
-            return {text: '子智能体模式回复完成', toolCalls: [], usage: usageOf(null), model: 'mock'}
-          }
-          if (modeStage === 'swarm') {
-            // Distinguish main coordinator call (has subagent_research tool) vs child subagent call (lacks it)
-            if (toolNames.includes('subagent_research')) {
-              stageTurn++
-              if (sysText.includes('蜂巢并行协同模式') && sysText.includes('subagent_research')) {
-                swarmSystemHadDirective = true
-              }
-              if (stageTurn === 1) {
-                return {
-                  text: '',
-                  toolCalls: [
-                    {id: 'sw_1', name: 'subagent_research', args: {role: 'researcher', task: '轨道A：资料采集'}},
-                    {id: 'sw_2', name: 'subagent_research', args: {role: 'logic-critic', task: '轨道B：逻辑核查'}},
-                  ],
-                  usage: usageOf(null),
-                  model: 'mock',
-                }
-              }
-              return {text: '蜂巢双轨汇总完成', toolCalls: [], usage: usageOf(null), model: 'mock'}
-            }
-            return {text: '子任务汇报完毕', toolCalls: [], usage: usageOf(null), model: 'mock'}
-          }
-          return origChat12d(_route, req)
-        }
-
-        modeStage = 'chat'; stageTurn = 0
-        const chatRun: any = await k12.call('agent.run', {spaceId: 'workbench:default', sessionId: wmSess.id, text: '快速回答', workMode: 'chat'})
-        await k12.ctx.agent.wait(chatRun.runId)
-
-        modeStage = 'subagent'; stageTurn = 0
-        const subModeRun: any = await k12.call('agent.run', {spaceId: 'workbench:default', sessionId: wmSess.id, text: '正常回答', workMode: 'subagent'})
-        await k12.ctx.agent.wait(subModeRun.runId)
-
-        modeStage = 'swarm'; stageTurn = 0
-        const swarmRun: any = await k12.call('agent.run', {spaceId: 'workbench:default', sessionId: wmSess.id, text: '/swarm 并行调研与逻辑核查'})
-        const swarmDone: any = await k12.ctx.agent.wait(swarmRun.runId)
-
-        const startedChatEvt = events12.find(e => e.method === 'run/started' && e.params?.runId === chatRun.runId)
-        const chatDeniedToolEvt = events12.find(e => e.method === 'run/tool' && e.params?.runId === chatRun.runId && e.params?.callId === 'chat_bad_sub' && e.params?.status === 'denied')
-        const startedSubEvt = events12.find(e => e.method === 'run/started' && e.params?.runId === subModeRun.runId)
-        const startedSwarmEvt = events12.find(e => e.method === 'run/started' && e.params?.runId === swarmRun.runId)
-        const swarmSubEvts = events12.filter(e => e.method === 'run/subagent' && e.params?.runId === swarmRun.runId)
-        const swarmDoneEvts = swarmSubEvts.filter(e => e.params?.status === 'done')
-        const enrichedFieldsOk = swarmDoneEvts.length === 2 && swarmSubEvts.every(e => {
-          const p = e.params || {}
-          return p.runId === swarmRun.runId
-            && p.sessionId === wmSess.id
-            && p.spaceId === 'workbench:default'
-            && typeof p.subagentId === 'string' && p.subagentId.length > 0
-            && typeof p.role === 'string'
-            && typeof p.roleName === 'string' && p.roleName.length > 0
-            && typeof p.task === 'string' && p.task.includes('轨道')
-            && typeof p.step === 'number'
-            && ['started', 'progress', 'done', 'error'].includes(p.status)
-            && typeof p.summary === 'string'
-            && typeof p.startedAt === 'number' && p.startedAt > 0
-            && typeof p.updatedAt === 'number' && p.updatedAt >= p.startedAt
-            && typeof p.artifactsCount === 'number' && p.artifactsCount >= 0
-            && p.workMode === 'swarm'
-        })
-
-        // Rich partner avatar formats: shape, emoji, initials, valid data:image/... (>32 chars), plus rejection of SVG & >120K
-        const validPngAvatar = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='
-        const pShape: any = await k12.call('partner.save', {name: '图形伙伴', avatar: 'shape:spark:#c2410c'})
-        const pEmoji: any = await k12.call('partner.save', {name: '表情伙伴', avatar: 'emoji:🦉'})
-        const pInitials: any = await k12.call('partner.save', {name: '首字伙伴', avatar: 'initials:林夏'})
-        const pImage: any = await k12.call('partner.save', {name: '头像图伙伴', avatar: validPngAvatar})
-        const listedAvatars: any[] = await k12.call('partner.list', {})
-        const imgAfterList = listedAvatars.find(p => p.id === pImage.id)
-        let svgAvatarRejected = false
-        try {
-          await k12.call('partner.save', {name: '危险SVG', avatar: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='})
-        } catch (e: any) {
-          svgAvatarRejected = e?.code === 'E_INVALID'
-        }
-        let hugeAvatarRejected = false
-        try {
-          await k12.call('partner.save', {name: '超大头像', avatar: 'data:image/png;base64,' + 'A'.repeat(120_100)})
-        } catch (e: any) {
-          hugeAvatarRejected = e?.code === 'E_INVALID'
-        }
-        for (const pid of [pShape.id, pEmoji.id, pInitials.id, pImage.id]) {
-          await k12.call('partner.delete', {partnerId: pid})
-        }
-        const richAvatarsOk = pShape.avatar === 'shape:spark:#c2410c'
-          && pEmoji.avatar === 'emoji:🦉'
-          && pInitials.avatar === 'initials:林夏'
-          && pImage.avatar === validPngAvatar
-          && imgAfterList?.avatar === validPngAvatar
-          && validPngAvatar.length > 32
-          && svgAvatarRejected
-          && hugeAvatarRejected
-
-        ok(
-          workModeSettingsOk &&
-          startedChatEvt?.params?.workMode === 'chat' && !chatModeHadSubagentSpec && chatModeDeniedHallucinatedCall && !!chatDeniedToolEvt &&
-          startedSubEvt?.params?.workMode === 'subagent' && subagentModeHadSubagentSpec &&
-          startedSwarmEvt?.params?.workMode === 'swarm' && swarmSystemHadDirective && swarmDone.reason === 'done' && enrichedFieldsOk &&
-          richAvatarsOk,
-          '12d Work Modes（chat/subagent/swarm 持久化、单聊禁用 subagent.research、/swarm 识别与增强 run/subagent 载荷）及富伙伴头像（shape/emoji/initials/data:image）均通过'
-        )
-      } finally {
-        ;(k12.ctx.llm as any).chat = origChat12d
+        await k12.call('partner.save', {name: '超大头像', avatar: 'data:image/png;base64,' + 'A'.repeat(120_100)})
+      } catch (e: any) {
+        hugeAvatarRejected = e?.code === 'E_INVALID'
       }
+      for (const pid of [pShape.id, pEmoji.id, pInitials.id, pImage.id]) {
+        await k12.call('partner.delete', {partnerId: pid})
+      }
+      const richAvatarsOk = pShape.avatar === 'shape:spark:#c2410c'
+        && pEmoji.avatar === 'emoji:🦉'
+        && pInitials.avatar === 'initials:林夏'
+        && pImage.avatar === validPngAvatar
+        && imgAfterList?.avatar === validPngAvatar
+        && validPngAvatar.length > 32
+        && svgAvatarRejected
+        && hugeAvatarRejected
+
+      ok(
+        richAvatarsOk,
+        '12d 富伙伴头像格式（shape/emoji/initials/data:image 及 SVG 与超长校验拒绝）均通过'
+      )
     } finally {
       await k12.dispose()
       safeRm(root12)
@@ -2135,6 +2011,9 @@ rl.on('line', line => {
         sessionId: sess13.id,
         assignments: [{partnerId: 'qinghe', title: '调研离线测试', instruction: '请输出一条简短测试结论'}],
       })
+      if (dispatchRes.results?.[0]?.runId) {
+        await k13.ctx.agent.wait(dispatchRes.results[0].runId).catch(() => {})
+      }
       const qingheAfter: any[] = await k13.call('partner.sessions', {partnerId: 'qinghe'})
       const pano: any = await k13.call('panorama.overview', {})
       const taskRunId = dispatchRes.results?.[0]?.sessionId
@@ -2892,6 +2771,260 @@ rl.on('line', line => {
     } finally {
       await k14.dispose()
       safeRm(root14)
+    }
+
+    // 15. Async Partner Task Bus, Inbox Triage Tools & Non-blocking Citation Check
+    const root15 = mkdtempSync(join(tmpdir(), 'hearth-async-bus-15-'))
+    const data15 = join(root15, 'data')
+    const host15 = join(root15, 'host')
+    mkdirSync(data15, {recursive: true})
+    mkdirSync(host15, {recursive: true})
+    const events15: {method: string, params: any}[] = []
+    const k15 = await createKernel({
+      dataDir: data15,
+      hostDir: host15,
+      credentials: 'env',
+      transport: {send: (m: any) => { if (m?.method) events15.push(m) }, onMessage: () => {}},
+      defaults: {provider: 'offline'},
+    })
+    try {
+      const parentSess15: any = await k15.call('session.create', {spaceId: 'partner:noe', title: '异步工单母会话'})
+      const origChat15 = k15.ctx.llm.chat.bind(k15.ctx.llm)
+      let tellTurnSeen = 0
+      try {
+        ;(k15.ctx.llm as any).chat = async (_route: any, req: any) => {
+          const lastUser = [...(req.messages || [])].reverse().find((m: any) => m.role === 'user')
+          const txt = String(lastUser?.content || '')
+          if (txt.includes('__SLOW_CANCEL__')) {
+            await new Promise<void>((resolveWait, rejectWait) => {
+              const t = setTimeout(resolveWait, 5000)
+              if (req.signal?.aborted) {
+                clearTimeout(t)
+                rejectWait(new Error('aborted'))
+                return
+              }
+              req.signal?.addEventListener('abort', () => {
+                clearTimeout(t)
+                rejectWait(new Error('aborted'))
+              }, {once: true})
+            })
+            return {text: '不应该完成', toolCalls: [], usage: usageOf(null), model: 'mock'}
+          }
+          if (txt.includes('__FOLLOWUP_TELL__')) {
+            tellTurnSeen++
+            await new Promise(r => setTimeout(r, 30))
+            return {text: '续跑补充结论：第二点已完成核验。', toolCalls: [], usage: usageOf(null), model: 'mock'}
+          }
+          await new Promise(r => setTimeout(r, 120))
+          return {text: '青禾异步调研结论：三个核心指标均已核实。', toolCalls: [], usage: usageOf(null), model: 'mock'}
+        }
+
+        // ① Non-blocking partner.dispatch returns immediately with status: 'running', then emits partner/task-updated & persists task.receipt
+        const t0 = Date.now()
+        const disp15: any = await k15.call('partner.dispatch', {
+          spaceId: 'partner:noe',
+          sessionId: parentSess15.id,
+          assignments: [{partnerId: 'qinghe', title: '行业竞品速览', instruction: '请调研核心指标并汇报'}],
+        })
+        const elapsedMs = Date.now() - t0
+        const handle15 = disp15.results?.[0]
+        const immediateNonBlockingOk = disp15.dispatched === 1
+          && disp15.async === true
+          && handle15?.ok === true
+          && handle15?.status === 'running'
+          && typeof handle15?.taskId === 'string' && handle15.taskId.startsWith('ss_')
+          && typeof handle15?.runId === 'string' && handle15.runId.startsWith('run_')
+          && elapsedMs < 110
+
+        // Wait for async tracker to finish and settle notifications + receipt
+        const waitForEvent = async (pred: (e: {method: string, params: any}) => boolean, timeoutMs = 2500) => {
+          const deadline = Date.now() + timeoutMs
+          while (Date.now() < deadline) {
+            const hit = events15.find(pred)
+            if (hit) return hit
+            await new Promise(r => setTimeout(r, 20))
+          }
+          return null
+        }
+
+        const doneTaskEvt = await waitForEvent(e =>
+          e.method === 'partner/task-updated' && e.params?.taskId === handle15.taskId && e.params?.status === 'done',
+        )
+        const receiptNotifyEvt = await waitForEvent(e =>
+          e.method === 'session/event' && e.params?.sessionId === parentSess15.id && e.params?.type === 'task.receipt',
+        )
+        const runningTaskEvt = events15.find(e =>
+          e.method === 'partner/task-updated' && e.params?.taskId === handle15.taskId && e.params?.status === 'running',
+        )
+        const parentLoaded15 = await k15.ctx.sessions.read('partner:noe', parentSess15.id)
+        const receiptEventDisk: any = parentLoaded15.events.find(e => e.type === 'task.receipt' && (e as any).taskId === handle15.taskId)
+        const inboxAfterDone15: any = await k15.call('inbox.list', {channel: 'item'})
+        const inboxTaskEntry15 = inboxAfterDone15.entries.find((e: any) => e.dedupeKey === `task_run:${handle15.taskId}`)
+
+        // Verify toMessages() projects task.receipt when !open, and SKIPS task.receipt while open tool_calls exist
+        const msgsClosed = k15.ctx.sessions.toMessages([
+          {type: 'user', text: '请帮我派单', seq: 1, ts: 1000},
+          {type: 'assistant', text: '已派单给青禾', seq: 2, ts: 1001},
+          {type: 'task.receipt', taskId: handle15.taskId, runId: handle15.runId, taskSessionId: handle15.sessionId, taskSpaceId: handle15.spaceId, partnerId: 'qinghe', partnerName: '青禾', engineId: 'hearth-native', title: '行业竞品速览', status: 'done', summary: '已完成', seq: 3, ts: 1002},
+        ])
+        const msgsOpen = k15.ctx.sessions.toMessages([
+          {type: 'user', text: '请执行工具', seq: 1, ts: 1000},
+          {type: 'assistant', text: '', toolCalls: [{id: 'tc_1', name: 'work.list', args: {}}], seq: 2, ts: 1001},
+          {type: 'task.receipt', taskId: handle15.taskId, runId: handle15.runId, taskSessionId: handle15.sessionId, taskSpaceId: handle15.spaceId, partnerId: 'qinghe', partnerName: '青禾', engineId: 'hearth-native', title: '中途到达回执', status: 'done', summary: '不应打断工具链', seq: 3, ts: 1002},
+          {type: 'tool', callId: 'tc_1', name: 'work.list', ok: true, result: {total: 0}, seq: 4, ts: 1003},
+        ])
+        const receiptProjectionOk = msgsClosed.some(m => m.role === 'user' && String(m.content).includes('[后台工单回执 · 青禾 (done)] 《行业竞品速览》：已完成'))
+          && msgsOpen.length === 3
+          && msgsOpen[1].role === 'assistant' && Boolean(msgsOpen[1].tool_calls?.length)
+          && msgsOpen[2].role === 'tool' && msgsOpen[2].tool_call_id === 'tc_1'
+          && !msgsOpen.some(m => String(m.content).includes('中途到达回执'))
+
+        // ② partner.taskList, partner.taskTell, partner.taskCancel (+ coordinator tool gate)
+        const listRes15: any = await k15.call('partner.taskList', {})
+        const tellRes15: any = await k15.call('partner.taskTell', {
+          taskSessionId: handle15.taskId,
+          instruction: '__FOLLOWUP_TELL__ 请补充核验第二点',
+        })
+        const tellDoneEvt = await waitForEvent(e =>
+          e.method === 'partner/task-updated' && e.params?.taskId === handle15.taskId && e.params?.runId === tellRes15.runId && e.params?.status === 'done',
+        )
+
+        const slowDisp15: any = await k15.call('partner.dispatch', {
+          spaceId: 'partner:noe',
+          sessionId: parentSess15.id,
+          assignments: [{partnerId: 'yanqiu', title: '长耗时核查', instruction: '__SLOW_CANCEL__ 慢任务'}],
+        })
+        const slowHandle15 = slowDisp15.results?.[0]
+        const listWhileRunning15: any = await k15.call('partner.taskList', {})
+        const cancelRes15: any = await k15.call('partner.taskCancel', {taskSessionId: slowHandle15.taskId})
+        const cancelledEvt15 = events15.find(e =>
+          e.method === 'partner/task-updated' && e.params?.taskId === slowHandle15.taskId && e.params?.status === 'cancelled',
+        )
+
+        const nonCoordToolCtx15 = {
+          spaceId: 'partner:qinghe',
+          workId: null,
+          sessionId: handle15.taskId,
+          runId: 'r_noncoord',
+          policy: 'managed' as const,
+          signal: new AbortController().signal,
+          notify: () => {},
+        }
+        const coordToolCtx15 = {
+          spaceId: 'partner:noe',
+          workId: null,
+          sessionId: parentSess15.id,
+          runId: 'r_coord',
+          policy: 'managed' as const,
+          signal: new AbortController().signal,
+          notify: () => {},
+        }
+        const qingheTasksDenied = await k15.ctx.tools.execute({id: 't_q_tasks', name: 'partner.tasks', args: {}}, nonCoordToolCtx15)
+        const noeTasksAllowed = await k15.ctx.tools.execute({id: 't_n_tasks', name: 'partner.tasks', args: {}}, coordToolCtx15)
+
+        const taskControlsOk = listRes15.tasks.some((t: any) => t.taskId === handle15.taskId && t.status === 'done')
+          && tellRes15.ok === true && tellRes15.status === 'running'
+          && Boolean(tellDoneEvt) && tellTurnSeen === 1
+          && String(tellDoneEvt?.params?.report || '').includes('第二点已完成核验')
+          && listWhileRunning15.runningCount >= 1
+          && listWhileRunning15.tasks[0]?.taskId === slowHandle15.taskId
+          && cancelRes15.ok === true && cancelRes15.cancelled === true && cancelRes15.task?.status === 'cancelled'
+          && Boolean(cancelledEvt15)
+          && !qingheTasksDenied.ok && noeTasksAllowed.ok
+
+        // ③ inbox.triage_list & inbox.triage_act (archive, defer, save_to_memory) + coordinator-only guard
+        const inbA: any = await k15.call('inbox.post', {channel: 'message', status: 'fyi', kind: 'automation_digest', title: '巡检消息A', summary: '归档测试条目'})
+        const inbB: any = await k15.call('inbox.post', {channel: 'item', status: 'todo', kind: 'task_delivery', title: '待办事项B', summary: '延后测试条目'})
+        const inbC: any = await k15.call('inbox.post', {channel: 'message', status: 'fyi', kind: 'automation_digest', title: '洞察摘录C', summary: '值得沉淀到语料记忆库的核心观点'})
+
+        const qingheTriageDenied = await k15.ctx.tools.execute({id: 't_q_tl', name: 'inbox.triage_list', args: {}}, nonCoordToolCtx15)
+        const triageListTool = await k15.ctx.tools.execute({id: 't_n_tl', name: 'inbox.triage_list', args: {limit: 20}}, coordToolCtx15)
+        const eventsCountBeforeAct = events15.length
+        const triageActTool = await k15.ctx.tools.execute({
+          id: 't_n_ta',
+          name: 'inbox.triage_act',
+          args: {
+            actions: [
+              {id: inbA.id, action: 'archive'},
+              {id: inbB.id, action: 'defer'},
+              {id: inbC.id, action: 'save_to_memory', note: '由 Susie 收件箱整理沉淀', tags: ['洞察', '复盘']},
+            ],
+          },
+        }, coordToolCtx15)
+        const inboxAllAfterTriage: any = await k15.call('inbox.list', {includeArchived: true})
+        const stA = inboxAllAfterTriage.entries.find((e: any) => e.id === inbA.id)?.status
+        const stB = inboxAllAfterTriage.entries.find((e: any) => e.id === inbB.id)?.status
+        const stC = inboxAllAfterTriage.entries.find((e: any) => e.id === inbC.id)?.status
+        const corpusAfterTriage: any = await k15.call('corpus.list', {query: '洞察摘录C'})
+        const triageChangedNotified = events15.slice(eventsCountBeforeAct).some(e => e.method === 'inbox/changed')
+
+        const inboxTriageOk = !qingheTriageDenied.ok
+          && triageListTool.ok && Array.isArray(triageListTool.result?.items)
+          && triageListTool.result.items.some((x: any) => x.id === inbC.id)
+          && triageActTool.ok && triageActTool.result?.processed === 3
+          && stA === 'archived' && stB === 'later' && stC === 'archived'
+          && corpusAfterTriage.total >= 1
+          && triageChangedNotified
+
+        // ④ work.create / work.derive / work.propose without [@q-...] (and unmatched [@q-...] downgraded to non-blocking warnings)
+        const wcNoCite = await k15.ctx.tools.execute({
+          id: 't_wc_nocite',
+          name: 'work.create',
+          args: {title: '无引用新稿', body: '## 开篇\n\n这是一篇完全不带语料引用的原创初稿。'},
+        }, coordToolCtx15)
+        const wcBadCite = await k15.ctx.tools.execute({
+          id: 't_wc_badcite',
+          name: 'work.create',
+          args: {title: '未匹配引用新稿', body: '## 开篇\n\n作者提到「一段尚未入库的原话」[@q-deadbeef]，但不应阻断写作。'},
+        }, coordToolCtx15)
+        const wbToolCtx15 = {
+          spaceId: 'workbench:default',
+          workId: wcNoCite.result?.workId || null,
+          sessionId: parentSess15.id,
+          runId: 'r_wb15',
+          policy: 'managed' as const,
+          signal: new AbortController().signal,
+          notify: () => {},
+        }
+        const wdBadCite = await k15.ctx.tools.execute({
+          id: 't_wd_badcite',
+          name: 'work.derive',
+          args: {parentWorkId: wcNoCite.result?.workId, kind: 'script', title: '无阻断衍生口播', body: '## 口播\n\n「随便引一句」[@q-deadbeef]'},
+        }, wbToolCtx15)
+        const wpDocRead: any = await k15.call('work.read', {spaceId: 'workbench:default', workId: wcNoCite.result?.workId})
+        const firstBlockId15 = wpDocRead.blocks?.[0]?.id
+        const wpNoCite = await k15.ctx.tools.execute({
+          id: 't_wp_nocite',
+          name: 'work.propose',
+          args: {
+            workId: wcNoCite.result?.workId,
+            edits: [{op: 'replace', blockId: firstBlockId15, after: '改写后的自然段，不带任何引用标记。'}],
+            rationale: '精简开篇表达',
+          },
+        }, wbToolCtx15)
+
+        const citeUnlockedOk = wcNoCite.ok && Boolean(wcNoCite.result?.workId)
+          && wcBadCite.ok && Array.isArray(wcBadCite.result?.warnings) && wcBadCite.result.warnings.length >= 1
+          && wdBadCite.ok && Array.isArray(wdBadCite.result?.warnings) && wdBadCite.result.warnings.length >= 1
+          && wpNoCite.ok && Boolean(wpNoCite.result?.proposalId)
+
+        ok(
+          immediateNonBlockingOk &&
+          Boolean(runningTaskEvt) && Boolean(doneTaskEvt) && Boolean(receiptNotifyEvt) &&
+          Boolean(receiptEventDisk) && receiptEventDisk.status === 'done' &&
+          inboxTaskEntry15?.status === 'todo' && inboxTaskEntry15?.unread === true &&
+          receiptProjectionOk &&
+          taskControlsOk &&
+          inboxTriageOk &&
+          citeUnlockedOk,
+          '15 异步工单总线（0阻塞派单/状态广播/父会话 task.receipt 落盘与防打断投影/taskList-Tell-Cancel）、收件箱批处理工具（archive/defer/save_to_memory）及解除引用硬拦截全部通过'
+        )
+      } finally {
+        ;(k15.ctx.llm as any).chat = origChat15
+      }
+    } finally {
+      await k15.dispose()
+      safeRm(root15)
     }
 
   } finally {

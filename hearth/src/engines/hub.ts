@@ -243,7 +243,6 @@ export class EnginesHub extends Service {
       cwd,
       workspaceMode: meta.workspaceMode,
       policy: input.policy || settings.policy,
-      workMode: 'subagent',
     })
 
     let promptToSend = userText

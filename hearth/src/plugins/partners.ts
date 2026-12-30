@@ -1,4 +1,5 @@
 import type {Context} from 'cordis'
+import {readFileSync} from 'node:fs'
 import {mkdir, readFile, writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {fail} from '../core/errors.ts'
@@ -96,6 +97,31 @@ export interface PartnerSummary extends PartnerProfile {
   updatedAt: number
   turns: number
   sessionCount: number
+}
+
+export type PartnerTaskStatus = 'running' | 'done' | 'error' | 'cancelled'
+
+export interface PartnerTaskRecord {
+  taskId: string
+  runId: string
+  sessionId: string
+  spaceId: string
+  partnerId: string
+  partnerName: string
+  partnerAvatar: string
+  engineId: EngineId
+  workspacePath: string
+  title: string
+  instruction: string
+  status: PartnerTaskStatus
+  summary: string
+  report: string
+  error?: string
+  startedAt: number
+  updatedAt: number
+  parentSpaceId: string
+  parentSessionId: string
+  deliverToInbox: boolean
 }
 
 const PARTNER_ID_RE = /^[a-z0-9_-]{1,32}$/
@@ -631,10 +657,227 @@ export const partnersPlugin = {
       return {...summary, session}
     }, '为指定创作伙伴开启新话题会话（旧话题保留供检索）')
 
-    // ---- Hub-and-Spoke Coordinator Dispatch (Mira Chief-of-Staff pattern) ----
+    // ---- Hub-and-Spoke Async Coordinator Task Bus (Non-blocking across all engines) ----
+    const taskRegistry = new Map<string, PartnerTaskRecord>()
+    const receiptSentRuns = new Set<string>()
+    const supersededRuns = new Set<string>()
+
+    const isCoordinatorSpaceSync = (spaceId: string): boolean => {
+      if (!isPartnerSpaceId(spaceId)) return false
+      const pid = spaceId.slice(8)
+      if (pid === 'noe') return true
+      try {
+        const raw = JSON.parse(readFileSync(registryPath, 'utf8'))
+        const hit = (Array.isArray(raw?.partners) ? raw.partners : []).find((x: any) => String(x?.id || '').trim().toLowerCase() === pid)
+        return Boolean(hit?.isCoordinator)
+      } catch {
+        return false
+      }
+    }
+
+    const requireCoordinatorCaller = async (spaceId: string, toolLabel: string) => {
+      if (!isPartnerSpaceId(spaceId)) {
+        fail('E_DENIED', `仅主协调者会话可调用 ${toolLabel} 进行跨伙伴编排`)
+      }
+      const callerId = spaceId.slice(8)
+      const list = await ensureRegistry()
+      const caller = list.find(x => x.id === callerId)
+      if (!caller?.isCoordinator) {
+        fail('E_DENIED', `专职伙伴之间不私下传话或互相派单，仅主协调者 Susie 可调用 ${toolLabel}`)
+      }
+      return {callerId, caller, list}
+    }
+
+    const resolveTaskWorkspacePath = async (
+      sessionId: string,
+      meta?: {workspaceMode?: string, mountedPath?: string},
+      defaultWorkspace?: string,
+    ): Promise<string> => {
+      if (meta?.workspaceMode === 'mounted' && meta.mountedPath) return meta.mountedPath
+      if (defaultWorkspace) return defaultWorkspace
+      return ctx.spaces.sessionSandboxDir(sessionId).catch(() => '')
+    }
+
+    const emitTaskReceiptOnce = async (rec: PartnerTaskRecord) => {
+      if (!rec.parentSpaceId || !rec.parentSessionId || rec.status === 'running') return
+      const key = `${rec.taskId}:${rec.runId || 'manual'}`
+      if (receiptSentRuns.has(key)) return
+      receiptSentRuns.add(key)
+      if (receiptSentRuns.size > 500) {
+        const first = receiptSentRuns.values().next().value
+        if (first) receiptSentRuns.delete(first)
+      }
+      await ctx.sessions.append(rec.parentSpaceId, rec.parentSessionId, [{
+        type: 'task.receipt',
+        taskId: rec.taskId,
+        runId: rec.runId,
+        taskSessionId: rec.sessionId,
+        taskSpaceId: rec.spaceId,
+        partnerId: rec.partnerId,
+        partnerName: rec.partnerName,
+        engineId: rec.engineId,
+        title: rec.title,
+        status: rec.status,
+        summary: rec.summary,
+      }]).catch(() => {})
+      ctx.rpc.notify('session/event', {
+        spaceId: rec.parentSpaceId,
+        sessionId: rec.parentSessionId,
+        type: 'task.receipt',
+        task: {...rec},
+      })
+    }
+
+    const notifyWecomBestEffort = (rec: PartnerTaskRecord) => {
+      if (rec.status === 'running') return
+      void (async () => {
+        try {
+          const imBots = ctx.get('imBots' as any, true) as any
+          const st = await imBots?.getStatus?.().catch(() => null)
+          if (st?.wecom?.enabled && typeof imBots?.wecomPush === 'function') {
+            const label = rec.status === 'done' ? '已完成' : rec.status === 'cancelled' ? '已取消' : '异常'
+            await imBots.wecomPush(`【后台工单${label} · ${rec.partnerName}】《${rec.title}》\n${rec.summary}`, 'text')
+          }
+        } catch { /* best-effort WeCom push */ }
+      })()
+    }
+
+    const trackTaskRun = (initial: PartnerTaskRecord, runId: string): Promise<PartnerTaskRecord> => {
+      taskRegistry.set(initial.taskId, {...initial})
+      ctx.rpc.notify('partner/task-updated', {...initial})
+
+      const inboxSvc = ctx.get('inbox' as any, true) as any
+      const donePromise = (async (): Promise<PartnerTaskRecord> => {
+        let outcome: any = null
+        let caughtError: string | undefined
+        try {
+          outcome = await ctx.agent.wait(runId)
+        } catch (e: any) {
+          caughtError = e?.message || String(e)
+        }
+
+        if (supersededRuns.has(runId)) {
+          supersededRuns.delete(runId)
+          return taskRegistry.get(initial.taskId) || initial
+        }
+
+        const current = taskRegistry.get(initial.taskId)
+        if (current && current.runId !== runId) {
+          return current
+        }
+        if (current && current.status === 'cancelled' && current.runId === runId) {
+          return current
+        }
+
+        let status: 'done' | 'error' | 'cancelled'
+        if (caughtError) status = 'error'
+        else if (outcome?.reason === 'cancelled') status = 'cancelled'
+        else if (outcome?.reason === 'done' || outcome?.reason === 'truncated') status = 'done'
+        else status = 'error'
+
+        const report = String(outcome?.text || '')
+        const errorMsg = caughtError || outcome?.error?.message || undefined
+        const fallback = status === 'done' ? '任务已完成' : status === 'cancelled' ? '任务已取消' : '任务执行异常'
+        const summary = truncate((report || errorMsg || fallback).replace(/\s+/g, ' ').trim(), 220)
+        const updated: PartnerTaskRecord = {
+          ...(current || initial),
+          runId,
+          status,
+          summary,
+          report,
+          ...(errorMsg ? {error: errorMsg} : {error: undefined}),
+          updatedAt: now(),
+        }
+        taskRegistry.set(updated.taskId, updated)
+        ctx.rpc.notify('partner/task-updated', {...updated})
+
+        if (updated.deliverToInbox !== false && inboxSvc?.post) {
+          const titleSuffix = status === 'error' ? '（异常）' : status === 'cancelled' ? '（已取消）' : ''
+          await inboxSvc.post({
+            dedupeKey: `task_run:${updated.taskId}`,
+            channel: 'item',
+            status: 'todo',
+            kind: 'task_delivery',
+            title: `${updated.partnerName} · ${updated.title}${titleSuffix}`,
+            summary,
+            partnerId: updated.partnerId,
+            spaceId: updated.spaceId,
+            sessionId: updated.sessionId,
+            unread: true,
+          }).catch(() => {})
+        }
+
+        await emitTaskReceiptOnce(updated)
+        notifyWecomBestEffort(updated)
+        return updated
+      })()
+
+      void donePromise.catch(() => {})
+      return donePromise
+    }
+
+    const loadTaskRecordById = async (taskSessionId: string, list?: PartnerProfile[]): Promise<PartnerTaskRecord | null> => {
+      const id = String(taskSessionId || '').trim()
+      if (!id) return null
+      const cached = taskRegistry.get(id)
+      if (cached) return cached
+      const partners = list || await ensureRegistry()
+      const activeRuns = ctx.agent.active()
+      const activeBySession = new Map(activeRuns.map(r => [r.sessionId, r]))
+      for (const partner of partners) {
+        const spaceId = `partner:${partner.id}`
+        const loaded = await ctx.sessions.read(spaceId, id).catch(() => null)
+        if (!loaded || loaded.header.kind !== 'task_run') continue
+        const meta = ctx.sessions.resolveMeta(loaded)
+        const active = activeBySession.get(id)
+        let lastEndReason = ''
+        let lastInstruction = ''
+        let lastReport = ''
+        let lastTs = loaded.header.createdAt || now()
+        for (const ev of loaded.events) {
+          if (ev.ts) lastTs = ev.ts
+          if (ev.type === 'user' && ev.text) lastInstruction = ev.text
+          if (ev.type === 'assistant' && ev.text) lastReport = ev.text
+          if (ev.type === 'run' && ev.phase === 'end' && ev.reason) lastEndReason = ev.reason
+        }
+        const status: PartnerTaskStatus = active
+          ? 'running'
+          : lastEndReason === 'cancelled'
+            ? 'cancelled'
+            : lastEndReason === 'error'
+              ? 'error'
+              : 'done'
+        const workspacePath = await resolveTaskWorkspacePath(id, meta, partner.defaultWorkspace)
+        const rec: PartnerTaskRecord = {
+          taskId: id,
+          runId: active?.runId || '',
+          sessionId: id,
+          spaceId,
+          partnerId: partner.id,
+          partnerName: partner.name,
+          partnerAvatar: partner.avatar,
+          engineId: meta.engineId || partner.engineId || 'hearth-native',
+          workspacePath,
+          title: ctx.sessions.summary(loaded).title || loaded.header.title,
+          instruction: lastInstruction,
+          status,
+          summary: truncate((lastReport || lastInstruction || (status === 'running' ? '后台执行中' : '任务已完成')).replace(/\s+/g, ' ').trim(), 220),
+          report: lastReport,
+          startedAt: loaded.header.createdAt || lastTs,
+          updatedAt: lastTs,
+          parentSpaceId: loaded.header.taskMeta?.parentSpaceId || '',
+          parentSessionId: loaded.header.taskMeta?.parentSessionId || '',
+          deliverToInbox: true,
+        }
+        return rec
+      }
+      return null
+    }
+
     const dispatchAssignments = async (
       assignments: Array<{partnerId: string, title?: string, instruction: string, deliverToInbox?: boolean}>,
       origin: {spaceId: string, sessionId?: string | null, dispatchedBy?: string},
+      opts?: {wait?: boolean},
     ) => {
       const list = await ensureRegistry()
       const cleanList = (Array.isArray(assignments) ? assignments : [])
@@ -642,6 +885,7 @@ export const partnersPlugin = {
         .slice(0, 4)
       if (!cleanList.length) fail('E_INVALID', '请至少提供一条有效的分派指令')
 
+      const wait = opts?.wait === true
       const inboxSvc = ctx.get('inbox' as any, true) as any
       const dispatchedBy = origin.dispatchedBy || (isPartnerSpaceId(origin.spaceId) ? origin.spaceId.slice(8) : 'noe')
       const callerProfile = list.find(x => x.id === dispatchedBy)
@@ -660,6 +904,7 @@ export const partnersPlugin = {
         }
         const targetSpaceId = `partner:${target.id}`
         const title = truncate(String(item.title || item.instruction).replace(/\s+/g, ' ').trim(), 48) || `委派任务 · ${target.name}`
+        const deliverToInbox = item.deliverToInbox !== false
         const taskSession = await ctx.sessions.create({
           spaceId: targetSpaceId,
           workId: null,
@@ -679,8 +924,13 @@ export const partnersPlugin = {
             mountedPath: target.defaultWorkspace,
           }).catch(() => {})
         }
+        const workspacePath = await resolveTaskWorkspacePath(
+          taskSession.id,
+          target.defaultWorkspace ? {workspaceMode: 'mounted', mountedPath: target.defaultWorkspace} : undefined,
+          target.defaultWorkspace,
+        )
         const inboxKey = `task_run:${taskSession.id}`
-        if (inboxSvc?.post) {
+        if (deliverToInbox && inboxSvc?.post) {
           await inboxSvc.post({
             dedupeKey: inboxKey,
             channel: 'item',
@@ -701,44 +951,99 @@ export const partnersPlugin = {
             text: item.instruction,
             engineId: target.engineId || 'hearth-native',
             ...(target.route ? {route: target.route} : {}),
-            workMode: 'chat',
             maxSteps: 12,
           })
-          const outcome = await ctx.agent.wait(started.runId)
-          const ok = outcome.reason === 'done' || outcome.reason === 'truncated'
-          const summary = truncate(
-            (outcome.text || outcome.error?.message || (ok ? '任务已完成' : '任务中断')).replace(/\s+/g, ' ').trim(),
-            220,
-          )
-          if (item.deliverToInbox !== false && inboxSvc?.post) {
-            await inboxSvc.post({
-              dedupeKey: inboxKey,
-              channel: 'item',
-              status: ok ? 'todo' : 'todo',
-              kind: 'task_delivery',
-              title: `${target.name} · ${title}`,
-              summary,
-              partnerId: target.id,
-              spaceId: targetSpaceId,
-              sessionId: taskSession.id,
-              unread: true,
-            }).catch(() => {})
-          }
-          return {
-            partnerId: target.id,
-            partnerName: target.name,
+          const ts = now()
+          const engineId = started.engineId || target.engineId || 'hearth-native'
+          const record: PartnerTaskRecord = {
+            taskId: taskSession.id,
+            runId: started.runId,
             sessionId: taskSession.id,
             spaceId: targetSpaceId,
-            engineId: target.engineId || 'hearth-native',
-            ok,
-            reason: outcome.reason,
-            report: outcome.text || '',
-            summary,
-            usage: outcome.usage,
+            partnerId: target.id,
+            partnerName: target.name,
+            partnerAvatar: target.avatar,
+            engineId,
+            workspacePath,
+            title,
+            instruction: item.instruction,
+            status: 'running',
+            summary: truncate(item.instruction.replace(/\s+/g, ' ').trim(), 120),
+            report: '',
+            startedAt: ts,
+            updatedAt: ts,
+            parentSpaceId: origin.spaceId,
+            parentSessionId: origin.sessionId || '',
+            deliverToInbox,
+          }
+          const donePromise = trackTaskRun(record, started.runId)
+
+          if (!wait) {
+            return {
+              ok: true,
+              taskId: taskSession.id,
+              sessionId: taskSession.id,
+              spaceId: targetSpaceId,
+              runId: started.runId,
+              partnerId: target.id,
+              partnerName: target.name,
+              partnerAvatar: target.avatar,
+              engineId,
+              workspacePath,
+              title,
+              status: 'running' as const,
+              startedAt: ts,
+            }
+          }
+
+          const finalRec = await donePromise
+          return {
+            ok: finalRec.status === 'done',
+            taskId: finalRec.taskId,
+            sessionId: finalRec.sessionId,
+            spaceId: finalRec.spaceId,
+            runId: finalRec.runId,
+            partnerId: finalRec.partnerId,
+            partnerName: finalRec.partnerName,
+            partnerAvatar: finalRec.partnerAvatar,
+            engineId: finalRec.engineId,
+            workspacePath: finalRec.workspacePath,
+            title: finalRec.title,
+            status: finalRec.status,
+            startedAt: finalRec.startedAt,
+            updatedAt: finalRec.updatedAt,
+            report: finalRec.report,
+            summary: finalRec.summary,
+            ...(finalRec.error ? {error: finalRec.error} : {}),
           }
         } catch (e: any) {
           const errMsg = e?.message || String(e)
-          if (inboxSvc?.post) {
+          const ts = now()
+          const failedRec: PartnerTaskRecord = {
+            taskId: taskSession.id,
+            runId: '',
+            sessionId: taskSession.id,
+            spaceId: targetSpaceId,
+            partnerId: target.id,
+            partnerName: target.name,
+            partnerAvatar: target.avatar,
+            engineId: target.engineId || 'hearth-native',
+            workspacePath,
+            title,
+            instruction: item.instruction,
+            status: 'error',
+            summary: truncate(errMsg, 180),
+            report: '',
+            error: errMsg,
+            startedAt: ts,
+            updatedAt: ts,
+            parentSpaceId: origin.spaceId,
+            parentSessionId: origin.sessionId || '',
+            deliverToInbox,
+          }
+          taskRegistry.set(failedRec.taskId, failedRec)
+          ctx.rpc.notify('partner/task-updated', {...failedRec})
+          if (deliverToInbox && inboxSvc?.post) {
             await inboxSvc.post({
               dedupeKey: inboxKey,
               channel: 'item',
@@ -752,10 +1057,192 @@ export const partnersPlugin = {
               unread: true,
             }).catch(() => {})
           }
-          return {partnerId: target.id, partnerName: target.name, sessionId: taskSession.id, spaceId: targetSpaceId, ok: false, error: errMsg}
+          await emitTaskReceiptOnce(failedRec)
+          return {
+            ok: false,
+            taskId: taskSession.id,
+            sessionId: taskSession.id,
+            spaceId: targetSpaceId,
+            partnerId: target.id,
+            partnerName: target.name,
+            partnerAvatar: target.avatar,
+            engineId: target.engineId || 'hearth-native',
+            workspacePath,
+            title,
+            status: 'error' as const,
+            error: errMsg,
+          }
         }
       }))
-      return {dispatched: results.length, results}
+      return {dispatched: results.length, async: !wait, results}
+    }
+
+    const runTaskTell = async (p: {taskSessionId?: string, taskId?: string, instruction?: string, wait?: boolean}) => {
+      const taskSessionId = String(p?.taskSessionId || p?.taskId || '').trim()
+      const instruction = String(p?.instruction || '').trim()
+      if (!taskSessionId) fail('E_INVALID', '缺少参数 taskSessionId')
+      if (!instruction) fail('E_INVALID', '缺少参数 instruction')
+
+      const list = await ensureRegistry()
+      const existing = await loadTaskRecordById(taskSessionId, list)
+      if (!existing) fail('E_NOT_FOUND', `找不到对应后台工单：${taskSessionId}`)
+
+      const active = ctx.agent.active().find(r => r.sessionId === taskSessionId)
+      const curRunId = active?.runId || (existing!.status === 'running' ? existing!.runId : '')
+      if (curRunId) {
+        supersededRuns.add(curRunId)
+        ctx.agent.cancel(curRunId)
+        await ctx.agent.wait(curRunId).catch(() => {})
+      }
+
+      const partner = list.find(x => x.id === existing!.partnerId)
+      const loaded = await ctx.sessions.read(existing!.spaceId, taskSessionId)
+      const meta = ctx.sessions.resolveMeta(loaded)
+      const engineId = meta.engineId || partner?.engineId || existing!.engineId || 'hearth-native'
+      const workspacePath = await resolveTaskWorkspacePath(taskSessionId, meta, partner?.defaultWorkspace)
+
+      const started = await ctx.agent.start({
+        spaceId: existing!.spaceId,
+        sessionId: taskSessionId,
+        text: instruction,
+        engineId,
+        ...(partner?.route ? {route: partner.route} : {}),
+        maxSteps: 12,
+      })
+      const ts = now()
+      const nextRec: PartnerTaskRecord = {
+        ...existing!,
+        runId: started.runId,
+        engineId: started.engineId || engineId,
+        workspacePath,
+        instruction,
+        status: 'running',
+        summary: truncate(instruction.replace(/\s+/g, ' ').trim(), 120),
+        error: undefined,
+        updatedAt: ts,
+      }
+      const inboxSvc = ctx.get('inbox' as any, true) as any
+      if (nextRec.deliverToInbox !== false && inboxSvc?.post) {
+        await inboxSvc.post({
+          dedupeKey: `task_run:${taskSessionId}`,
+          channel: 'item',
+          status: 'active',
+          kind: 'task_delivery',
+          title: `${nextRec.partnerName} · ${nextRec.title}`,
+          summary: `追加指令执行中：${truncate(instruction, 120)}`,
+          partnerId: nextRec.partnerId,
+          spaceId: nextRec.spaceId,
+          sessionId: taskSessionId,
+          unread: false,
+        }).catch(() => {})
+      }
+
+      const donePromise = trackTaskRun(nextRec, started.runId)
+      if (p?.wait === true) {
+        const finalRec = await donePromise
+        return {ok: finalRec.status === 'done', async: false, ...finalRec}
+      }
+      return {ok: true, async: true, ...nextRec}
+    }
+
+    const runTaskCancel = async (p: {taskSessionId?: string, taskId?: string, runId?: string}) => {
+      const reqTaskId = String(p?.taskSessionId || p?.taskId || '').trim()
+      const reqRunId = String(p?.runId || '').trim()
+      if (!reqTaskId && !reqRunId) fail('E_INVALID', '请提供 taskSessionId、taskId 或 runId')
+
+      const list = await ensureRegistry()
+      let target: PartnerTaskRecord | null = reqTaskId ? await loadTaskRecordById(reqTaskId, list) : null
+      if (!target && reqRunId) {
+        for (const rec of taskRegistry.values()) {
+          if (rec.runId === reqRunId) { target = rec; break }
+        }
+        if (!target) {
+          const activeByRun = ctx.agent.active().find(r => r.runId === reqRunId)
+          if (activeByRun) target = await loadTaskRecordById(activeByRun.sessionId, list)
+        }
+      }
+
+      const active = ctx.agent.active().find(r =>
+        (target && r.sessionId === target.sessionId) ||
+        (reqTaskId && r.sessionId === reqTaskId) ||
+        (reqRunId && r.runId === reqRunId),
+      )
+      const cancelRunId = active?.runId || reqRunId || target?.runId || ''
+      const cancelled = cancelRunId ? ctx.agent.cancel(cancelRunId) : false
+
+      if (!target) {
+        if (!cancelled) fail('E_NOT_FOUND', '找不到可终止的后台工单或运行任务')
+        return {ok: true, cancelled: true, runId: cancelRunId, task: null}
+      }
+
+      const updated: PartnerTaskRecord = {
+        ...target,
+        runId: cancelRunId || target.runId,
+        status: 'cancelled',
+        summary: '任务已手动取消',
+        updatedAt: now(),
+      }
+      taskRegistry.set(updated.taskId, updated)
+      ctx.rpc.notify('partner/task-updated', {...updated})
+
+      const inboxSvc = ctx.get('inbox' as any, true) as any
+      if (updated.deliverToInbox !== false && inboxSvc?.post) {
+        await inboxSvc.post({
+          dedupeKey: `task_run:${updated.taskId}`,
+          channel: 'item',
+          status: 'todo',
+          kind: 'task_delivery',
+          title: `${updated.partnerName} · ${updated.title}（已取消）`,
+          summary: updated.summary,
+          partnerId: updated.partnerId,
+          spaceId: updated.spaceId,
+          sessionId: updated.sessionId,
+          unread: true,
+        }).catch(() => {})
+      }
+      await emitTaskReceiptOnce(updated)
+      return {ok: true, cancelled: true, runId: updated.runId, task: updated}
+    }
+
+    const runTaskList = async (p?: {status?: string, limit?: number}) => {
+      const list = await ensureRegistry()
+      const activeRuns = ctx.agent.active()
+      const activeBySession = new Map(activeRuns.map(r => [r.sessionId, r]))
+      const byTaskId = new Map<string, PartnerTaskRecord>()
+
+      for (const [id, rec] of taskRegistry.entries()) {
+        const active = activeBySession.get(id)
+        byTaskId.set(id, active ? {...rec, status: 'running', runId: active.runId} : {...rec})
+      }
+
+      for (const partner of list) {
+        const spaceId = `partner:${partner.id}`
+        const taskSessions = await ctx.sessions.list(spaceId, {kind: 'task_run', includeTaskRuns: true}).catch(() => [] as any[])
+        for (const s of taskSessions) {
+          if (byTaskId.has(s.id)) continue
+          const rec = await loadTaskRecordById(s.id, list).catch(() => null)
+          if (rec) byTaskId.set(s.id, rec)
+        }
+      }
+
+      const rawStatus = typeof p?.status === 'string' ? p.status.trim().toLowerCase() : ''
+      const all = [...byTaskId.values()]
+      const runningCount = all.filter(x => x.status === 'running').length
+      const filtered = (rawStatus && rawStatus !== 'all')
+        ? all.filter(x => x.status === rawStatus)
+        : all
+      filtered.sort((a, b) => {
+        const ar = a.status === 'running' ? 1 : 0
+        const br = b.status === 'running' ? 1 : 0
+        if (ar !== br) return br - ar
+        return (b.updatedAt || b.startedAt) - (a.updatedAt || a.startedAt)
+      })
+      const limit = Math.min(100, Math.max(1, Number(p?.limit) || 30))
+      return {
+        total: filtered.length,
+        runningCount,
+        tasks: filtered.slice(0, limit),
+      }
     }
 
     m('partner.dispatch', async p => {
@@ -766,14 +1253,19 @@ export const partnersPlugin = {
         spaceId: String(p?.spaceId || 'partner:noe'),
         sessionId: typeof p?.sessionId === 'string' ? p.sessionId : null,
         dispatchedBy: typeof p?.dispatchedBy === 'string' ? p.dispatchedBy : 'noe',
-      })
-    }, '由主协调者向专职伙伴派发独立后台执行会话（不污染 1v1 私信列表）')
+      }, {wait: p?.wait === true})
+    }, '由主协调者向专职伙伴非阻塞派发独立后台工单会话（默认立即返回运行句柄并异步回执）')
+
+    m('partner.taskTell', p => runTaskTell(p || {}), '向已有后台工单会话追加指令续跑一轮（若运行中则先终止旧轮次再复用上下文续跑）')
+    m('partner.taskCancel', p => runTaskCancel(p || {}), '终止指定后台工单的运行并标记为已取消')
+    m('partner.taskList', p => runTaskList(p || {}), '列出当前活跃及近期完成的后台工单（运行中置顶，其余按更新时间降序）')
 
     ctx.tools.register({
       name: 'partner.dispatch',
       plugin: 'plugin-partners',
       risk: 'read',
-      description: '仅限主协调者 Susie 调用：将复合任务拆解并并发派发给常驻专职伙伴（如 qinghe 情报与调研、yanqiu 逻辑审校、yunzhi 多形态创作与分发）在独立后台会话中执行，结果自动汇总并返回且投递至右侧收件箱。成员之间禁止互相派单。',
+      available: t => isCoordinatorSpaceSync(t.spaceId),
+      description: '仅限主协调者 Susie 调用：将复合任务拆解并并发派发给常驻专职伙伴（如 qinghe 情报与调研、yanqiu 逻辑审校、yunzhi 多形态创作与分发）在独立后台会话中异步执行。默认 0 阻塞立即返回工单句柄（taskId / status: running），完成后自动投递右侧收件箱并向本会话回传任务回执。可用 partner_tasks / partner_tell / partner_cancel 跟进、追问或终止工单。',
       parameters: {
         type: 'object',
         required: ['assignments'],
@@ -792,28 +1284,94 @@ export const partnersPlugin = {
               },
             },
           },
+          wait: {type: 'boolean', description: '是否同步阻塞等待结果（默认 false，推荐保持异步非阻塞）'},
         },
       },
       async run(args, t) {
-        if (!isPartnerSpaceId(t.spaceId)) {
-          fail('E_DENIED', '仅主协调者会话可调用 partner_dispatch 进行跨伙伴编排')
-        }
-        const callerId = t.spaceId.slice(8)
-        const list = await ensureRegistry()
-        const caller = list.find(x => x.id === callerId)
-        if (!caller?.isCoordinator) {
-          fail('E_DENIED', '专职伙伴之间不私下传话或互相派单，请直接完成本职工作并回报主协调者 Susie')
-        }
+        const {callerId} = await requireCoordinatorCaller(t.spaceId, 'partner_dispatch')
         return dispatchAssignments(args.assignments || [], {
           spaceId: t.spaceId,
           sessionId: t.sessionId,
           dispatchedBy: callerId,
-        })
+        }, {wait: args.wait === true})
       },
       summarize: a => {
         const arr = Array.isArray(a?.assignments) ? a.assignments : []
-        return `协调派单给 ${arr.map((x: any) => x?.partnerId).filter(Boolean).join('、') || '专职伙伴'}`
+        return `异步派单给 ${arr.map((x: any) => x?.partnerId).filter(Boolean).join('、') || '专职伙伴'}`
       },
+    })
+
+    ctx.tools.register({
+      name: 'partner.tell',
+      plugin: 'plugin-partners',
+      risk: 'read',
+      available: t => isCoordinatorSpaceSync(t.spaceId),
+      description: '仅限主协调者 Susie 调用：向某个已派发的后台工单（taskSessionId / taskId）追加补充指令或纠偏，原会话自动复用上下文与外部引擎会话句柄续跑一轮（若仍在运行会先平滑中止再续跑）。',
+      parameters: {
+        type: 'object',
+        required: ['instruction'],
+        properties: {
+          taskSessionId: {type: 'string', description: '目标工单的会话 ID（即派单返回的 taskId / sessionId）'},
+          taskId: {type: 'string', description: 'taskSessionId 的别名'},
+          instruction: {type: 'string', description: '要发送给该后台工单的补充指令或纠偏要求'},
+          wait: {type: 'boolean', description: '是否同步等待该轮完成（默认 false，异步返回）'},
+        },
+      },
+      async run(args, t) {
+        await requireCoordinatorCaller(t.spaceId, 'partner_tell')
+        return runTaskTell({
+          taskSessionId: args.taskSessionId,
+          taskId: args.taskId,
+          instruction: args.instruction,
+          wait: args.wait === true,
+        })
+      },
+      summarize: a => `向后台工单 ${a?.taskSessionId || a?.taskId || ''} 追加指令`,
+    })
+
+    ctx.tools.register({
+      name: 'partner.cancel',
+      plugin: 'plugin-partners',
+      risk: 'read',
+      available: t => isCoordinatorSpaceSync(t.spaceId),
+      description: '仅限主协调者 Susie 调用：立即终止某个正在后台执行的伙伴工单，并标记为已取消。',
+      parameters: {
+        type: 'object',
+        properties: {
+          taskSessionId: {type: 'string', description: '要终止的后台工单会话 ID'},
+          taskId: {type: 'string', description: 'taskSessionId 的别名'},
+          runId: {type: 'string', description: '可选，正在运行的 runId'},
+        },
+      },
+      async run(args, t) {
+        await requireCoordinatorCaller(t.spaceId, 'partner_cancel')
+        return runTaskCancel({
+          taskSessionId: args.taskSessionId,
+          taskId: args.taskId,
+          runId: args.runId,
+        })
+      },
+      summarize: a => `终止后台工单 ${a?.taskSessionId || a?.taskId || a?.runId || ''}`,
+    })
+
+    ctx.tools.register({
+      name: 'partner.tasks',
+      plugin: 'plugin-partners',
+      risk: 'read',
+      available: t => isCoordinatorSpaceSync(t.spaceId),
+      description: '仅限主协调者 Susie 调用：列出当前正在运行与近期完成的全部后台工单（含工单 ID、执行伙伴、引擎、状态与摘要），便于跟进或续跑。',
+      parameters: {
+        type: 'object',
+        properties: {
+          status: {type: 'string', enum: ['all', 'running', 'done', 'error', 'cancelled'], description: '按状态筛选（默认 all）'},
+          limit: {type: 'integer', minimum: 1, maximum: 100, description: '最多返回条数（默认 30）'},
+        },
+      },
+      async run(args, t) {
+        await requireCoordinatorCaller(t.spaceId, 'partner_tasks')
+        return runTaskList({status: args.status, limit: args.limit})
+      },
+      summarize: (_a, r) => r ? `查看后台工单列表（运行中 ${r.runningCount} / 共 ${r.total}）` : '查看后台工单列表',
     })
 
     // ---- Panorama Overview (会话全景 / 助手全景) ----
@@ -936,7 +1494,7 @@ export const partnersPlugin = {
             lines.push(
               '',
               '【幕僚长星型调度编制】',
-              '你是团队的协调者，成员之间不私下传话。当作者的一句话包含多项独立工作或需要专业分工时，可调用 `partner_dispatch` 并行派单给以下常驻伙伴：',
+              '你是团队的协调者，成员之间不私下传话。当作者的一句话包含多项独立工作或需要专业分工时，可调用 `partner_dispatch` 非阻塞异步派单给以下常驻伙伴（立即返回工单句柄，不必干等），并用 `partner_tasks` / `partner_tell` / `partner_cancel` 跟进、追问或终止工单：',
               ...team.map(t => `- \`${t.id}\`（${t.name} · ${t.role} · 引擎 ${t.engineId || 'hearth-native'}）`),
             )
           }

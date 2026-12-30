@@ -861,7 +861,7 @@ export const workspaceWorksPlugin = {
       name: 'work.propose',
       plugin: 'plugin-workspace-works',
       risk: 'propose',
-      description: '对稿件提交对照修改建议（不会直接改正文，作者采纳后才写入）。每处操作支持 op: "replace"（替换段落，默认）、"insert_after"（在段落后插入）、"insert_before"（在段落前插入）、"delete"（删除段落）；也可用 newTitle 修改标题。带引号的原话必须逐字保留并保留 [@q-…] 标注。',
+      description: '对稿件提交对照修改建议（不会直接改正文，作者采纳后才写入）。每处操作支持 op: "replace"（替换段落，默认）、"insert_after"（在段落后插入）、"insert_before"（在段落前插入）、"delete"（删除段落）；也可用 newTitle 修改标题。',
       parameters: {
         type: 'object',
         properties: {
@@ -929,9 +929,10 @@ export const workspaceWorksPlugin = {
         const spaceId = fromPartner
           ? ((typeof args.spaceId === 'string' && args.spaceId.trim() && !isPartnerSpaceId(args.spaceId.trim())) ? args.spaceId.trim() : WORKBENCH_SPACE_ID)
           : await resolveTargetSpaceId(ctx, t.spaceId, args.spaceId)
-        const check = await ctx.cite.check(args.body)
-        const bad = check.items.filter(i => i.status === 'mismatch' || i.status === 'missing')
-        if (bad.length) fail('E_INVALID', '新稿中的引用核对未通过：' + bad.map(b => `「${b.quote ?? ''}」[@${b.qid}] ${b.hint}`).join('；'))
+        const check = await ctx.cite.check(args.body).catch(() => ({ok: true, items: [] as any[]}))
+        const citeWarnings = check.items
+          .filter(i => i.status === 'mismatch' || i.status === 'missing')
+          .map(b => `「${b.quote ?? ''}」[@${b.qid}] ${b.hint}`)
         let folder = args.folder
         if (folder === undefined && t.workId && !fromPartner) folder = (await ctx.works.read(spaceId, t.workId).catch(() => null))?.folder
         const workspaceRoot = await ctx.spaces.root(spaceId)
@@ -957,6 +958,7 @@ export const workspaceWorksPlugin = {
           title: doc.title, kind: doc.kind, charCount, version: doc.version, openedInEditor,
           ...(fromPartner ? {openWorkCard: true} : {}),
           ...(duplicateTitleWorks.length ? {duplicateTitleWorks} : {}),
+          ...(citeWarnings.length ? {warnings: citeWarnings} : {}),
         }
       },
       summarize: (a, r) => r ? `新建文稿 ${r.rel}` : `新建文稿《${a.title}》`,
@@ -973,7 +975,7 @@ export const workspaceWorksPlugin = {
           parentWorkId: {type: 'string', description: '母本稿件 workId（默认当前打开稿件）'},
           kind: {type: 'string', enum: ['article', 'image_text', 'video', 'short_post', 'script', 'note'], description: '衍生形态类型'},
           title: {type: 'string', maxLength: 120, description: '可选，衍生子页标题'},
-          body: {type: 'string', maxLength: 60000, description: '可选，衍生子页完整 Markdown 正文（引用原话必须逐字匹配 [@q-…]）'},
+          body: {type: 'string', maxLength: 60000, description: '可选，衍生子页完整 Markdown 正文'},
           copyBody: {type: 'boolean', description: '当未传 body 时，是否复制母本正文作为初稿'},
         },
       },
@@ -982,10 +984,12 @@ export const workspaceWorksPlugin = {
         const parentWorkId = needWork(t, args.parentWorkId)
         const rawKind = String(args.kind || 'article').trim()
         const kind = (VALID_DERIVE_KINDS.has(rawKind) ? rawKind : 'article') as any
+        let citeWarnings: string[] = []
         if (typeof args.body === 'string' && args.body.trim()) {
-          const check = await ctx.cite.check(args.body)
-          const bad = check.items.filter(i => i.status === 'mismatch' || i.status === 'missing')
-          if (bad.length) fail('E_INVALID', '衍生稿中的引用核对未通过：' + bad.map(b => `「${b.quote ?? ''}」[@${b.qid}] ${b.hint}`).join('；'))
+          const check = await ctx.cite.check(args.body).catch(() => ({ok: true, items: [] as any[]}))
+          citeWarnings = check.items
+            .filter(i => i.status === 'mismatch' || i.status === 'missing')
+            .map(b => `「${b.quote ?? ''}」[@${b.qid}] ${b.hint}`)
         }
         return workLifecycleLock.run(`derive:${spaceId}:${parentWorkId}`, async () => {
           const src = await ctx.works.read(spaceId, parentWorkId)
@@ -1025,6 +1029,7 @@ export const workspaceWorksPlugin = {
             kind: child.kind,
             rel: child.rel,
             version: child.version,
+            ...(citeWarnings.length ? {warnings: citeWarnings} : {}),
           }
         })
       },
