@@ -193,6 +193,25 @@ body.mode-gallery-hub #mainArea #gallerySlot {
   position: relative;
 }
 
+#gallerySlot {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+}
+
+/* Shared full-stage container primitives (used by AutomationView inside #gallerySlot) */
+.gWrap { display: flex; flex-direction: column; flex: 1; min-height: 0; height: 100%; }
+.gMain { overflow: auto; min-width: 0; flex: 1; scrollbar-width: thin; container-type: inline-size; }
+.max { width: 100%; max-width: 1280px; margin: 0 auto; padding: 28px clamp(20px, 3.6cqw, 52px) 60px; }
+.gh { display: flex; align-items: center; gap: 12px; margin: 0 0 20px; }
+.gh h1 { font-size: 24px; margin: 0; letter-spacing: -0.025em; line-height: 1.35; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh em { font-size: 12px; color: var(--muted); font-style: normal; flex: none; }
+.gh .add { background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow-pill); flex: none; }
+
 body.mode-partner #gallerySlot {
   display: none !important;
 }

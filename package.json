@@ -1,6 +1,6 @@
 {
   "name": "susie",
-  "version": "1.0.051",
+  "version": "1.0.052",
   "description": "Susie AI-Native Writing Studio (Cross-Platform Electron + Hearth Cordis Kernel + Native Fuel Capture + Built-in Browser)",
   "type": "module",
   "main": "electron/main.mjs",

@@ -32,7 +32,7 @@ export function SettingsAboutTab({
   const [autoReleaseNotes, setAutoReleaseNotes] = useState<boolean>(() => (d.prefs as any)?.showReleaseNotesOnUpgrade !== false)
 
   const st = d.updateState
-  const currentVersion = st?.currentVersion || d.appInfo?.version || '1.0.051'
+  const currentVersion = st?.currentVersion || d.appInfo?.version || '1.0.052'
   const channelLabel = d.appInfo?.channel === 'release' ? '正式版' : '测试通道'
   const hasUpdate = st?.status === 'available' && !!st?.latestVersion
   const isUpToDate = st?.status === 'up-to-date'

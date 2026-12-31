@@ -240,6 +240,11 @@
 #dialog p, #dialog .preview { white-space: pre-wrap; word-break: break-word; max-height: 46vh; overflow: auto; color: var(--muted); line-height: 1.85; -webkit-user-select: text; user-select: text; }
 #dialog input, #dialog textarea { width: 100%; padding: 9px 11px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); margin-bottom: 8px; }
 #dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.topicForm { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.topicForm small, .topicSummary { font-size: 12px; color: var(--muted); }
+.topicChoices { display: flex; flex-wrap: wrap; gap: 6px; max-height: 24vh; overflow: auto; padding: 2px; }
+.topicChoices button { font-size: 12px; background: var(--pale); padding: 6px 10px; border-radius: 7px; }
+.topicChoices button[aria-pressed="true"] { color: var(--point); background: var(--point-soft); }
 
 #toast {
   position: fixed; bottom: 24px; left: 50%; transform: translate(-50%, 6px);

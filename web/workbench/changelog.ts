@@ -22,6 +22,19 @@ export interface ReleaseNoteEntry {
 
 export const CHANGELOG_RELEASES: ReleaseNoteEntry[] = [
   {
+    version: '1.0.052',
+    date: '2026年12月31日',
+    summary: '热修复：补回 P0-1 清理旧版样式表时遗漏迁移的 #gallerySlot 全宽弹性舞台规则，恢复记忆流、数据与自动化页 100% 全画布布局。',
+    sections: [
+      {
+        id: 'gallery-slot-hotfix',
+        emoji: '🛠️',
+        title: '记忆流 / 数据 / 自动化全宽画布修复',
+        body: '将承载记忆流、数据中心与自动化页的主舞台容器 #gallerySlot（flex: 1）及自动化页、文件夹移动弹窗共享样式迁入 app.css 与 overlays.css，彻底消除页面宽度塌缩为左侧单列的问题。',
+      },
+    ],
+  },
+  {
     version: '1.0.051',
     date: '2026年12月31日',
     summary: 'P0-1 架构大瘦身与核心体验加固：清理近万行 V1 僵尸代码、所有捕捉/IM 入口单轨直写记忆流、修复屏幕捕捉支持拍摄本软件窗口，并全面升级断点续传更新器与更新公告排版。',
