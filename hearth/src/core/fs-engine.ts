@@ -56,7 +56,7 @@ export function canonicalizeTarget(absPath: string): string {
     probe = parent
   }
   let base = probe
-  try { base = realpathSync(probe) } catch {}
+  try { base = typeof realpathSync.native === 'function' ? realpathSync.native(probe) : realpathSync(probe) } catch {}
   return tail.length ? join(base, ...tail) : base
 }
 
@@ -286,7 +286,7 @@ export class FsEngine extends Service {
   private mountedRootFor(realTarget: string): string | null {
     for (const root of this.ctx.spaces.mountedRoots()) {
       let realRoot = resolve(root)
-      try { realRoot = realpathSync(root) } catch {}
+      try { realRoot = typeof realpathSync.native === 'function' ? realpathSync.native(root) : realpathSync(root) } catch {}
       const rel = relative(realRoot, realTarget)
       if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) return realRoot
     }

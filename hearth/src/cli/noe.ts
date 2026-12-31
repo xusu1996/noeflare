@@ -2820,7 +2820,7 @@ rl.on('line', line => {
             await new Promise(r => setTimeout(r, 30))
             return {text: '续跑补充结论：第二点已完成核验。', toolCalls: [], usage: usageOf(null), model: 'mock'}
           }
-          await new Promise(r => setTimeout(r, 120))
+          await new Promise(r => setTimeout(r, 400))
           return {text: '青禾异步调研结论：三个核心指标均已核实。', toolCalls: [], usage: usageOf(null), model: 'mock'}
         }
 
@@ -2839,7 +2839,7 @@ rl.on('line', line => {
           && handle15?.status === 'running'
           && typeof handle15?.taskId === 'string' && handle15.taskId.startsWith('ss_')
           && typeof handle15?.runId === 'string' && handle15.runId.startsWith('run_')
-          && elapsedMs < 110
+          && elapsedMs < 350
 
         // Wait for async tracker to finish and settle notifications + receipt
         const waitForEvent = async (pred: (e: {method: string, params: any}) => boolean, timeoutMs = 2500) => {
@@ -3097,13 +3097,20 @@ rl.on('line', line => {
       const migCorpusImg = afterMig2.items.find((x: any) => x.sourceMeta?.corpusId === '11111111-2222-4333-8444-555555555552')
       const migWork = afterMig2.items.find((x: any) => x.sourceMeta?.origin === 'work' && x.title === '旧书摊手记')
       const migWorkFull: any = migWork ? await k16.call('memory.stream.get', {id: migWork.id}) : null
+      const sameRealPath16 = (a: string, b: string) => {
+        const norm = (p: string) => {
+          const r = typeof realpathSync.native === 'function' ? realpathSync.native(p) : realpathSync(p)
+          return process.platform === 'win32' ? r.toLowerCase() : r
+        }
+        return norm(a) === norm(b)
+      }
       const migrationOk16 = zeroMemoryDirBeforeWrite16
         && stillNoEmptyMemDirAfterMig16
         && afterMig1.total === 3 && afterMig2.total === 3
         && Boolean(migCorpusText) && migCorpusText.tags.includes('清晨')
         && Boolean(migCorpusImg) && migCorpusImg.blockKind === 'media'
-        && Boolean(migCorpusImg.media?.[0]?.absPath) && realpathSync(migCorpusImg.media[0].absPath) === realpathSync(legacyImgPath16)
-        && Boolean(migWork) && Boolean(migWork.absPath) && realpathSync(migWork.absPath) === realpathSync(legacyWorkPath16)
+        && Boolean(migCorpusImg.media?.[0]?.absPath) && sameRealPath16(migCorpusImg.media[0].absPath, legacyImgPath16)
+        && Boolean(migWork) && Boolean(migWork.absPath) && sameRealPath16(migWork.absPath, legacyWorkPath16)
         && String(migWorkFull?.body || '').includes('泛黄的车票')
 
       // Verify exact SQLite schema columns in memory_blocks

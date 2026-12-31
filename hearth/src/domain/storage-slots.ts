@@ -55,7 +55,9 @@ function normalizeComparePath(p: string): string {
   const abs = resolve(p)
   let real = abs
   try {
-    if (existsSync(abs)) real = realpathSync(abs)
+    if (existsSync(abs)) {
+      real = typeof realpathSync.native === 'function' ? realpathSync.native(abs) : realpathSync(abs)
+    }
   } catch {}
   const trimmed = real.replace(/[\\/]+$/, '') || real
   return process.platform === 'win32' || process.platform === 'darwin'
@@ -74,7 +76,10 @@ export function isIsolatedTempDir(dirPath: unknown): boolean {
   const rawTmp = tmpdir()
   if (rawTmp) {
     candidates.add(normalizeComparePath(rawTmp))
-    try { candidates.add(normalizeComparePath(realpathSync(rawTmp))) } catch {}
+    try {
+      const nativeTmp = typeof realpathSync.native === 'function' ? realpathSync.native(rawTmp) : realpathSync(rawTmp)
+      candidates.add(normalizeComparePath(nativeTmp))
+    } catch {}
   }
   if (process.platform !== 'win32') {
     candidates.add('/tmp')

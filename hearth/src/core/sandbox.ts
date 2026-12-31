@@ -48,7 +48,7 @@ function sbEscape(p: string): string {
 
 function realOrResolved(p: string): string {
   const abs = resolve(p)
-  try { return realpathSync(abs) } catch { return abs }
+  try { return typeof realpathSync.native === 'function' ? realpathSync.native(abs) : realpathSync(abs) } catch { return abs }
 }
 
 function uniqueRealPaths(paths: string[]): string[] {
