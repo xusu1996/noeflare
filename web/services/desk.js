@@ -1,6 +1,7 @@
 import { createStudio, used, blank } from '../editor.js'
 import { plainText, fromMarkdown } from '../markdown.js'
 import { $, el, action, dialog, toast, report, openMenu, run } from '../ui.js'
+import { fmtShortcut } from '../platform.js'
 import { syncAppThemeCache } from '../splash-themes.js'
 import { normalizeCorpusTags, getCorpusTags } from '../corpus-utils.js'
 import { getWorkMenuItems, getExporters, getEditorTools } from '../workbench/registry.js'
@@ -37,7 +38,7 @@ export function bindHearthBridge(bridge) {
 const bridge = typeof window !== 'undefined' ? window.webkit?.messageHandlers?.noeflare : null
 const native = !!bridge
 const call = async (op, data = {}) => {
-  if (!native) throw Error('请在 NoefLare 桌面应用中运行。')
+  if (!native) throw Error('请在 Susie 桌面应用中运行。')
   const result = await bridge.postMessage({ ...data, op })
   if (op === 'load') return JSON.parse(JSON.stringify(result))
   return result
@@ -704,8 +705,15 @@ function bindEditorControls() {
   })
   action($('#editOptions'), () => {
     studio.flushRaw()
+    const isMd = Boolean($('#md')?.classList.contains('on'))
+    const quickEditRows = [
+      ['撤销', () => studio.undo(), fmtShortcut('⌘Z')],
+      ['重做', () => studio.redo(), fmtShortcut('⇧⌘Z')],
+      [(isMd ? '✓ ' : '') + 'Markdown 源码视图', () => studio.source(!isMd), '</>'],
+      null,
+    ]
     const rows = getEditorTools({ work: getCurrentWork(), anchor: $('#editOptions') })
-    openMenu($('#editOptions'), rows.length ? rows : ['暂无编辑工具'], true)
+    openMenu($('#editOptions'), [...quickEditRows, ...(rows.length ? rows : ['暂无编辑工具'])], true)
   })
 
   // Clicking a cited corpus mark inside the editor reveals & highlights its source card in split view!

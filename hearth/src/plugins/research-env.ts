@@ -305,7 +305,7 @@ export const researchEnvPlugin = {
       name: 'browser.open',
       plugin: 'plugin-research-env',
       risk: 'read',
-      description: '在 NoefLare 右侧内置浏览器打开网页（http/https）或工作区内的本地可视化预览文件（file:// 或相对/绝对路径，支持 .svg / .html / 图片 / .pdf / .json / .txt；SVG 自带背景切换与 2x PNG 导出）。Markdown 文稿由 work_create 自动在编辑器打开，读取请用 work_read。',
+      description: '在 Susie 右侧内置浏览器打开网页（http/https）或工作区内的本地可视化预览文件（file:// 或相对/绝对路径，支持 .svg / .html / 图片 / .pdf / .json / .txt；SVG 自带背景切换与 2x PNG 导出）。Markdown 文稿由 work_create 自动在编辑器打开，读取请用 work_read。',
       parameters: {
         type: 'object',
         required: ['url'],
@@ -680,7 +680,7 @@ export const researchEnvPlugin = {
             const sandboxDenied = !!(confined.confined && error && /Operation not permitted|Permission denied/i.test(rawErr))
 
             const markers: string[] = []
-            if (sandboxDenied) markers.push(`[sandbox: file access denied under ${confined.mode} mode — 已有 Markdown 稿件与 .noeflare 目录受正文硬保护，修改稿件请用 work_propose]`)
+            if (sandboxDenied) markers.push(`[sandbox: file access denied under ${confined.mode} mode — 已有 Markdown 稿件与 .susie 目录受正文硬保护，修改稿件请用 work_propose]`)
             if (timedOut) markers.push(`[timed out after ${timeout}ms]`)
             if (exitCode !== 0) markers.push(`[exit code: ${exitCode}]`)
 

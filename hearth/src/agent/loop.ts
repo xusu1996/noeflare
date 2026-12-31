@@ -405,8 +405,9 @@ export class Agent extends Service {
    */
   async compactSession(spaceId: string, sessionId: string, route?: Route, keepTailTurns = 3) {
     const session = await this.ctx.sessions.read(spaceId, sessionId)
-    const lastComp = [...session.events].reverse().find(e => e.type === 'compaction') as any
-    const afterSeq = lastComp?.uptoSeq || 0
+    const lastBoundary = [...session.events].reverse().find(e => e.type === 'compaction' || e.type === 'topic.break') as any
+    const lastComp = lastBoundary?.type === 'compaction' ? lastBoundary : null
+    const afterSeq = lastBoundary?.uptoSeq || 0
     const activeEvents = session.events.filter(e => e.seq > afterSeq)
     const userEvents = activeEvents.filter(e => e.type === 'user')
     if (userEvents.length <= keepTailTurns) {
@@ -425,7 +426,7 @@ export class Agent extends Service {
       if (e.type === 'user') {
         lines.push(`作者：${truncate(e.text || '', 2400)}`)
       } else if (e.type === 'assistant' && e.text?.trim()) {
-        lines.push(`Noe：${truncate(e.text, 2400)}`)
+        lines.push(`Susie：${truncate(e.text, 2400)}`)
       } else if (e.type === 'tool') {
         const resSnippet = e.ok && e.result ? truncate(JSON.stringify(e.result), 700) : (e.error || '')
         lines.push(`[工具 ${e.name}] ${e.summary || ''} ${resSnippet}`.trim())
@@ -930,8 +931,8 @@ export class Agent extends Service {
 
         // Hydrate multimodal image parts on recent user messages (supports follow-up vision turns!)
         if (profile.vision) {
-          const compIdx = [...events].reverse().find(e => e.type === 'compaction') as any
-          const curAfterSeq = compIdx?.uptoSeq || 0
+          const boundaryIdx = [...events].reverse().find(e => e.type === 'compaction' || e.type === 'topic.break') as any
+          const curAfterSeq = boundaryIdx?.uptoSeq || 0
           const userEvs = events.filter(e => e.seq > curAfterSeq && e.type === 'user')
           const userMsgIndices: number[] = []
           messages.forEach((m, idx) => {
@@ -1162,7 +1163,7 @@ export class Agent extends Service {
       messages: [{role: 'system', content: system}, {role: 'user', content: user}],
       tools: [submitEditsTool],
       temperature: 0.5,
-      reasoningEffort: 'off',
+      reasoningEffort: settings.studioReasoningEffort || 'low',
     })
     let edits: {blockId: string, after: string}[] = []
     let note = ''
@@ -1214,10 +1215,74 @@ export class Agent extends Service {
       messages: [{role: 'system', content: system}, {role: 'user', content: user}],
       temperature: 0.65,
       maxTokens: 2400,
+      reasoningEffort: settings.studioReasoningEffort || 'low',
     })
     const text = String(res.text || '').replace(/^```(?:markdown|md)?\n?/i, '').replace(/\n?```$/i, '').trim()
     if (!text) fail('E_PROVIDER', '没有生成可用内容，请换个说法再试')
     return {text, model: res.model, ...(isTruncatedFinish(res.finishReason) ? {truncated: true} : {})}
+  }
+
+  /**
+   * Precision character-range selection edit inside the studio editor:
+   * acts strictly on `<selected_text>` within surrounding context — supporting both
+   * exact word/phrase rewrites and generative expansion/listing without forcing
+   * whole-paragraph rewrites or brittle block-ID tool matching.
+   */
+  async selectionEdit(input: {
+    spaceId?: string
+    workId?: string
+    title?: string
+    selectedText: string
+    beforeContext?: string
+    afterContext?: string
+    instruction: string
+    route?: Route
+  }) {
+    const instruction = String(input?.instruction || '').trim()
+    const selectedText = String(input?.selectedText || '')
+    if (!instruction) fail('E_INVALID', '请输入改写或续写要求')
+    if (!selectedText.trim()) fail('E_INVALID', '请先选中需要处理的正文内容')
+
+    const settings = await this.ctx.settings.get()
+    const profile = await this.ctx.memory.profile().catch(() => '')
+    const convention = input.spaceId ? await this.ctx.memory.convention(input.spaceId).catch(() => '') : ''
+    const system = [
+      '你是 Susie，正在协助作者对文章中精确选中的片段进行原位改写、润色或扩写。',
+      '规则：',
+      '1. 作者在正文中精确选中了 <selected_text> 标签内的文字，并给出了指令。',
+      '2. 请只输出用于替换 <selected_text> 的最终文本（或 Markdown）。',
+      '3. 如果指令要求对选中词句做局部改写/替换（例如把某个词改成歇后语、换个说法、精简等），请精准保持同等粒度，只输出替换那几个字/那句话的新文本，严禁重复 <before_context> 或 <after_context> 中已有的前后文字。',
+      '4. 如果指令要求基于选中内容展开、续写或罗列清单（例如“罗列十个…”、“展开讲讲”），请直接输出替换/扩写后的完整目标内容片段。',
+      '5. 严禁输出任何寒暄、解释、前言、引号包裹或 ```markdown 代码围栏。',
+      convention ? `<space_convention>\n${convention.slice(0, 3000)}\n</space_convention>` : '',
+      profile ? `<writing_profile>\n${profile.slice(0, 2000)}\n</writing_profile>` : '',
+    ].filter(Boolean).join('\n\n')
+
+    const user = [
+      input.title ? `当前文章标题：《${input.title}》` : '',
+      input.beforeContext ? `<before_context>\n${input.beforeContext.slice(-900)}\n</before_context>` : '',
+      `<selected_text>\n${selectedText}\n</selected_text>`,
+      input.afterContext ? `<after_context>\n${input.afterContext.slice(0, 600)}\n</after_context>` : '',
+      `指令：${instruction}`,
+    ].filter(Boolean).join('\n\n')
+
+    const res = await this.ctx.llm.chat(input.route || {provider: settings.provider, model: settings.model}, {
+      messages: [{role: 'system', content: system}, {role: 'user', content: user}],
+      temperature: 0.55,
+      maxTokens: 2000,
+      reasoningEffort: settings.studioReasoningEffort || 'low',
+    })
+
+    const replacement = String(res.text || '')
+      .replace(/^```(?:markdown|md|text)?\r?\n?/i, '')
+      .replace(/\r?\n?```$/i, '')
+      .trim()
+    if (!replacement) fail('E_PROVIDER', '没有生成可用内容，请换个说法再试')
+    return {
+      replacement,
+      model: res.model,
+      ...(isTruncatedFinish(res.finishReason) ? {truncated: true} : {}),
+    }
   }
 }
 

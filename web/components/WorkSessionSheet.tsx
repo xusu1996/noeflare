@@ -371,13 +371,13 @@ export function WorkSessionSheet({
         }
       }}
       onDragOver={e => {
-        if ([...e.dataTransfer.types].some(t => t === 'application/x-noeflare-corpus-id' || t === 'application/x-noeflare-id' || t === 'Files')) {
+        if ([...e.dataTransfer.types].some(t => t === 'application/x-susie-memory-id' || t === 'application/x-noeflare-corpus-id' || t === 'application/x-noeflare-id' || t === 'Files')) {
           e.preventDefault(); setDragOver(true)
         }
       }}
       onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false) }}
       onDrop={e => {
-        const clipId = e.dataTransfer.getData('application/x-noeflare-corpus-id') || e.dataTransfer.getData('application/x-noeflare-id')
+        const clipId = e.dataTransfer.getData('application/x-susie-memory-id') || e.dataTransfer.getData('application/x-noeflare-corpus-id') || e.dataTransfer.getData('application/x-noeflare-id')
         const clip = d.corpus.find((q: any) => q.id === clipId)
         setDragOver(false)
         if (clip && !working) {

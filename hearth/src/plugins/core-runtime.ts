@@ -134,6 +134,16 @@ export const coreRuntimePlugin = {
       instruction: str(p.instruction, 'instruction'),
       route: p.route,
     }), '正文光标处原地 AI 生成 Markdown')
+    m('agent.selectionEdit', p => ctx.agent.selectionEdit({
+      spaceId: typeof p?.spaceId === 'string' ? p.spaceId : undefined,
+      workId: typeof p?.workId === 'string' ? p.workId : undefined,
+      title: typeof p?.title === 'string' ? p.title : undefined,
+      selectedText: str(p?.selectedText, 'selectedText'),
+      beforeContext: typeof p?.beforeContext === 'string' ? p.beforeContext : undefined,
+      afterContext: typeof p?.afterContext === 'string' ? p.afterContext : undefined,
+      instruction: str(p?.instruction, 'instruction'),
+      route: p?.route,
+    }), '精确字符选区原位改写或扩写')
     m('agent.tools', () => ctx.tools.list(), '列出已挂载的全部工具插件')
 
     // ---- interactions ----
@@ -191,6 +201,7 @@ export const coreRuntimePlugin = {
     })
 
     m('session.images', async p => ctx.sessions.readImageAttachments(str(p.spaceId, 'spaceId'), Array.isArray(p.files) ? p.files : []), '读取历史会话附带的图片预览')
+    m('session.topicBreak', async p => ctx.sessions.insertTopicBreak(str(p.spaceId, 'spaceId'), str(p.sessionId, 'sessionId'), typeof p.label === 'string' ? p.label : undefined), '在连续对话流中插入新起话头分隔线并清空模型工作上下文')
 
     ctx.tools.register({
       name: 'todo.update',

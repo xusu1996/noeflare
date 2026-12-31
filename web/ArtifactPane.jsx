@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, RotateCw, ExternalLink, FolderOpen, Download, Copy, FileText, Image as ImageIcon, Music, Trash2 } from 'lucide-react'
+import { ArrowLeft, RotateCw, ExternalLink, FolderOpen, Download, Copy, FileText, Image as ImageIcon, Music, Trash2, Maximize2, Film } from 'lucide-react'
 import { IconCorpus, IconNoeSpark } from './AppIcon.jsx'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
 import { dialog, run, toast } from './ui.js'
 import { fileManagerName } from './platform.js'
 import { registerActiveArtifactReader } from './workbench/store.js'
+import { openImageLightbox, openMediaLightbox } from './ImageLightbox.jsx'
 
 const TEXT_EXT_RE = /\.(md|markdown|txt|json|csv|tsv|xml|ya?ml|toml|ini|conf|log|srt|vtt|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|swift|c|cpp|h|hpp|sh|zsh|bash|sql|env|gitignore)$/i
 
@@ -136,15 +137,25 @@ function SingleArtifactTab({ tab, isActive, onBack }) {
     )
   }
 
-  function handleInsertImage() {
-    window.dispatchEvent(new CustomEvent('editor-insert-image', { detail: { fileUrl: mediaUrl, name: baseName } }))
-    toast('已插入当前文章')
+  function handleInsertMedia() {
+    window.dispatchEvent(new CustomEvent('editor-insert-image', {
+      detail: { fileUrl: mediaUrl, name: baseName, mediaKind: kind === 'video' ? 'video' : 'image' }
+    }))
+  }
+
+  function handleOpenLightbox() {
+    if (!mediaUrl) return
+    if (kind === 'svg' || kind === 'image') {
+      openImageLightbox([{ url: mediaUrl, name: fileName, source: tab.localPath }], 0)
+    } else if (kind === 'video') {
+      openMediaLightbox([{ kind: 'video', url: mediaUrl, name: fileName, localPath: tab.localPath }], 0)
+    }
   }
 
   async function handleSaveCorpus() {
     if (!textContent) return
     const ok = await d.add(textContent.slice(0, 2000), '', { source: fileName, sourceType: 'file' })
-    toast(ok ? '已收入语料库' : '语料库中已有相似内容')
+    toast(ok ? '已存入记忆流' : '记忆流中已有相似内容')
   }
 
   function handleAskNoe() {
@@ -184,7 +195,7 @@ function SingleArtifactTab({ tab, isActive, onBack }) {
           </button>
         )}
         <span className="nf-art-path" title={tab.localPath}>
-          {kind === 'svg' || kind === 'image' ? <ImageIcon size={13} /> : kind === 'audio' ? <Music size={13} /> : <FileText size={13} />}
+          {kind === 'svg' || kind === 'image' ? <ImageIcon size={13} /> : kind === 'video' ? <Film size={13} /> : kind === 'audio' ? <Music size={13} /> : <FileText size={13} />}
           <span>{tab.localPath}</span>
         </span>
 
@@ -200,8 +211,22 @@ function SingleArtifactTab({ tab, isActive, onBack }) {
                 >{label}</button>
               ))}
             </div>
-            <button type="button" className="nf-art-btn" onClick={handleInsertImage} title="将图片插入当前文章">
+            <button type="button" className="nf-art-btn" onClick={handleInsertMedia} title="将图片插入当前文章">
               <span>插入文章</span>
+            </button>
+            <button type="button" className="nf-icon-btn" onClick={handleOpenLightbox} title="全屏灯箱放大查看">
+              <Maximize2 size={13.5} />
+            </button>
+          </>
+        )}
+
+        {kind === 'video' && (
+          <>
+            <button type="button" className="nf-art-btn" onClick={handleInsertMedia} title="将视频插入当前文章">
+              <span>插入文章</span>
+            </button>
+            <button type="button" className="nf-icon-btn" onClick={handleOpenLightbox} title="全屏灯箱播放">
+              <Maximize2 size={13.5} />
             </button>
           </>
         )}
@@ -219,8 +244,8 @@ function SingleArtifactTab({ tab, isActive, onBack }) {
 
         {kind === 'text' && textState === 'ok' && (
           <>
-            <button type="button" className="nf-art-btn" onClick={handleSaveCorpus} title="将前 2000 字收入语料库">
-              <IconCorpus size={12} /><span>存语料</span>
+            <button type="button" className="nf-art-btn" onClick={handleSaveCorpus} title="将前 2000 字存入记忆流">
+              <IconCorpus size={12} /><span>存记忆</span>
             </button>
             <button type="button" className="nf-art-btn" onClick={handleCopyText}>
               <Copy size={12} /><span>复制</span>
@@ -254,6 +279,8 @@ function SingleArtifactTab({ tab, isActive, onBack }) {
               src={mediaUrl}
               alt={fileName}
               className="nf-art-img"
+              title="点击放大全屏预览"
+              onClick={handleOpenLightbox}
               onLoad={e => {
                 const el = e.currentTarget
                 setNatSize({ w: el.naturalWidth || 0, h: el.naturalHeight || 0 })

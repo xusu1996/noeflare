@@ -3,7 +3,7 @@ import * as Popover from '@radix-ui/react-popover'
 import {
   Plus, GitFork, ArrowUp, X, Square,
   ArrowDown, Quote, RotateCcw, Paperclip,
-  PanelLeft, PanelRight, Globe, Network, MessageSquare, Cpu, ChevronDown, FolderOpen, FolderInput, FileText, Search, Check, ExternalLink
+  PanelLeft, PanelRight, Globe, Network, MessageSquare, Cpu, ChevronDown, FolderOpen, FolderInput, FileText, Search, Check, ExternalLink, Ellipsis, Sparkles, SlidersHorizontal
 } from 'lucide-react'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
@@ -21,7 +21,7 @@ import { SeasonalBackdrop, SeasonalComposerDecoration, resolveActiveSeason } fro
 import { isStudioWorkCard } from './workbench/action-cards.js'
 import {
   store, subscribe, readVersion, update, signal, rpc, settings, newDraft,
-  group, record, load, list, busy, attach,
+  group, record, load, list, busy, attach, setFocusedPartnerTaskId,
   attachWebPage, send, cancel, resumeRun, recover, connect, describeError
 } from './noe-store.js'
 
@@ -203,7 +203,13 @@ function DispatchProgressCard({ item, receipt, onOpenSwarmPanel }) {
             gap: 4,
             flex: 'none',
           }}
-          onClick={() => onOpenSwarmPanel?.()}
+          onClick={() => {
+            if (taskId) {
+              setFocusedPartnerTaskId(taskId)
+              window.dispatchEvent(new CustomEvent('nf-focus-partner-task', { detail: { taskId } }))
+            }
+            onOpenSwarmPanel?.()
+          }}
         >
           <span>查看现场</span>
           <ExternalLink size={10.5} />
@@ -424,17 +430,6 @@ function WorkspacePicker({ sessionMeta, spaceId, sessionId, disabled }) {
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>
-
-      <button
-        type="button"
-        className="nf-sandbox-pill"
-        disabled={disabled}
-        title="选择本机已有项目目录（自动识别 .git / AGENTS.md / CLAUDE.md）并挂载为当前对话工作区"
-        onClick={handleImportProject}
-      >
-        <FolderInput size={12.5} />
-        <span>导入项目目录</span>
-      </button>
     </div>
   )
 }
@@ -462,6 +457,7 @@ export function NoeCenter({
   partnerId = 'noe',
   sessionId = '',
   onSelectPartnerSession,
+  onOpenRoster,
   isActiveView = true,
   partnerPanelOpen = false,
   partnerTabCount = 0,
@@ -473,6 +469,8 @@ export function NoeCenter({
   const [err, setErr] = useState('')
   const [issue, setIssue] = useState('')
   const [dragOver, setDragOver] = useState(false)
+  const [partnerSheetOpen, setPartnerSheetOpen] = useState(false)
+  const [visibleBlockLimit, setVisibleBlockLimit] = useState(60)
   const [liveSkills, setLiveSkills] = useState([])
   const [mcpResources, setMcpResources] = useState([])
   const [mcpPrompts, setMcpPrompts] = useState([])
@@ -537,6 +535,7 @@ export function NoeCenter({
   }, [connected, spaceId])
 
   useEffect(() => {
+    setVisibleBlockLimit(60)
     const gen = ++loadGen.current
     if (!connected || !spaceId) return
     setErr('')
@@ -828,7 +827,7 @@ export function NoeCenter({
   }
 
   function onDrop(e) {
-    const clipId = e.dataTransfer.getData('application/x-noeflare-corpus-id') || e.dataTransfer.getData('application/x-noeflare-id')
+    const clipId = e.dataTransfer.getData('application/x-susie-memory-id') || e.dataTransfer.getData('application/x-noeflare-corpus-id') || e.dataTransfer.getData('application/x-noeflare-id')
     const clip = d.corpus.find(q => q.id === clipId)
     setDragOver(false)
     if (clip && !working) {
@@ -849,29 +848,55 @@ export function NoeCenter({
     else signal('open-swarm-dock')
   }
 
-  const showHeaderIdentity = !sidebarOpen
-  const showHeaderTopic = !isCenteredHome
-  const headerTopicTitle = sessionMeta?.title || `与 ${partner.name} 对话`
+  const handleInsertTopicBreak = () => {
+    run(async () => {
+      if (!spaceId || !activeSessionId || working) return
+      const res = await rpc('session.topicBreak', { spaceId, sessionId: activeSessionId })
+      if (r) await load(r)
+      setPartnerSheetOpen(false)
+      if (res?.added) {
+        toast('已新起话头，开启清爽上下文')
+      } else {
+        toast('当前已是最新分段')
+      }
+      focusInput()
+    })
+  }
+
+  const isMountedWorkspace = sessionMeta?.workspaceMode === 'mounted' && !!sessionMeta?.mountedPath
+  const mountedShortDir = isMountedWorkspace
+    ? String(sessionMeta.mountedPath).replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || ''
+    : ''
+  const effEngine = draft?.engineId || sessionMeta?.engineId || partner?.engineId || 'hearth-native'
+  const legacySessions = cachedPartnerSessions.filter(s => s && !s.archived && s.kind !== 'task_run')
+  const canInsertTopicBreak = !isCenteredHome && !working && events.length > 0 && events[events.length - 1]?.type !== 'topic.break'
 
   const chatHeaderJSX = (
     <header className="nf-pane-head nf-chat-head is-solo" aria-label="伙伴交流顶栏">
       {!sidebarOpen && (
-        <button type="button" className="nf-icon-btn" title={`展开侧边栏 (${fmtShortcut('⌘\\')})`} onClick={onToggleSidebar}>
+        <button type="button" className="nf-icon-btn" title={`展开通讯录 (${fmtShortcut('⌘\\')})`} onClick={onToggleSidebar}>
           <PanelLeft size={16} />
         </button>
       )}
-      {showHeaderIdentity && (
-        <>
-          <span className={'nf-partner-head-avatar' + (isFullAvatar ? ' is-full' : '')}>
-            <PartnerAvatar avatar={partner.avatar || 'core'} name={partner.name} size={isFullAvatar ? 22 : 18} interactive={false} />
-          </span>
-          <span className="nf-chat-title-text nf-chat-title-static">{partner.name}</span>
-        </>
-      )}
-      {showHeaderTopic && (
-        <span className="nf-chat-title-text nf-chat-title-static" style={showHeaderIdentity ? { color: 'var(--muted)', fontWeight: 400 } : undefined}>
-          {showHeaderIdentity ? `· ${headerTopicTitle}` : headerTopicTitle}
+      <span className={'nf-partner-head-avatar' + (isFullAvatar ? ' is-full' : '')}>
+        <PartnerAvatar avatar={partner.avatar || 'core'} name={partner.name} size={isFullAvatar ? 24 : 20} interactive={false} />
+      </span>
+      <span className="nf-chat-title-text nf-chat-title-static">{partner.name}</span>
+      {partner.role && (
+        <span className="nf-chat-head-role" title={partner.role}>
+          {partner.role}
         </span>
+      )}
+      {mountedShortDir && (
+        <button
+          type="button"
+          className="nf-chat-head-ws"
+          title={`当前绑定目录：${sessionMeta.mountedPath}（点击调整）`}
+          onClick={() => setPartnerSheetOpen(true)}
+        >
+          <FolderOpen size={11.5} />
+          <span>{mountedShortDir}</span>
+        </button>
       )}
       <span className="nf-spacer" />
       {hasSwarmActivity && (
@@ -889,6 +914,114 @@ export function NoeCenter({
           {swarmState?.tasks?.length > 0 && <em>{swarmState.tasks.length}</em>}
         </button>
       )}
+
+      <Popover.Root open={partnerSheetOpen} onOpenChange={setPartnerSheetOpen}>
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            className={'nf-icon-btn' + (partnerSheetOpen ? ' on' : '')}
+            title="伙伴名片与会话配置（模型、权限、工作目录、新起话头）"
+            aria-label="伙伴名片与会话配置"
+          >
+            <Ellipsis size={16} />
+          </button>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content side="bottom" align="end" sideOffset={8} className="nf-partner-sheet-pop">
+            <div className="nf-partner-sheet-id">
+              <PartnerAvatar avatar={partner.avatar || 'core'} name={partner.name} size={36} interactive={false} />
+              <div className="nf-partner-sheet-meta">
+                <strong>{partner.name}</strong>
+                <span>{partner.role || '创作伙伴'}</span>
+              </div>
+              {onOpenRoster && (
+                <button
+                  type="button"
+                  className="nf-btn-soft"
+                  style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
+                  onClick={() => {
+                    setPartnerSheetOpen(false)
+                    onOpenRoster()
+                  }}
+                >
+                  <SlidersHorizontal size={11.5} />
+                  <span>管理</span>
+                </button>
+              )}
+            </div>
+
+            <div className="nf-partner-sheet-sep" />
+
+            <div className="nf-partner-sheet-row">
+              <span className="nf-partner-sheet-label">模型与思考</span>
+              <div className="nf-partner-sheet-ctrl">
+                {effEngine === 'hearth-native' ? (
+                  <ModelPicker draft={draft} showEffort disabled={working} />
+                ) : (
+                  <span className="nf-ext-engine-tag" title={`当前伙伴由外置引擎 ${ENGINE_SHORT_NAMES[effEngine] || effEngine} 驱动`}>
+                    <Cpu size={12.5} />
+                    <span>{ENGINE_SHORT_NAMES[effEngine] || effEngine}</span>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="nf-partner-sheet-row">
+              <span className="nf-partner-sheet-label">执行权限</span>
+              <div className="nf-partner-sheet-ctrl">
+                <PolicyPicker disabled={working} />
+              </div>
+            </div>
+
+            <div className="nf-partner-sheet-row">
+              <span className="nf-partner-sheet-label">工作目录</span>
+              <div className="nf-partner-sheet-ctrl">
+                <WorkspacePicker
+                  sessionMeta={sessionMeta}
+                  spaceId={spaceId}
+                  sessionId={activeSessionId}
+                  disabled={working}
+                />
+              </div>
+            </div>
+
+            {canInsertTopicBreak && (
+              <>
+                <div className="nf-partner-sheet-sep" />
+                <button type="button" className="nf-partner-sheet-act" onClick={handleInsertTopicBreak}>
+                  <Sparkles size={13} />
+                  <span>新起话头（插入分段线并清空上下文）</span>
+                </button>
+              </>
+            )}
+
+            {legacySessions.length > 1 && (
+              <>
+                <div className="nf-partner-sheet-sep" />
+                <div className="nf-partner-sheet-sec-label">历史独立话题（{legacySessions.length}）</div>
+                <div className="nf-partner-sheet-topics">
+                  {legacySessions.slice(0, 6).map(s => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className={'nf-partner-sheet-topic' + (s.id === activeSessionId ? ' active' : '')}
+                      onClick={() => {
+                        setPartnerSheetOpen(false)
+                        onSelectPartnerSession?.(partner.id, s.id)
+                      }}
+                    >
+                      <MessageSquare size={12} />
+                      <span>{s.title || '历史对话'}</span>
+                      {s.id === activeSessionId && <Check size={12} style={{ color: 'var(--point)', marginLeft: 'auto', flex: 'none' }} />}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+
       <button
         type="button"
         className={'nf-icon-btn nf-panel-toggle' + (partnerPanelOpen ? ' on' : '')}
@@ -932,14 +1065,6 @@ export function NoeCenter({
           </span>
         </button>
       )}
-      <div className="nf-composer-top-strip">
-        <WorkspacePicker
-          sessionMeta={sessionMeta}
-          spaceId={spaceId}
-          sessionId={activeSessionId}
-          disabled={working}
-        />
-      </div>
       <div className={'nf-composer-box' + (composerPulse ? ' is-pulse' : '') + (seasonalEnabled && isCenteredHome ? ' has-seasonal' : '')}>
         {isCenteredHome && <SeasonalComposerDecoration enabled={seasonalEnabled} season={activeSeason} />}
         {!connected && (
@@ -1006,20 +1131,18 @@ export function NoeCenter({
         <div className="nf-composer-bar">
           <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={e => { addImageFiles(e.target.files).catch(report); e.target.value = '' }} />
           <Btn icon={Plus} label="附加记忆、图片或网页 (@)" on={openAttachMenu} disabled={working} />
-          <PolicyPicker disabled={working} />
           <i style={{ flex: 1 }} />
-          {(() => {
-            const effEngine = draft?.engineId || sessionMeta?.engineId || partner?.engineId || 'hearth-native'
-            if (effEngine === 'hearth-native') {
-              return <ModelPicker draft={draft} showEffort disabled={working} />
-            }
-            return (
-              <span className="nf-ext-engine-tag" title={`当前伙伴由外置引擎 ${ENGINE_SHORT_NAMES[effEngine] || effEngine} 驱动`}>
-                <Cpu size={12.5} />
-                <span>{ENGINE_SHORT_NAMES[effEngine] || effEngine}</span>
-              </span>
-            )
-          })()}
+          {canInsertTopicBreak && (
+            <button
+              type="button"
+              className="nf-composer-topic-btn"
+              title="插入分段线并开启全新上下文（上方聊天记录照常保留可翻阅）"
+              onClick={handleInsertTopicBreak}
+            >
+              <Sparkles size={12} />
+              <span>新起话头</span>
+            </button>
+          )}
           {working
             ? <Btn icon={Square} label="停止" cls="noe-send" disabled={!r?.runId} on={() => cancel(r)} />
             : <Btn icon={ArrowUp} label="发送" cls="noe-send" disabled={!ready} on={submit} />
@@ -1033,7 +1156,7 @@ export function NoeCenter({
     <div
       className={'nf-center-pane noe-ui' + (isCenteredHome ? ' is-home' : '') + (dragOver ? ' drag-over' : '')}
       onDragOver={e => {
-        if ([...e.dataTransfer.types].some(t => t === 'application/x-noeflare-corpus-id' || t === 'application/x-noeflare-id' || t === 'Files')) {
+        if ([...e.dataTransfer.types].some(t => t === 'application/x-susie-memory-id' || t === 'application/x-noeflare-corpus-id' || t === 'application/x-noeflare-id' || t === 'Files')) {
           e.preventDefault(); setDragOver(true)
         }
       }}
@@ -1115,11 +1238,49 @@ export function NoeCenter({
                 {(() => {
                   const lastBlock = groupedBlocks.length ? groupedBlocks[groupedBlocks.length - 1] : null
                   const mergeLiveTrace = !!(r?.runId && lastBlock?.kind === 'trace')
-                  const renderedBlocks = mergeLiveTrace ? groupedBlocks.slice(0, -1) : groupedBlocks
+                  const allRenderedBlocks = mergeLiveTrace ? groupedBlocks.slice(0, -1) : groupedBlocks
+                  const hiddenOlderCount = Math.max(0, allRenderedBlocks.length - visibleBlockLimit)
+                  const renderedBlocks = hiddenOlderCount > 0 ? allRenderedBlocks.slice(-visibleBlockLimit) : allRenderedBlocks
                   const liveTraceSteps = mergeLiveTrace ? lastBlock.steps : []
                   return (
                     <>
+                      {hiddenOlderCount > 0 && (
+                        <div className="nf-chat-load-older-wrap">
+                          <button
+                            type="button"
+                            className="nf-chat-load-older nf-lg-capsule"
+                            onClick={() => {
+                              const scroller = logRef.current
+                              const prevHeight = scroller ? scroller.scrollHeight : 0
+                              const prevTop = scroller ? scroller.scrollTop : 0
+                              setVisibleBlockLimit(v => v + 60)
+                              requestAnimationFrame(() => {
+                                if (scroller) {
+                                  scroller.scrollTop = prevTop + (scroller.scrollHeight - prevHeight)
+                                }
+                              })
+                            }}
+                          >
+                            加载更早的对话记录（还有 {hiddenOlderCount} 条）
+                          </button>
+                        </div>
+                      )}
                       {renderedBlocks.map(b => {
+                        if (b.kind === 'topic_break') {
+                          const clock = b.ev?.ts
+                            ? new Date(b.ev.ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+                            : ''
+                          return (
+                            <div
+                              key={b.key}
+                              className="nf-topic-break-line"
+                              role="separator"
+                              title="此线以上的历史记录仅供翻阅，不再带入当前上下文"
+                            >
+                              <span>{b.ev?.label || '新起话头'}{clock ? ` · ${clock}` : ''}</span>
+                            </div>
+                          )
+                        }
                         if (b.kind === 'compaction') {
                           return (
                             <details key={b.key} className="noe-step">

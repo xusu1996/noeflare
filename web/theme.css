@@ -75,6 +75,32 @@
   --shadow-pop: 0 16px 42px rgba(21, 26, 50, 0.14), 0 2px 8px rgba(21, 26, 50, 0.06);
   --shadow-pill: 0 2px 12px rgba(21, 26, 50, 0.055), 0 1px 2px rgba(21, 26, 50, 0.035);
 
+  /* ── Liquid Glass Capsules & Floating Surfaces ────────────────────────── */
+  --lg-bg: rgba(255, 255, 255, 0.72);
+  --lg-bg-strong: rgba(255, 255, 255, 0.86);
+  --lg-border: rgba(255, 255, 255, 0.78);
+  --lg-ring: rgba(33, 33, 31, 0.075);
+  --lg-highlight: rgba(255, 255, 255, 0.92);
+  --lg-shadow: 0 4px 16px rgba(20, 20, 18, 0.06), 0 1px 2px rgba(20, 20, 18, 0.04);
+  --lg-shadow-float: 0 12px 34px rgba(20, 20, 18, 0.10), 0 2px 6px rgba(20, 20, 18, 0.045);
+  --lg-blur: blur(22px) saturate(180%);
+
+  /* ── Liquid Glass Interactive Controls (Buttons, Pills, Segmented) ────── */
+  --lg-btn-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(246, 247, 249, 0.74) 100%);
+  --lg-btn-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(242, 243, 246, 0.88) 100%);
+  --lg-btn-border: rgba(20, 22, 28, 0.095);
+  --lg-btn-shadow: 0 1px 2px rgba(16, 20, 28, 0.055), 0 4px 12px rgba(16, 20, 28, 0.035), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --lg-btn-shadow-hover: 0 2px 5px rgba(16, 20, 28, 0.085), 0 8px 18px rgba(16, 20, 28, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+
+  /* ── WeType-Grade Porcelain Surface Hierarchy ─────────────────────────── */
+  --wt-well-bg: #f5f6f7;
+  --wt-card-bg: #ffffff;
+  --wt-stage-bg: #f2f3f5;
+  --wt-card-shadow: 0 1px 3px rgba(16, 20, 28, 0.035), 0 6px 20px rgba(16, 20, 28, 0.025);
+  --wt-key-bg: #ffffff;
+  --wt-key-shadow: 0 1px 1.5px rgba(16, 20, 28, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --wt-accent-ring: color-mix(in srgb, var(--point) 72%, transparent);
+
   /* ── Motion ───────────────────────────────────────────────────────────── */
   --dur-fast: .14s;
   --dur-base: .18s;
@@ -141,6 +167,32 @@
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28);
   --shadow-lift: 0 8px 22px rgba(0, 0, 0, 0.42);
   --shadow-pop: 0 16px 48px #0008;
+
+  /* ── Liquid Glass Capsules & Floating Surfaces ────────────────────────── */
+  --lg-bg: rgba(42, 40, 36, 0.72);
+  --lg-bg-strong: rgba(46, 44, 39, 0.86);
+  --lg-border: rgba(255, 255, 255, 0.12);
+  --lg-ring: rgba(255, 255, 255, 0.09);
+  --lg-highlight: rgba(255, 255, 255, 0.08);
+  --lg-shadow: 0 6px 18px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.24);
+  --lg-shadow-float: 0 14px 38px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.32);
+  --lg-blur: blur(22px) saturate(170%);
+
+  /* ── Liquid Glass Interactive Controls (Dark) ─────────────────────────── */
+  --lg-btn-bg: linear-gradient(180deg, rgba(58, 56, 51, 0.80) 0%, rgba(42, 40, 36, 0.70) 100%);
+  --lg-btn-hover: linear-gradient(180deg, rgba(70, 68, 62, 0.90) 0%, rgba(50, 48, 43, 0.80) 100%);
+  --lg-btn-border: rgba(255, 255, 255, 0.12);
+  --lg-btn-shadow: 0 2px 6px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  --lg-btn-shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+
+  /* ── WeType-Grade Porcelain Surface Hierarchy (Dark) ──────────────────── */
+  --wt-well-bg: #181715;
+  --wt-card-bg: #23221f;
+  --wt-stage-bg: #1b1a17;
+  --wt-card-shadow: 0 2px 10px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --wt-key-bg: #2e2c28;
+  --wt-key-shadow: 0 1px 2px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --wt-accent-ring: color-mix(in srgb, var(--point) 82%, transparent);
 }
 
 /* ── Backward-Compatible Legacy Aliases (resolve per active theme) ──────── */

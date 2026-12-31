@@ -22,101 +22,206 @@ body.nf-mem-dragging * {
   border: 0;
 }
 
-/* ── Left Tag Navigation ─────────────────────────────────────────────────── */
-.nf-mem-nav-list {
-  gap: 3px;
-}
-
-.nf-mem-nav-item {
-  width: 100%;
-  justify-content: flex-start;
-}
-
-.nf-mem-nav-label {
+/* ── Full-Canvas MyMind Stage (no secondary sidebar, no bordered topbar) ─── */
+.nf-mem-hub.is-full-canvas {
+  display: flex;
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-height: 0;
 }
 
-.nf-mem-nav-count {
-  font-size: 11.5px;
-  color: var(--faint);
-  font-variant-numeric: tabular-nums;
-  flex: none;
-}
-
-.nf-mem-nav-item.active .nf-mem-nav-count {
-  color: var(--point);
-}
-
-.nf-mem-nav-sec-label {
-  padding: 14px 10px 4px;
-  font-size: 11px;
-  font-weight: var(--fw-medium);
-  letter-spacing: 0.04em;
-  color: var(--faint);
-  text-transform: uppercase;
-}
-
-.nf-mem-nav-empty {
-  padding: 8px 10px;
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--faint);
-}
-
-.nf-mem-nav-empty code {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: var(--bg-hover);
-  color: var(--muted);
-}
-
-/* ── Main Stage (inherits --bg-canvas from .nf-hub-sheet) ────────────────── */
 .nf-mem-stage {
   position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
-.nf-mem-topbar {
-  flex: none;
+/* Pure white L2 primary canvas per DESIGN.md; floating specimen cards lift via ambient shadow */
+.nf-mem-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  background: var(--bg-canvas);
+}
+
+/* MyMind-style scroll-triggered Liquid Glass floating search capsule */
+.nf-mem-floating-pill {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  z-index: 24;
+  width: min(560px, calc(100% - 48px));
+  height: 46px;
+  padding: 0 16px 0 22px;
+  border-radius: 999px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 10px;
+  background: var(--lg-bg-strong);
+  backdrop-filter: var(--lg-blur);
+  -webkit-backdrop-filter: var(--lg-blur);
+  border: 1px solid var(--lg-border);
+  box-shadow: var(--lg-shadow-float), inset 0 1px 0 var(--lg-highlight), 0 0 0 1px var(--lg-ring);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -10px) scale(0.985);
+  transition: opacity 200ms var(--ease-settle), transform 220ms var(--ease-settle);
+}
+
+.nf-mem-floating-pill.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0) scale(1);
+}
+
+.nf-mem-floating-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: Georgia, "Songti SC", "STSong", "Noto Serif SC", var(--font-sans);
+  font-style: italic;
+  font-size: 18px;
+  line-height: 1.3;
+  caret-color: var(--point);
+}
+
+.nf-mem-floating-input::placeholder {
+  color: color-mix(in srgb, var(--faint) 82%, transparent);
+}
+
+.nf-mem-floating-clear {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.nf-mem-floating-clear:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
+.nf-mem-canvas-inner {
+  width: 100%;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 20px 34px 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* ── MyMind Hero Header: Frameless Italic Search + Top-Right Tabs ────────── */
+.nf-mem-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line-soft) 72%, transparent);
+}
+
+.nf-mem-hero-nav {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 28px;
+}
+
+.nf-mem-hero-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.nf-mem-hero-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 2px;
+  font-size: 13.5px;
+  font-weight: var(--fw-regular);
+  color: var(--muted);
+  transition: color var(--dur-fast) ease;
+}
+
+.nf-mem-hero-tab:hover {
+  color: var(--ink);
+}
+
+.nf-mem-hero-tab.is-active {
+  color: var(--ink);
+  font-weight: var(--fw-medium);
+}
+
+.nf-mem-hero-tab.is-active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--point);
+}
+
+.nf-mem-hero-search-row {
+  display: flex;
+  align-items: center;
   gap: 14px;
-  padding: 14px 24px 12px;
-  border-bottom: 1px solid var(--line-soft);
-}
-
-.nf-mem-topbar-left {
-  display: flex;
-  align-items: center;
-  gap: 9px;
   min-width: 0;
 }
 
-.nf-mem-heading {
-  margin: 0;
-  font-size: 15.5px;
-  font-weight: var(--fw-semibold);
-  letter-spacing: -0.015em;
+.nf-mem-hero-search {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  padding: 4px 0 8px;
   color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-family: Georgia, "Songti SC", "STSong", "Noto Serif SC", var(--font-sans);
+  font-style: italic;
+  font-weight: 400;
+  font-size: clamp(28px, 3.4vw, 42px);
+  line-height: 1.24;
+  letter-spacing: -0.02em;
+  caret-color: var(--point);
+}
+
+.nf-mem-hero-search::placeholder {
+  color: color-mix(in srgb, var(--faint) 72%, transparent);
+}
+
+.nf-mem-hero-active-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
 }
 
 .nf-mem-filter-clear {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  height: 23px;
-  padding: 0 8px;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--point);
   background: var(--point-soft);
   border: 1px solid var(--point-border);
@@ -127,126 +232,253 @@ body.nf-mem-dragging * {
   background: color-mix(in srgb, var(--point) 18%, transparent);
 }
 
-.nf-mem-topbar-count {
-  font-size: 12px;
+.nf-mem-hero-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: var(--muted);
+  background: var(--bg-overlay);
+  box-shadow: var(--shadow-card);
+  transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+
+.nf-mem-hero-clear-btn:hover {
+  color: var(--ink);
+  background: var(--bg-hover);
+}
+
+/* Tag filter popover */
+.nf-mem-tag-pop {
+  z-index: 460;
+  width: 224px;
+  max-height: 300px;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-overlay) 96%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-pop);
+}
+
+.nf-mem-tag-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 8px;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+.nf-mem-tag-pop-clear {
+  font-size: 11.5px;
+  color: var(--point);
+}
+
+.nf-mem-tag-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+}
+
+.nf-mem-tag-pop-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--ink);
+  text-align: left;
+  transition: background-color var(--dur-fast) ease;
+}
+
+.nf-mem-tag-pop-item:hover {
+  background: var(--bg-hover);
+}
+
+.nf-mem-tag-pop-item.is-active {
+  background: var(--point-soft);
+  color: var(--point);
+  font-weight: var(--fw-medium);
+}
+
+.nf-mem-tag-pop-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nf-mem-tag-pop-cnt {
+  font-size: 11px;
   color: var(--faint);
   font-variant-numeric: tabular-nums;
 }
 
-.nf-mem-search-box {
-  position: relative;
+/* ── Slot #0 MyMind Quick Note Card + FLIP Spring Expansion ──────────────── */
+.nf-mem-quick-idle {
+  min-height: 178px;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 20px 22px;
+  cursor: text;
+}
+
+.nf-mem-quick-idle.is-placeholder-hidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.nf-mem-quick-idle.is-file-drop,
+.nf-mem-quick-expanded.is-file-drop {
+  outline: 2px dashed var(--point);
+  outline-offset: -3px;
+}
+
+.nf-mem-quick-eyebrow {
+  font-size: 12px;
+  font-weight: var(--fw-medium);
+  color: var(--point);
+  letter-spacing: 0.01em;
+}
+
+.nf-mem-quick-placeholder {
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--faint);
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.nf-mem-quick-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+}
+
+.nf-mem-quick-backdrop {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg-shell) 54%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  animation: nfMemFadeIn 220ms ease forwards;
+}
+
+.nf-mem-quick-overlay.is-closing .nf-mem-quick-backdrop {
+  animation: nfMemFadeOut 190ms ease forwards;
+}
+
+@keyframes nfMemFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes nfMemFadeOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+.nf-mem-quick-expanded {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  min-height: 390px;
+  border-radius: 18px;
+  background: var(--bg-overlay);
+  border: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+
+.nf-mem-quick-exp-head {
   display: flex;
   align-items: center;
-  width: min(290px, 42vw);
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 9px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--line-soft);
-  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
-}
-
-.nf-mem-search-box:focus-within {
-  background: var(--bg-canvas);
-  border-color: var(--point-border);
-}
-
-.nf-mem-search-ico {
+  justify-content: space-between;
+  padding: 18px 20px 8px 24px;
   flex: none;
-  color: var(--faint);
-  margin-right: 7px;
 }
 
-.nf-mem-search-input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--ink);
-  font: 12.5px var(--font-sans);
+.nf-mem-quick-exp-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.nf-mem-search-input::placeholder {
-  color: var(--faint);
+.nf-mem-quick-orb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: conic-gradient(from 40deg, var(--point), var(--warn-fg), var(--ok-fg), var(--point));
+  -webkit-mask: radial-gradient(farthest-side, transparent 54%, #000 56%);
+  mask: radial-gradient(farthest-side, transparent 54%, #000 56%);
+  opacity: 0.78;
 }
 
-.nf-mem-search-clear {
+.nf-mem-quick-close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  color: var(--muted);
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  color: var(--faint);
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
-.nf-mem-search-clear:hover {
+.nf-mem-quick-close:hover {
   background: var(--bg-hover);
   color: var(--ink);
 }
 
-/* ── Scrollable Canvas ───────────────────────────────────────────────────── */
-.nf-mem-scroll {
+.nf-mem-quick-exp-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-width: thin;
-  overscroll-behavior: contain;
-}
-
-.nf-mem-canvas-inner {
-  width: 100%;
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: 20px 26px 88px;
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  padding: 4px 24px 12px;
+  overflow-y: auto;
 }
 
-/* ── Flomo-Style Quick Capture Composer ──────────────────────────────────── */
-.nf-mem-composer {
+.nf-mem-quick-textarea {
+  flex: 1;
   width: 100%;
-  max-width: 760px;
-  margin: 0 auto;
-  padding: 15px 17px 12px;
-  border-radius: 15px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-card);
-  transition: border-color var(--dur-base) ease, background-color var(--dur-base) ease, box-shadow var(--dur-base) ease;
-}
-
-.nf-mem-composer:focus-within {
-  background: var(--bg-canvas);
-  border-color: var(--point-border);
-  box-shadow: var(--shadow-lift);
-}
-
-.nf-mem-composer.is-file-drop {
-  background: var(--point-soft);
-  border-color: var(--point);
-  border-style: dashed;
-}
-
-.nf-mem-composer-input {
-  width: 100%;
-  min-height: 66px;
-  max-height: 240px;
+  min-height: 260px;
   resize: none;
   border: 0;
   outline: none;
   background: transparent;
   color: var(--ink);
-  font: 14.5px/1.68 var(--font-sans);
+  font: 15.5px/1.75 var(--font-sans);
   letter-spacing: -0.005em;
+  caret-color: var(--point);
 }
 
-.nf-mem-composer-input::placeholder {
+.nf-mem-quick-textarea::placeholder {
   color: var(--faint);
+}
+
+.nf-mem-quick-exp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 18px 14px 20px;
+  border-top: 1px solid var(--line-soft);
+  flex: none;
 }
 
 .nf-mem-composer-uploads {
@@ -264,8 +496,8 @@ body.nf-mem-dragging * {
   align-items: center;
   gap: 6px;
   border-radius: 10px;
-  background: var(--bg-canvas);
-  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  border: 1px solid var(--line-soft);
   color: var(--muted);
   font-size: 12px;
   overflow: hidden;
@@ -317,16 +549,6 @@ body.nf-mem-dragging * {
   border-color: var(--danger-fg);
 }
 
-.nf-mem-composer-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 10px;
-  padding-top: 9px;
-  border-top: 1px solid var(--line-soft);
-}
-
 .nf-mem-composer-tools {
   display: flex;
   align-items: center;
@@ -370,14 +592,13 @@ body.nf-mem-dragging * {
 .nf-mem-composer-submit-wrap {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   flex: none;
 }
 
 .nf-mem-composer-hint {
   font-size: 11.5px;
   color: var(--faint);
-  font-family: var(--font-mono);
 }
 
 .nf-mem-send-btn {
@@ -385,8 +606,8 @@ body.nf-mem-dragging * {
   align-items: center;
   gap: 5px;
   height: 30px;
-  padding: 0 13px;
-  border-radius: 9px;
+  padding: 0 14px;
+  border-radius: 999px;
   font: 500 12.5px var(--font-sans);
   background: var(--point);
   color: var(--bg-canvas);
@@ -409,11 +630,11 @@ body.nf-mem-dragging * {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  max-width: 760px;
+  max-width: 720px;
   width: 100%;
   margin: 0 auto;
   padding: 10px 14px;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--danger-bg);
   color: var(--danger-fg);
   font-size: 13px;
@@ -422,7 +643,7 @@ body.nf-mem-dragging * {
 .nf-mem-error-banner button {
   padding: 4px 10px;
   border-radius: 7px;
-  background: var(--bg-canvas);
+  background: var(--bg-overlay);
   color: var(--ink);
   font-size: 12px;
   border: 1px solid var(--line);
@@ -434,7 +655,7 @@ body.nf-mem-dragging * {
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 64px 20px;
+  padding: 72px 20px;
   gap: 8px;
   color: var(--muted);
 }
@@ -446,7 +667,7 @@ body.nf-mem-dragging * {
 
 .nf-mem-empty-title {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: var(--fw-medium);
   color: var(--ink);
 }
@@ -454,14 +675,14 @@ body.nf-mem-dragging * {
 .nf-mem-empty-sub {
   margin: 0;
   max-width: 420px;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.65;
   color: var(--faint);
 }
 
-/* ── Polymorphic Adaptive Memory Cards ───────────────────────────────────── */
+/* ── Unified Pure-White MyMind Specimen Cards (zero gray/white mismatch) ─── */
 .nf-mem-wall .nf-masonry-wall > * {
-  margin-bottom: 16px;
+  margin-bottom: 18px;
 }
 
 .nf-mem-card {
@@ -469,11 +690,11 @@ body.nf-mem-dragging * {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 15px 16px 13px;
-  border-radius: 14px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--line-soft);
-  box-shadow: var(--shadow-card);
+  padding: 20px 21px 16px;
+  border-radius: 16px;
+  background: var(--bg-overlay);
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+  box-shadow: 0 4px 20px rgba(20, 20, 18, 0.048), 0 1px 3px rgba(20, 20, 18, 0.028);
   color: var(--ink);
   cursor: pointer;
   outline: none;
@@ -481,15 +702,13 @@ body.nf-mem-dragging * {
     transform var(--dur-base) var(--ease-settle),
     box-shadow var(--dur-base) ease,
     border-color var(--dur-base) ease,
-    background-color var(--dur-base) ease,
     opacity var(--dur-fast) ease;
 }
 
 .nf-mem-card:hover {
-  background: var(--bg-canvas);
-  border-color: var(--line);
+  border-color: color-mix(in srgb, var(--line) 85%, transparent);
   box-shadow: var(--shadow-lift);
-  transform: translateY(-1px);
+  transform: translateY(-2px);
 }
 
 .nf-mem-card:focus-visible {
@@ -503,15 +722,17 @@ body.nf-mem-dragging * {
   top: 10px;
   right: 10px;
   z-index: 3;
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--muted);
-  background: color-mix(in srgb, var(--bg-overlay) 86%, transparent);
-  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--bg-overlay) 88%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--line-soft);
   opacity: 0;
   transition: opacity var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
@@ -527,27 +748,27 @@ body.nf-mem-dragging * {
   color: var(--ink);
 }
 
-/* Short quote card */
-.nf-mem-card.is-short {
-  padding: 16px 17px 13px;
+/* Quote / Short Thought Specimen */
+.nf-mem-card.is-quote {
+  padding: 22px 22px 16px;
 }
 
-.nf-mem-card.is-quote .nf-mem-short-text {
-  font-size: 15px;
-  line-height: 1.72;
+.nf-mem-card.is-quote-large .nf-mem-short-text {
+  font-size: 16px;
+  line-height: 1.76;
   color: var(--ink);
-  letter-spacing: -0.006em;
+  letter-spacing: -0.008em;
 }
 
 .nf-mem-short-text {
   margin: 0;
-  font-size: 13.5px;
-  line-height: 1.66;
-  color: var(--accent);
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--ink);
   white-space: pre-wrap;
   word-break: break-word;
   display: -webkit-box;
-  -webkit-line-clamp: 6;
+  -webkit-line-clamp: 7;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -555,11 +776,11 @@ body.nf-mem-dragging * {
 .nf-mem-card-title {
   margin: 0 0 6px;
   padding-right: 22px;
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: var(--fw-semibold);
   line-height: 1.42;
   color: var(--ink);
-  letter-spacing: -0.012em;
+  letter-spacing: -0.014em;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -568,31 +789,29 @@ body.nf-mem-dragging * {
 
 .nf-mem-card-excerpt {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.62;
+  font-size: 13.5px;
+  line-height: 1.66;
   color: var(--muted);
   white-space: pre-wrap;
   word-break: break-word;
   display: -webkit-box;
-  -webkit-line-clamp: 4;
+  -webkit-line-clamp: 5;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 
-/* Long doc paper card */
-.nf-mem-card.is-doc {
-  background: var(--bg-canvas);
-  border-color: var(--line);
-  padding: 17px 18px 14px;
+/* Editorial Paper Card */
+.nf-mem-card.is-paper {
+  padding: 22px 22px 16px;
 }
 
 .nf-mem-doc-title {
-  margin: 0 0 9px;
+  margin: 0 0 10px;
   padding-right: 22px;
-  font-size: 15.5px;
+  font-size: 16.5px;
   font-weight: var(--fw-semibold);
-  line-height: 1.42;
-  letter-spacing: -0.018em;
+  line-height: 1.4;
+  letter-spacing: -0.02em;
   color: var(--ink);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -602,8 +821,8 @@ body.nf-mem-dragging * {
 
 .nf-mem-doc-excerpt {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.68;
+  font-size: 13.5px;
+  line-height: 1.72;
   color: var(--muted);
   white-space: pre-wrap;
   word-break: break-word;
@@ -613,40 +832,56 @@ body.nf-mem-dragging * {
   overflow: hidden;
 }
 
-/* Media card */
-.nf-mem-card.is-media {
-  padding: 10px 10px 13px;
+/* Full-Bleed & Captioned Media Specimens */
+.nf-mem-card.is-media-bleed {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
 }
 
-.nf-mem-card.is-media .nf-mem-card-foot {
-  padding: 0 6px;
+.nf-mem-card.is-media-note {
+  padding: 0 0 14px;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.nf-mem-card.is-media-note .nf-mem-card-foot {
+  padding: 0 16px;
 }
 
 .nf-mem-media-inner {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
 }
 
 .nf-mem-media-hero {
   width: 100%;
-  border-radius: 10px;
+  max-height: 340px;
   overflow: hidden;
-  background: var(--bg-canvas);
-  border: 1px solid var(--line-soft);
+  background: var(--bg-subtle);
 }
 
 .nf-mem-media-hero img {
   width: 100%;
-  max-height: 280px;
+  max-height: 340px;
   object-fit: cover;
+  object-position: top center;
   display: block;
+}
+
+.nf-mem-media-hero.is-full-bleed {
+  max-height: 380px;
+}
+
+.nf-mem-media-hero.is-full-bleed img {
+  max-height: 380px;
+  object-position: top center;
 }
 
 .nf-mem-media-grid {
   display: grid;
-  gap: 4px;
-  border-radius: 10px;
+  gap: 3px;
   overflow: hidden;
 }
 
@@ -662,7 +897,7 @@ body.nf-mem-dragging * {
   position: relative;
   aspect-ratio: 1 / 1;
   overflow: hidden;
-  background: var(--bg-canvas);
+  background: var(--bg-subtle);
 }
 
 .nf-mem-media-cell img {
@@ -686,50 +921,44 @@ body.nf-mem-dragging * {
 
 .nf-mem-media-video-tile {
   position: relative;
-  border-radius: 10px;
   overflow: hidden;
   background: var(--bg-rail);
-  border: 1px solid var(--line-soft);
 }
 
 .nf-mem-media-video-tile video {
   width: 100%;
-  max-height: 210px;
+  max-height: 240px;
   object-fit: cover;
   display: block;
   pointer-events: none;
 }
 
-.nf-mem-video-play-chip {
+.nf-mem-video-play-center {
   position: absolute;
-  left: 8px;
-  bottom: 8px;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  max-width: calc(100% - 16px);
-  padding: 4px 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  background: color-mix(in srgb, var(--bg-overlay) 88%, transparent);
-  color: var(--ink);
+  justify-content: center;
+  background: color-mix(in srgb, var(--bg-overlay) 82%, transparent);
   backdrop-filter: blur(8px);
-  border: 1px solid var(--line-soft);
-}
-
-.nf-mem-video-play-chip span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--ink);
+  box-shadow: var(--shadow-lift);
 }
 
 .nf-mem-media-audio-pill {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin: 14px 16px 0;
   padding: 10px 12px;
   border-radius: 10px;
-  background: var(--bg-canvas);
+  background: var(--bg-subtle);
   border: 1px solid var(--line-soft);
   color: var(--ink);
   font-size: 12.5px;
@@ -754,35 +983,33 @@ body.nf-mem-dragging * {
 }
 
 .nf-mem-media-caption {
-  padding: 2px 6px 0;
+  padding: 14px 18px 2px;
 }
 
-/* Composite Layered Stack Card */
+/* Composite Layered Stack Card (same unified pure elevated surface!) */
 .nf-mem-card.is-composite {
-  background: var(--bg-canvas);
-  border-color: var(--line);
-  margin-bottom: 24px;
+  margin-bottom: 26px;
   box-shadow:
     var(--shadow-card),
-    0 5px 0 -2px var(--bg-subtle),
+    0 5px 0 -2px var(--bg-overlay),
     0 5px 0 -1px var(--line),
-    0 10px 0 -4px var(--bg-subtle),
-    0 10px 0 -3px color-mix(in srgb, var(--line) 82%, transparent);
+    0 10px 0 -4px var(--bg-overlay),
+    0 10px 0 -3px color-mix(in srgb, var(--line) 72%, transparent);
 }
 
 .nf-mem-card.is-composite:hover {
   box-shadow:
     var(--shadow-lift),
-    0 6px 0 -2px var(--bg-subtle),
+    0 6px 0 -2px var(--bg-overlay),
     0 6px 0 -1px var(--line),
-    0 12px 0 -4px var(--bg-subtle),
-    0 12px 0 -3px color-mix(in srgb, var(--line) 82%, transparent);
+    0 12px 0 -4px var(--bg-overlay),
+    0 12px 0 -3px color-mix(in srgb, var(--line) 72%, transparent);
 }
 
 .nf-mem-comp-inner {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
 }
 
 .nf-mem-comp-head {
@@ -798,12 +1025,6 @@ body.nf-mem-dragging * {
   padding-right: 0;
 }
 
-.nf-mem-comp-label {
-  font-size: 12.5px;
-  font-weight: var(--fw-medium);
-  color: var(--muted);
-}
-
 .nf-mem-comp-badge {
   display: inline-flex;
   align-items: center;
@@ -815,7 +1036,6 @@ body.nf-mem-dragging * {
   font-weight: var(--fw-medium);
   color: var(--point);
   background: var(--point-soft);
-  border: 1px solid var(--point-border);
 }
 
 .nf-mem-comp-slices {
@@ -828,10 +1048,9 @@ body.nf-mem-dragging * {
   display: flex;
   align-items: flex-start;
   gap: 9px;
-  padding: 8px 10px;
-  border-radius: 9px;
+  padding: 9px 11px;
+  border-radius: 10px;
   background: var(--bg-subtle);
-  border: 1px solid var(--line-soft);
 }
 
 .nf-mem-comp-slice-thumb {
@@ -840,7 +1059,6 @@ body.nf-mem-dragging * {
   border-radius: 6px;
   object-fit: cover;
   flex: none;
-  border: 1px solid var(--line-soft);
 }
 
 .nf-mem-comp-slice-text {
@@ -869,14 +1087,14 @@ body.nf-mem-dragging * {
   padding-left: 2px;
 }
 
-/* Card footer */
+/* Ultra-subtle card footer */
 .nf-mem-card-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   margin-top: 2px;
-  min-height: 20px;
+  min-height: 18px;
 }
 
 .nf-mem-card-tags {
@@ -887,7 +1105,7 @@ body.nf-mem-dragging * {
 }
 
 .nf-mem-card-tag {
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1.35;
   padding: 1px 6px;
   border-radius: 6px;
@@ -906,8 +1124,9 @@ body.nf-mem-dragging * {
   align-items: center;
   gap: 7px;
   flex: none;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--faint);
+  opacity: 0.78;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1371,6 +1590,42 @@ body.nf-mem-dragging * {
   border: 0;
   border-top: 1px solid var(--line-soft);
   margin: 18px 0;
+}
+
+.nf-mem-modal-prose-figure {
+  margin: 16px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nf-mem-modal-prose-figure figcaption {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.nf-mem-modal-prose-img {
+  display: block;
+  max-width: 100%;
+  max-height: min(460px, 54dvh);
+  width: auto;
+  height: auto;
+  border-radius: 12px;
+  border: 1px solid var(--line-soft);
+  background: var(--bg-subtle);
+  object-fit: contain;
+  cursor: zoom-in;
+}
+
+.nf-mem-modal-prose-video {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: min(460px, 56dvh);
+  border-radius: 12px;
+  border: 1px solid var(--line-soft);
+  background: var(--bg-subtle);
 }
 
 .nf-mem-modal-empty-text {

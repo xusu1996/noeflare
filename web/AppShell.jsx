@@ -75,6 +75,7 @@ export function AppShell() {
     return 'partner'
   }) // 'partner' | 'work' | 'memory' | 'data' | 'roster' | 'extensions' | 'automation'
   const setMode = useCallback(next => {
+    setRightInspectorExpanded(false)
     setModeRaw(prev => {
       const resolved = normalizeMode(typeof next === 'function' ? next(prev) : next)
       if (prev === 'work' && resolved !== 'work') {
@@ -89,7 +90,7 @@ export function AppShell() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState('engines')
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false)
-  const [extensionsTarget, setExtensionsTarget] = useState('connectors')
+  const [extensionsTarget, setExtensionsTarget] = useState('tools')
   const [cmdOpen, setCmdOpen] = useState(false)
   const [pinnedKeys, setPinnedKeys] = useState(loadPinned)
 
@@ -311,6 +312,18 @@ export function AppShell() {
     if (mode !== 'work' && zenMode) setZenMode(false)
   }, [mode, zenMode])
 
+  useEffect(() => {
+    if (!rightInspectorOpen || !rightInspectorExpanded) return
+    const onKeyDown = e => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (document.querySelector('[role="dialog"], dialog[open]')) return
+      e.preventDefault()
+      setRightInspectorExpanded(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [rightInspectorOpen, rightInspectorExpanded])
+
   useLayoutEffect(() => {
     const isPartner = mode === 'partner'
     const isGallery = mode === 'memory' || mode === 'works' || mode === 'corpus' || mode === 'automation' || mode === 'data'
@@ -338,6 +351,7 @@ export function AppShell() {
     document.body.classList.toggle('chat-collapsed', !isPartner)
     document.body.classList.toggle('right-collapsed', !isWork)
     document.body.classList.toggle('inspector-closed', !rightInspectorOpen)
+    document.body.classList.toggle('inspector-fullscreen', rightInspectorOpen && rightInspectorExpanded)
     document.body.dataset.right = isWork ? 'work' : 'none'
 
     const widths = computeLayoutWidths({
@@ -1415,6 +1429,7 @@ export function AppShell() {
                       partnerId={activePartnerId}
                       sessionId={activePartnerSessionMap[activePartnerId] || ''}
                       onSelectPartnerSession={selectPartnerSession}
+                      onOpenRoster={() => setMode('roster')}
                       isActiveView={mode === 'partner'}
                       partnerPanelOpen={rightInspectorOpen}
                       partnerTabCount={partnerTabs.length}
@@ -1558,7 +1573,7 @@ export function AppShell() {
               <AnimatedColumn
                 id="rightInspectorSheet"
                 open={rightInspectorOpen}
-                width={rightInspectorExpanded ? Math.min(560, Math.round(vw * 0.48)) : inspectorW}
+                width={rightInspectorExpanded ? Math.max(520, vw - 68 - 46 - 16) : inspectorW}
                 side="right"
                 unmountOnClose
                 className={rightInspectorExpanded ? 'is-expanded' : ''}

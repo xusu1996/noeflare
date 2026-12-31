@@ -222,7 +222,12 @@ export function InboxPane({
               </button>
             )}
             {onToggleExpand && (
-              <button type="button" className="nf-icon-btn" onClick={onToggleExpand}>
+              <button
+                type="button"
+                className="nf-icon-btn"
+                title={expanded ? '退出全画布视图 (Esc)' : '全画布沉浸查看'}
+                onClick={onToggleExpand}
+              >
                 {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
               </button>
             )}

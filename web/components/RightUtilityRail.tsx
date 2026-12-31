@@ -1,8 +1,10 @@
 import React, { useState, useSyncExternalStore } from 'react'
 import * as Popover from '@radix-ui/react-popover'
+import { RotateCcw } from 'lucide-react'
 import {
-  Inbox, Compass, ListTree, FileText, PackageOpen, Pin, RotateCcw
-} from 'lucide-react'
+  UtilInboxIcon, UtilBrowserIcon, UtilTasksIcon, UtilFilesIcon, UtilToolboxIcon, PinIcon,
+  type SemanticIconProps,
+} from './ui/icons.tsx'
 import { desk as d } from '../services/desk.js'
 import {
   subscribe as subscribeNoe,
@@ -29,7 +31,7 @@ interface RightToolSpec {
   id: RightInspectorTab
   label: string
   title: string
-  icon: React.ComponentType<{ size?: number; style?: React.CSSProperties }>
+  icon: React.ComponentType<SemanticIconProps>
   lockedPin?: boolean
 }
 
@@ -37,10 +39,10 @@ const RIGHT_TOOL_SCHEMA = 1
 const DEFAULT_PINNED_RIGHT: RightInspectorTab[] = ['inbox', 'browser']
 
 const ALL_RIGHT_TOOLS: RightToolSpec[] = [
-  { id: 'inbox', label: '收件箱', title: '收件箱（事项 / 消息）', icon: Inbox, lockedPin: true },
-  { id: 'browser', label: '浏览器', title: '内置浏览器与产物预览', icon: Compass },
-  { id: 'timeline', label: '后台任务', title: '跨引擎后台任务与实时进度', icon: ListTree },
-  { id: 'files', label: '文件', title: '当前会话工作目录与临时文件', icon: FileText },
+  { id: 'inbox', label: '收件箱', title: '收件箱（事项 / 消息）', icon: UtilInboxIcon, lockedPin: true },
+  { id: 'browser', label: '浏览器', title: '内置浏览器与产物预览', icon: UtilBrowserIcon },
+  { id: 'timeline', label: '后台任务', title: '跨引擎后台任务与实时进度', icon: UtilTasksIcon },
+  { id: 'files', label: '文件', title: '当前会话工作目录与临时文件', icon: UtilFilesIcon },
 ]
 
 // Toolbox popover order mirrors Mira Screenshot 1 (tools users toggle/pin most)
@@ -95,9 +97,6 @@ export function RightUtilityRail({
     if (id === 'inbox' && inboxActionableCount > 0) {
       return <span className="nf-rail-badge">{inboxActionableCount > 99 ? '99+' : inboxActionableCount}</span>
     }
-    if (id === 'browser' && browserTabCount > 0) {
-      return <span className="nf-rail-badge">{browserTabCount}</span>
-    }
     if (id === 'timeline' && runningPartnerCount > 0) {
       return (
         <span
@@ -134,7 +133,7 @@ export function RightUtilityRail({
               aria-pressed={isActive}
               onClick={() => onSelectTab(tool.id)}
             >
-              <Icon size={18} />
+              <Icon size={19} active={isActive} />
               {badgeFor(tool.id)}
             </button>
           )
@@ -148,7 +147,7 @@ export function RightUtilityRail({
               title="工具箱（打开或钉选后台任务、文件、浏览器）"
               aria-label="工具箱"
             >
-              <PackageOpen size={18} />
+              <UtilToolboxIcon size={19} active={toolboxOpen || isUnpinnedActive} />
               {!pinnedIds.includes('timeline') && runningPartnerCount > 0 && (
                 <span
                   className="nf-rail-badge"
@@ -180,7 +179,7 @@ export function RightUtilityRail({
                         onSelectTab(id)
                       }}
                     >
-                      <Icon size={15} style={{ color: isActive ? 'var(--point)' : 'var(--muted)' }} />
+                      <Icon size={16} active={isActive} style={{ color: isActive ? 'var(--point)' : 'var(--muted)' }} />
                       <span>{tool.label}</span>
                       {id === 'timeline' && effectiveRunning && (
                         <span
@@ -209,7 +208,7 @@ export function RightUtilityRail({
                         togglePin(id)
                       }}
                     >
-                      <Pin size={13} />
+                      <PinIcon size={13.5} active={isPinned} />
                     </button>
                   </div>
                 )

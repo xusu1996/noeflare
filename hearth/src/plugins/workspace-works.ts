@@ -1157,5 +1157,33 @@ export const workspaceWorksPlugin = {
       },
       summarize: (a, r) => r ? `移动/重命名文稿至 ${r.rel}` : `整理文稿 ${a.workId}`,
     })
+
+    ctx.tools.register({
+      name: 'work.delete',
+      plugin: 'plugin-workspace-works',
+      risk: 'write',
+      description: '将作者明确要求删除的一篇文稿移入系统废纸篓并从工作区索引移除。此工具强制触发前端一键确认卡片，仅在作者亲自点击「允许」后执行；请尽量同时传入 title 便于确认卡展示。',
+      parameters: {
+        type: 'object',
+        required: ['workId'],
+        properties: {
+          workId: {type: 'string', description: '要删除的文稿 ID（如 w-xxxx）'},
+          title: {type: 'string', maxLength: 160, description: '文稿标题（用于向作者展示确认卡片）'},
+          spaceId: {type: 'string', description: '可选空间 ID；不填时自动在创作台与已挂载空间定位'},
+        },
+      },
+      async run(args, t) {
+        const workId = str(args.workId, 'workId')
+        const spaceId = await resolveSpaceForWork(ctx, t.spaceId, args.spaceId, workId)
+        const doc = await ctx.works.read(spaceId, workId)
+        await deleteOneWork(spaceId, doc.id, false)
+        return {ok: true, spaceId, workId: doc.id, title: doc.title, rel: doc.rel, trashed: true}
+      },
+      summarize: (a, r) => {
+        const title = r?.title || a?.title
+        const id = r?.workId || a?.workId || ''
+        return title ? `将文稿《${title}》(${id}) 移入系统废纸篓` : `将文稿 ${id} 移入系统废纸篓`
+      },
+    })
   },
 }

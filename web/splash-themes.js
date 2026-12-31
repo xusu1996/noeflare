@@ -9,8 +9,10 @@
  *  - Loading indicator: 「思维燃烧中...」 animated wave dots + minimalist cinnabar hairline shimmer bar
  */
 
-const STORAGE_KEY = 'noeflare.splashPrefs.v2'
-const APP_THEME_KEY = 'noeflare.appTheme.v1'
+const STORAGE_KEY = 'susie.splashPrefs.v2'
+const LEGACY_STORAGE_KEY = 'noeflare.splashPrefs.v2'
+const APP_THEME_KEY = 'susie.appTheme.v1'
+const LEGACY_APP_THEME_KEY = 'noeflare.appTheme.v1'
 const STYLE_EL_ID = 'nf-splash-style'
 const DEFAULT_SPLASH_PLUGIN_ID = 'susie-seat'
 
@@ -42,7 +44,7 @@ export function getSplashPlugin(pluginId) {
 export function getSplashPrefs() {
   let stored = {}
   try {
-    stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}
+    stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY) || '{}') || {}
   } catch {}
   const pluginId = stored.pluginId && SPLASH_REGISTRY.has(stored.pluginId)
     ? stored.pluginId
@@ -62,7 +64,9 @@ export function saveSplashPrefs(patch = {}) {
     theme: VALID_THEMES.has(patch.theme) ? patch.theme : cur.theme
   }
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+    const json = JSON.stringify(next)
+    localStorage.setItem(STORAGE_KEY, json)
+    localStorage.setItem(LEGACY_STORAGE_KEY, json)
   } catch {}
   return next
 }
@@ -71,6 +75,7 @@ export function syncAppThemeCache(themeName) {
   try {
     if (themeName === 'night' || themeName === 'ink' || themeName === 'auto') {
       localStorage.setItem(APP_THEME_KEY, themeName)
+      localStorage.setItem(LEGACY_APP_THEME_KEY, themeName)
     }
   } catch {}
 }
@@ -83,7 +88,7 @@ export function resolveSplashDark(prefTheme) {
   if (domTheme === 'night') return true
   if (domTheme === 'ink') return false
   try {
-    const cached = localStorage.getItem(APP_THEME_KEY)
+    const cached = localStorage.getItem(APP_THEME_KEY) || localStorage.getItem(LEGACY_APP_THEME_KEY)
     if (cached === 'night') return true
     if (cached === 'ink') return false
   } catch {}

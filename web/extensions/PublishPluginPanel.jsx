@@ -22,7 +22,7 @@ function normalizePublishStatus(raw) {
   return {
     enabled: s.enabled !== false,
     target,
-    taskSpaceName: s.taskSpaceName || 'noeflare-publish',
+    taskSpaceName: s.taskSpaceName || 'susie-publish',
     egoAvailable: Boolean(s.egoAvailable),
     egoPath: typeof s.egoPath === 'string' ? s.egoPath : '',
     platforms: s.platforms || null,

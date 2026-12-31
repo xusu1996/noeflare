@@ -137,6 +137,7 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
   const [provider, setProvider] = useState(noe.settings?.provider || 'magpie')
   const [model, setModel] = useState(noe.settings?.model || 'deepseek/deepseek-flash')
   const [reasoningEffort, setReasoningEffort] = useState(noe.settings?.reasoningEffort || 'medium')
+  const [studioReasoningEffort, setStudioReasoningEffort] = useState(noe.settings?.studioReasoningEffort || 'low')
   const [stepDisplay, setStepDisplay] = useState(noe.settings?.stepDisplay || 'compact')
   const [stepCollapse, setStepCollapse] = useState(noe.settings?.stepCollapse || 'after_done')
   const [speakingRate, setSpeakingRate] = useState(noe.settings?.speakingRate || 240)
@@ -244,6 +245,7 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
       setProvider(s.provider || 'magpie')
       setModel(s.model || 'deepseek/deepseek-flash')
       setReasoningEffort(s.reasoningEffort || 'medium')
+      setStudioReasoningEffort(s.studioReasoningEffort || 'low')
       setStepDisplay(s.stepDisplay || 'compact')
       setStepCollapse(s.stepCollapse || 'after_done')
       setSpeakingRate(s.speakingRate || 240)
@@ -307,6 +309,11 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
     setSpeakingRate(v)
     clearTimeout(rateTimerRef.current)
     rateTimerRef.current = setTimeout(() => patchKernel({ speakingRate: v }), 220)
+  }
+
+  const updateStudioReasoningEffort = v => {
+    setStudioReasoningEffort(v)
+    patchKernel({ studioReasoningEffort: v }).then(() => toast('已更新创作台内联 AI 思考力度'))
   }
 
   async function saveCloudKey() {
@@ -537,6 +544,8 @@ export function SettingsView({ initialTab = 'general', onClose, onOpenReleaseNot
                 profileText={profileText} setProfileText={setProfileText}
                 conventionText={conventionText} setConventionText={setConventionText}
                 speakingRate={speakingRate} updateSpeakingRate={updateSpeakingRate}
+                studioReasoningEffort={studioReasoningEffort}
+                updateStudioReasoningEffort={updateStudioReasoningEffort}
               />
             )}
 

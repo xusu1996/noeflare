@@ -436,7 +436,7 @@ export class WinCaptureController {
           fetchWindowIcons: true
         })
         const items = sources
-          .filter(s => !s.thumbnail.isEmpty() && !/NoefLare/i.test(s.name))
+          .filter(s => !s.thumbnail.isEmpty() && !/^(Susie|NoefLare)/i.test(s.name))
           .map(s => ({
             id: s.id,
             name: s.name || (s.id.startsWith('screen:') ? '屏幕' : '窗口'),

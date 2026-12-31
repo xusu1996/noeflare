@@ -2066,7 +2066,7 @@ export class ImBotsService extends Service {
   async wecomTest(overrideUrl?: string): Promise<{ok: true}> {
     const raw = typeof overrideUrl === 'string' ? overrideUrl.trim() : ''
     if (!raw) {
-      return this.wecomPush('NoefLare 企业微信机器人连接测试成功 ✓', 'text')
+      return this.wecomPush('Susie 企业微信机器人连接测试成功 ✓', 'text')
     }
     let parsed: URL
     try { parsed = new URL(raw) } catch { fail('E_INVALID', '无效的企业微信 Webhook URL') }
@@ -2074,7 +2074,7 @@ export class ImBotsService extends Service {
     if (parsed!.protocol !== 'https:' || !(host === 'qyapi.weixin.qq.com' || host.endsWith('.weixin.qq.com'))) {
       fail('E_INVALID', '测试 Webhook URL 必须为合法的企业微信 HTTPS 地址（https://qyapi.weixin.qq.com/...）')
     }
-    const text = 'NoefLare 企业微信机器人连接测试成功 ✓'
+    const text = 'Susie 企业微信机器人连接测试成功 ✓'
     const resp = await fetch(parsed!.toString(), {
       method: 'POST',
       headers: {'Content-Type': 'application/json; charset=utf-8'},

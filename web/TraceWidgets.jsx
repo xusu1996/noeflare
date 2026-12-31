@@ -574,13 +574,13 @@ export function WorkTrace({
   }, [live, startedAt])
 
   const toolSteps = steps.filter(s => s.type === 'tool')
-  const reasonSteps = steps.filter(s => s.type === 'reasoning' && s.reasoning)
-  const totalCount = toolSteps.length
+  const foregroundTools = toolSteps.filter(s => s.tool !== 'partner.dispatch' && s.tool !== 'todo.update')
+  const hasApproval = steps.some(s => s.type === 'approval')
   const hasTodo = Array.isArray(todo) && todo.length > 0
   const liveSubagent = live && r?.subagentStatus ? r.subagentStatus : null
   const hasBoxContent = steps.length > 0 || !!reasoningLive || hasTodo || !!liveSubagent
 
-  if (!live && !totalCount && !reasonSteps.length && !steps.some(s => s.type === 'approval')) {
+  if (!live && !turnFailed && foregroundTools.length === 0 && !hasApproval && displayMode !== 'detailed') {
     return null
   }
 
@@ -648,7 +648,14 @@ export function WorkTrace({
     )
   }
 
-  const label = `用时 ${formatDuration(durationMs)}${totalCount ? ` · ${totalCount} 步` : ''}${turnFailed ? '（未完成）' : ''}`
+  const allReadOnlyTools = foregroundTools.length > 0 && foregroundTools.every(s =>
+    /^(search|web|read|list|fetch|memory\.(search|list|get)|work\.(list|read|search)|corpus|browser_|file\.read)/i.test(String(s.tool || ''))
+  )
+  const label = turnFailed
+    ? '执行未完成'
+    : foregroundTools.length > 0
+      ? (allReadOnlyTools ? `查阅了 ${foregroundTools.length} 处资料` : `完成了 ${foregroundTools.length} 项操作`)
+      : `执行细节 · ${formatDuration(durationMs)}`
   return (
     <div className={'nf-trace' + (turnFailed ? ' has-err' : '')}>
       <button type="button" className="nf-trace-head" onClick={() => setOpen(v => !v)} aria-expanded={open}>

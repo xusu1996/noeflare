@@ -16,6 +16,7 @@ const safeRm = (target: string) => {
 import {spillTextIfNeeded} from '../agent/tools.ts'
 import {scanScratchArtifacts, isSubagentToolAllowed, normalizeSubagentRole} from '../agent/loop.ts'
 import {decodeModifiedUtf7, decodeRfc2047, decodeMimeBody} from '../mcp-servers/mail-mime.ts'
+import {isToolAllowedByPartnerGroups} from '../plugins/partners.ts'
 import {sanitizeForPublish} from '../plugins/publish.ts'
 import {encodeQrSvg, encodePbbp2Frame, decodePbbp2Frame} from '../plugins/im-bots.ts'
 import {
@@ -50,8 +51,10 @@ function appSupportDir(name: string) {
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), name)
 }
 
-const modernSupport = appSupportDir(process.env.NOEFLARE_CHANNEL === 'release' ? 'NoefLare' : 'noeflaretest')
-const appSupport = modernSupport
+const isReleaseChannel = (process.env.SUSIE_CHANNEL || process.env.NOEFLARE_CHANNEL) === 'release'
+const modernSupport = appSupportDir(isReleaseChannel ? 'Susie' : 'susietest')
+const legacySupport = appSupportDir(isReleaseChannel ? 'NoefLare' : 'noeflaretest')
+const appSupport = (!existsSync(modernSupport) && existsSync(legacySupport)) ? legacySupport : modernSupport
 const dataDir = String(flags['data-dir'] || process.env.HEARTH_DATA_DIR || join(appSupport, 'hearth'))
 const rawHostFlag = flags['host-dir'] ?? flags['legacy-dir']
 const hostDir = rawHostFlag === 'none'
@@ -990,6 +993,7 @@ async function selftest() {
     const sbGuardWork: any = await kernel.call('work.create', {spaceId: s.id, title: '沙箱防改写测试稿', body: '原作者铁律内容'})
     const sbGuardAbs = join(space, sbGuardWork.rel)
     const sbGuardBefore = readFileSync(sbGuardAbs, 'utf8')
+    const sbSusieProbe = join(space, '.susie', 'probe-should-fail.txt')
     const sbNfProbe = join(space, '.noeflare', 'probe-should-fail.txt')
     const sbTxtOk = join(space, 'assets', 'shell-ok.txt')
     const tManaged = {spaceId: s.id, workId: null, sessionId: 'selftest_11u_sb', runId: 'r_11u', policy: 'managed' as const, signal: new AbortController().signal, notify: () => {}}
@@ -1006,10 +1010,11 @@ async function selftest() {
         const shSed = await kernel.ctx.tools.execute({id: 'c_11u_sed', name: 'shell.exec', args: {command: `sed -i '' 's/铁律/篡改/' "${sbGuardAbs}"`}}, tManaged)
         const shPy = await kernel.ctx.tools.execute({id: 'c_11u_py', name: 'shell.exec', args: {command: `python3 -c "open('${sbGuardAbs.replace(/'/g, "\\'")}', 'a').write('HACK')"`}}, tManaged)
         const shEcho = await kernel.ctx.tools.execute({id: 'c_11u_echo', name: 'shell.exec', args: {command: `echo HACK >> "${sbGuardAbs}"`}}, tManaged)
+        const shSusie = await kernel.ctx.tools.execute({id: 'c_11u_susie', name: 'shell.exec', args: {command: `echo HACK > "${sbSusieProbe}"`}}, tManaged)
         const shNf = await kernel.ctx.tools.execute({id: 'c_11u_nf', name: 'shell.exec', args: {command: `echo HACK > "${sbNfProbe}"`}}, tManaged)
         const shTxt = await kernel.ctx.tools.execute({id: 'c_11u_txt', name: 'shell.exec', args: {command: `echo OK > "${sbTxtOk}"`}}, tManaged)
         u1SeatbeltOk =
-          !shSed.ok && !shPy.ok && !shEcho.ok && !shNf.ok &&
+          !shSed.ok && !shPy.ok && !shEcho.ok && !shSusie.ok && !shNf.ok &&
           readFileSync(sbGuardAbs, 'utf8') === sbGuardBefore &&
           !existsSync(sbNfProbe) &&
           shTxt.ok && existsSync(sbTxtOk) &&
@@ -3228,12 +3233,35 @@ rl.on('line', line => {
 
       // Complete on workbench -> verify in-place sync back to Memory Card with ZERO duplicate card created
       const countBeforeComplete16 = ((await k16.call('memory.stream.list', {})) as any).total
+      await k16.ctx.memoryStream.migrateLegacy({force: true})
+      const countAfterForceMigrateDesk16 = ((await k16.call('memory.stream.list', {})) as any).total
+      const searchAfterDesk16: any = await k16.call('memory.stream.search', {query: '案头顺手润色后的第一段正文'})
+      const deskNoDuplicateOk16 = countAfterForceMigrateDesk16 === countBeforeComplete16
+        && searchAfterDesk16.items.filter((x: any) => x.id === comp1Id || x.activeWorkId === deskRes16.workId).length === 1
+
+      // Precision selectionEdit RPC validation (rejects missing selectedText or instruction cleanly)
+      let selEditInvalidRejected16 = false
+      try {
+        await k16.call('agent.selectionEdit', {selectedText: '', instruction: '改成歇后语'})
+      } catch (e: any) {
+        selEditInvalidRejected16 = e?.code === 'E_INVALID'
+      }
+      let selEditNoInstrRejected16 = false
+      try {
+        await k16.call('agent.selectionEdit', {selectedText: '奔月成仙', instruction: '   '})
+      } catch (e: any) {
+        selEditNoInstrRejected16 = e?.code === 'E_INVALID'
+      }
+      const selectionEditValidationOk16 = selEditInvalidRejected16 && selEditNoInstrRejected16
+
       const completeRes16: any = await k16.call('work.complete', {spaceId: deskRes16.spaceId, workId: deskRes16.workId, targetSpaceId: sp16.id})
       const compAfterComplete: any = await k16.call('memory.stream.get', {id: comp1Id})
       const countAfterComplete16 = ((await k16.call('memory.stream.list', {})) as any).total
       const reverseSyncCompleteOk16 = compAfterComplete.activeWorkId === null
         && completeRes16?.syncedMemoryBlockId === comp1Id
         && countAfterComplete16 === countBeforeComplete16
+        && deskNoDuplicateOk16
+        && selectionEditValidationOk16
 
       // Extract children: first extract leaves 2 children, second extract triggers automatic <=1 unwrap!
       const ext1_16: any = await k16.call('memory.block.extractChild', {compositeId: comp1Id, childId: cardD16.id})
@@ -3285,6 +3313,40 @@ rl.on('line', line => {
         && hubSearch16?.items?.some((x: any) => x.id === hubCap16.id)
         && hubRead16?.id === hubCap16.id
 
+      const workDelTool16 = k16.ctx.tools.get('work.delete')
+      const memDelTool16 = k16.ctx.tools.get('memory.delete')
+      const managedCtx16 = {policy: 'managed' as const, sessionId: 'ss_del_guard', spaceId: 'partner:noe'}
+      const deletePolicyAlwaysAsk16 = Boolean(workDelTool16 && memDelTool16)
+        && k16.ctx.policy.decide(workDelTool16!, managedCtx16, {workId: 'w-test'}) === 'ask'
+        && k16.ctx.policy.decide(memDelTool16!, managedCtx16, {id: 'mem_test'}) === 'ask'
+      const defaultSettings16 = await k16.ctx.settings.get()
+      const updatedEffort16 = await k16.ctx.settings.update({studioReasoningEffort: 'medium'})
+      const studioEffortOk16 = defaultSettings16.studioReasoningEffort === 'low' && updatedEffort16.studioReasoningEffort === 'medium'
+
+      // Verify `session.topicBreak` resets LLM prompt context while preserving 100% of raw session events
+      const tbSess16 = await k16.ctx.sessions.create({spaceId: 'partner:noe', title: '连续流分段测试'})
+      await k16.ctx.sessions.append('partner:noe', tbSess16.id, [
+        {type: 'user', text: '旧话题第一句'},
+        {type: 'assistant', text: '旧话题回复'},
+      ])
+      const tbRes16: any = await k16.call('session.topicBreak', {spaceId: 'partner:noe', sessionId: tbSess16.id})
+      await k16.ctx.sessions.append('partner:noe', tbSess16.id, [
+        {type: 'user', text: '新话题第一句'},
+      ])
+      const tbLoaded16 = await k16.ctx.sessions.read('partner:noe', tbSess16.id)
+      const tbMsgs16 = k16.ctx.sessions.toMessages(tbLoaded16.events)
+      const topicBreakOk16 = tbRes16?.added === true
+        && tbLoaded16.events.some(e => e.type === 'user' && e.text === '旧话题第一句')
+        && tbMsgs16.length === 1
+        && tbMsgs16[0]?.content === '新话题第一句'
+
+      const partnerToolGroupsOk16 =
+        isToolAllowedByPartnerGroups('work.delete', ['safe_delete']) === false
+        && isToolAllowedByPartnerGroups('memory.delete', ['safe_delete']) === false
+        && isToolAllowedByPartnerGroups('work.create', ['safe_delete']) === true
+        && isToolAllowedByPartnerGroups('memory.search', ['memory']) === false
+        && isToolAllowedByPartnerGroups('memory.search', ['corpus']) === false
+
       const checks16: Record<string, boolean> = {
         migrationOk16,
         schemaOk16,
@@ -3302,6 +3364,10 @@ rl.on('line', line => {
         extractUnwrapOk16,
         legacyFilesSafeAfterDelete16,
         bridgesAndToolsOk16,
+        deletePolicyAlwaysAsk16,
+        studioEffortOk16,
+        topicBreakOk16,
+        partnerToolGroupsOk16,
       }
       const failed16 = Object.entries(checks16).filter(([, v]) => !v).map(([k]) => k)
       if (failed16.length > 0) err('16 failed checks:', failed16.join(', '))

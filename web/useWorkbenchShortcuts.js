@@ -102,12 +102,9 @@ export function useWorkbenchShortcuts({
       setCorpusOpen(true)
     }
     const onFocusCorpus = () => {
-      if (modeRef.current === 'work') {
-        setCorpusOpen(true)
-        setTimeout(() => window.noeflareApp?.focusLibrarySearch?.(), 80)
-      } else {
-        setMode('corpus')
-      }
+      setMode('memory')
+      requestAnimationFrame(() => window.dispatchEvent(new Event('nf-focus-memory-search')))
+      setTimeout(() => window.dispatchEvent(new Event('nf-focus-memory-search')), 80)
     }
     const onSwitchToEditor = e => {
       const curWid = d.current?.hlink?.id || (d.current?.id ? 'local:' + d.current.id : '')
@@ -143,7 +140,7 @@ export function useWorkbenchShortcuts({
     }
     const onAutoRan = e => {
       const ev = e.detail
-      if (ev?.name) toast(ev.status === 'ok' ? `⏰ 巡检完成「${ev.name}」${ev.depositedId ? '，已沉淀入语料库' : ''}` : `巡检失败「${ev.name}」：${ev.summary || ''}`)
+      if (ev?.name) toast(ev.status === 'ok' ? `⏰ 巡检完成「${ev.name}」${ev.depositedId ? '，已沉淀入记忆流' : ''}` : `巡检失败「${ev.name}」：${ev.summary || ''}`)
     }
     const onOpenNewCreation = e => {
       openNewCreation?.(e.detail?.spaceId || '')

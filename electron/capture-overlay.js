@@ -272,7 +272,7 @@ function buildPracticeCard() {
     })
     return { text, boxes, totalW }
   }
-  drawLine('NoefLare Windows    /    原生燃料捕捉体验', 108, 32, ACCENT, true)
+  drawLine('Susie Windows    /    原生记忆捕捉体验', 108, 32, ACCENT, true)
   c.fillStyle = 'rgba(162,63,43,0.26)'
   c.fillRect(136, 166, w - 272, 2)
   const fallback = [
@@ -284,7 +284,7 @@ function buildPracticeCard() {
   ]
   c.fillStyle = 'rgba(162,63,43,0.26)'
   c.fillRect(136, 855, w - 272, 2)
-  drawLine('按 Esc 结束连摘返回 NoefLare 主工作台', 920, 30, ACCENT)
+  drawLine('按 Esc 结束连摘返回 Susie 主工作台', 920, 30, ACCENT)
   return { dataUrl: off.toDataURL('image/png'), width: w, height: h, fallbackSentences: fallback }
 }
 
@@ -346,7 +346,7 @@ function openWordPicker(pt, row, initialRange = null) {
     const chosen = selectedByMask(sentence, mask)
     wpEl.innerHTML = `
       <div class="wp-head">
-        <span class="wp-brand">NoefLare<span class="wp-dot"></span></span>
+        <span class="wp-brand">Susie<span class="wp-dot"></span></span>
         <span class="wp-tag">大爆炸取词</span>
         <span class="wp-spacer"></span>
         <div class="wp-seg">

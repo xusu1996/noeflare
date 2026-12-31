@@ -100,6 +100,7 @@ export interface KernelSettings {
   provider: string
   model: string
   reasoningEffort: ReasoningEffort
+  studioReasoningEffort: ReasoningEffort
   stepDisplay: StepDisplay
   stepCollapse: StepCollapse
   speakingRate: number
@@ -261,6 +262,7 @@ const DEFAULTS: KernelSettings = {
   provider: 'magpie',
   model: 'deepseek/deepseek-flash',
   reasoningEffort: 'medium',
+  studioReasoningEffort: 'low',
   stepDisplay: 'compact',
   stepCollapse: 'after_done',
   speakingRate: 240,
@@ -339,6 +341,9 @@ export class Settings extends Service {
         ...this.defaults,
         ...saved,
         schema: 3,
+        studioReasoningEffort: ['off', 'low', 'medium', 'high'].includes(saved.studioReasoningEffort)
+          ? saved.studioReasoningEffort
+          : this.defaults.studioReasoningEffort,
         autoCompactTokens,
         includeSharedSkills,
         hiddenModels: normalizeStringList(saved.hiddenModels),
@@ -376,6 +381,10 @@ export class Settings extends Service {
       if (patch.reasoningEffort !== undefined) {
         if (!['off', 'low', 'medium', 'high'].includes(patch.reasoningEffort)) fail('E_INVALID', '未知的思考深度')
         next.reasoningEffort = patch.reasoningEffort
+      }
+      if (patch.studioReasoningEffort !== undefined) {
+        if (!['off', 'low', 'medium', 'high'].includes(patch.studioReasoningEffort)) fail('E_INVALID', '未知的创作台思考深度')
+        next.studioReasoningEffort = patch.studioReasoningEffort
       }
       if (patch.stepDisplay !== undefined) {
         if (!['compact', 'standard', 'detailed'].includes(patch.stepDisplay)) fail('E_INVALID', '未知的步骤展示方式')

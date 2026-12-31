@@ -5,24 +5,32 @@
  * Queries `memory.stream.search` as the canonical primary source (empty query returns latest blocks)
  * and falls back smoothly to local `d.corpus` only when `memory.stream.search` is unavailable.
  *
- * Strict invariant: selecting a memory inserts pure plain text / clean Markdown ONLY —
- * never `corpusMark` (`data-qid`) and never `[@q-xxxx]` verification tokens.
+ * Strict invariants:
+ * - Zero horizontal overflow (`minWidth: 0`, `overflowX: 'hidden'`, `boxSizing: 'border-box'`).
+ * - Zero mechanical type badges (`随手记` / `长文` / `work` / `composite`).
+ * - Deduplicates repeated title prefixes and duplicate legacy entries cleanly.
+ * - Inserts pure plain text / clean Markdown ONLY — never `[@q-xxxx]` tokens.
  */
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Brain, CornerDownLeft, Image as ImageIcon, Layers, Loader2 } from 'lucide-react'
+import { Brain, CornerDownLeft, Film, Image as ImageIcon, Layers, Loader2 } from 'lucide-react'
 import { noe } from '../hearth.js'
 import { desk as d } from '../services/desk.js'
+import {
+  inferMediaType,
+  mediaDisplayName,
+  resolveMemoryMediaUrl,
+} from './MemoryCardPreviewModal.tsx'
 
 export interface MemoryMentionItem {
   id: string
   title?: string
   text: string
   preview: string
-  source?: string
-  blockKind?: 'note' | 'media' | 'doc' | 'composite' | string
   mediaCount?: number
   childrenCount?: number
   tags?: string[]
+  thumbUrl?: string
+  mediaKind?: 'image' | 'video' | 'audio' | 'other'
 }
 
 export interface EditorMemoryMentionPayload {
@@ -76,91 +84,129 @@ const getSnapshot = (): MentionStoreState => state
 function stripLegacyCiteTokens(raw: string): string {
   return String(raw || '')
     .replace(/\s*\[@q-[0-9a-z]{4,32}\]/gi, '')
+    .replace(/&#32;|&nbsp;/gi, ' ')
     .trim()
 }
 
-const BLOCK_KIND_LABELS: Record<string, string> = {
-  note: '随手记',
-  media: '媒体',
-  doc: '长文',
-  composite: '组合卡',
-}
-
-function formatMediaFallback(media: any[]): string {
+function formatMediaMarkdown(media: any[]): string {
   const lines: string[] = []
   for (const m of media) {
     if (!m || typeof m !== 'object') continue
-    const alt = String(m.fileName || m.relPath || '媒体附件').trim()
-    const url = String(m.externalUrl || '').trim()
-    if (url && (m.mediaType === 'image' || /^image\//i.test(String(m.mime || '')))) {
+    const url = resolveMemoryMediaUrl(m)
+    const kind = inferMediaType(m)
+    const alt = mediaDisplayName(m).replace(/[\[\]\r\n]/g, ' ').trim() || '媒体附件'
+    if (url && (kind === 'image' || kind === 'video')) {
       lines.push(`![${alt}](${url})`)
     } else if (url) {
       lines.push(`[${alt}](${url})`)
-    } else if (alt) {
-      lines.push(alt)
     }
   }
-  return lines.join('\n')
+  return lines.join('\n\n')
+}
+
+function isRedundantMediaCaption(body: string, title: string | undefined, media: any[]): boolean {
+  const norm = (s: string) => s.replace(/\.[^.\s]{1,6}$/, '').replace(/[\s·\-—:：,，.。!！?？]+/g, '').toLowerCase()
+  const nb = norm(body)
+  if (!nb) return true
+  if (title && nb === norm(title)) return true
+  return media.some(m => {
+    const name = mediaDisplayName(m)
+    return Boolean(name && nb === norm(name))
+  })
+}
+
+function stripDuplicateTitleFromPreview(title: string | undefined, preview: string): { displayTitle?: string; displayPreview: string } {
+  const cleanTitle = (title || '').trim()
+  const cleanPreview = preview.replace(/\s+/g, ' ').trim()
+  if (!cleanTitle) {
+    return { displayPreview: cleanPreview }
+  }
+  if (!cleanPreview || cleanPreview === cleanTitle) {
+    return { displayPreview: cleanTitle }
+  }
+  if (cleanPreview.startsWith(cleanTitle)) {
+    const rest = cleanPreview.slice(cleanTitle.length).replace(/^[\s:：—\-·.,，。]+/, '').trim()
+    if (!rest) return { displayPreview: cleanTitle }
+    return { displayTitle: cleanTitle, displayPreview: rest }
+  }
+  return { displayTitle: cleanTitle, displayPreview: cleanPreview }
 }
 
 function normalizeMemoryItem(raw: any, index: number): MemoryMentionItem | null {
   if (!raw || typeof raw !== 'object') return null
-  const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : undefined
+  const rawTitle = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : undefined
   const mediaList = Array.isArray(raw.media) ? raw.media.filter(Boolean) : []
   const childrenList = Array.isArray(raw.children) ? raw.children.filter(Boolean) : []
   const childrenIds = Array.isArray(raw.childrenIds) ? raw.childrenIds.filter(Boolean) : []
   const childrenCount = childrenIds.length || childrenList.length || 0
 
-  let primaryText = stripLegacyCiteTokens(
+  const allMedia = [
+    ...mediaList,
+    ...childrenList.flatMap((child: any) => (Array.isArray(child?.media) ? child.media.filter(Boolean) : [])),
+  ]
+
+  let bodyText = stripLegacyCiteTokens(
     raw.body ?? raw.content ?? raw.text ?? raw.bodyPreview ?? raw.summary ?? raw.note ?? '',
   )
-  if (!primaryText && childrenList.length > 0) {
-    primaryText = childrenList
+  if (!bodyText && childrenList.length > 0) {
+    bodyText = childrenList
       .map((child: any) =>
         stripLegacyCiteTokens(child?.body ?? child?.bodyPreview ?? child?.title ?? ''),
       )
       .filter(Boolean)
       .join('\n\n')
   }
-  if (!primaryText && title) {
-    primaryText = stripLegacyCiteTokens(title)
-  }
-  if (!primaryText && mediaList.length > 0) {
-    primaryText = stripLegacyCiteTokens(formatMediaFallback(mediaList))
+
+  const mediaMd = formatMediaMarkdown(allMedia)
+  let primaryText = ''
+  if (allMedia.length > 0 && mediaMd) {
+    if (bodyText && !isRedundantMediaCaption(bodyText, rawTitle, allMedia)) {
+      primaryText = `${bodyText}\n\n${mediaMd}`
+    } else {
+      primaryText = mediaMd
+    }
+  } else {
+    primaryText = bodyText || (rawTitle ? stripLegacyCiteTokens(rawTitle) : '')
   }
   if (!primaryText) return null
 
-  const rawPreview = stripLegacyCiteTokens(raw.bodyPreview ?? '') || primaryText
-  const preview = rawPreview.replace(/\s+/g, ' ').slice(0, 140)
-  const sourceMeta = raw.sourceMeta && typeof raw.sourceMeta === 'object' ? raw.sourceMeta : {}
-  const sourceRaw =
-    sourceMeta.source ||
-    sourceMeta.origin ||
-    sourceMeta.channel ||
-    raw.source ||
-    raw.origin ||
-    raw.channel ||
-    ''
-  const source = sourceRaw === '屏幕摘录' ? '屏幕捕捉' : String(sourceRaw || '').trim() || undefined
+  const firstVisual = allMedia.find(m => {
+    const k = inferMediaType(m)
+    return k === 'image' || k === 'video'
+  })
+  const mediaKind = firstVisual ? inferMediaType(firstVisual) : (allMedia[0] ? inferMediaType(allMedia[0]) : undefined)
+  const thumbUrl = firstVisual && mediaKind === 'image' ? resolveMemoryMediaUrl(firstVisual) : undefined
+
+  const fallbackMediaLabel = mediaKind === 'video' ? '插入本地视频' : mediaKind === 'image' ? '插入图片' : '插入媒体附件'
+  const rawPreview = stripLegacyCiteTokens(raw.bodyPreview ?? '') || bodyText || rawTitle || fallbackMediaLabel
+  const { displayTitle, displayPreview } = stripDuplicateTitleFromPreview(rawTitle, rawPreview.slice(0, 180))
   const tags = Array.isArray(raw.tags)
-    ? raw.tags.map((t: any) => String(t || '').trim()).filter(Boolean).slice(0, 4)
+    ? raw.tags.map((t: any) => String(t || '').trim()).filter(Boolean).slice(0, 3)
     : undefined
-  const blockKind =
-    typeof raw.blockKind === 'string' && raw.blockKind
-      ? raw.blockKind
-      : (typeof raw.kind === 'string' ? raw.kind : (typeof raw.sourceType === 'string' ? raw.sourceType : undefined))
 
   return {
     id: String(raw.id || raw.qid || `mem-${index}`),
-    title,
+    title: displayTitle,
     text: primaryText,
-    preview,
-    source,
-    blockKind,
-    mediaCount: mediaList.length > 0 ? mediaList.length : undefined,
+    preview: displayPreview.slice(0, 120),
+    mediaCount: allMedia.length > 0 ? allMedia.length : undefined,
     childrenCount: childrenCount > 0 ? childrenCount : undefined,
     tags,
+    thumbUrl,
+    mediaKind,
   }
+}
+
+function dedupeMentionItems(items: MemoryMentionItem[]): MemoryMentionItem[] {
+  const seen = new Set<string>()
+  const out: MemoryMentionItem[] = []
+  for (const item of items) {
+    const fp = `${(item.title || '').trim().toLowerCase()}|${item.preview.replace(/\s+/g, '').toLowerCase().slice(0, 72)}|${item.childrenCount || 0}`
+    if (seen.has(fp)) continue
+    seen.add(fp)
+    out.push(item)
+  }
+  return out
 }
 
 function extractResultArray(res: any): any[] {
@@ -183,7 +229,6 @@ function searchLocalCorpus(query: string): MemoryMentionItem[] {
             item?.bodyPreview,
             item?.text,
             item?.note,
-            item?.source,
             ...(Array.isArray(item?.tags) ? item.tags : []),
           ]
             .filter(Boolean)
@@ -193,9 +238,11 @@ function searchLocalCorpus(query: string): MemoryMentionItem[] {
         })
         .slice(0, 15)
     : list.slice(0, 15)
-  return filtered
-    .map((item: any, idx: number) => normalizeMemoryItem(item, idx))
-    .filter((x: MemoryMentionItem | null): x is MemoryMentionItem => x !== null)
+  return dedupeMentionItems(
+    filtered
+      .map((item: any, idx: number) => normalizeMemoryItem(item, idx))
+      .filter((x: MemoryMentionItem | null): x is MemoryMentionItem => x !== null)
+  )
 }
 
 let fetchSeq = 0
@@ -206,16 +253,16 @@ async function runMemoryFetch(query: string, seq: number): Promise<void> {
   let items: MemoryMentionItem[] | null = null
 
   if (noe.connected) {
-    // Primary path: Wave 2 memory.stream.search (empty query returns latest blocks)
     try {
-      const res = await noe.request('memory.stream.search', { query: trimmed, limit: 15 })
+      const res = await noe.request('memory.stream.search', { query: trimmed, limit: 20 })
       if (seq !== fetchSeq || !state.open) return
       const rows = extractResultArray(res)
-      items = rows
-        .map((r, i) => normalizeMemoryItem(r, i))
-        .filter((x): x is MemoryMentionItem => x !== null)
+      items = dedupeMentionItems(
+        rows
+          .map((r, i) => normalizeMemoryItem(r, i))
+          .filter((x): x is MemoryMentionItem => x !== null)
+      )
     } catch {
-      // Fallback to local d.corpus only when memory.stream.search is unavailable
       items = searchLocalCorpus(trimmed)
     }
   } else {
@@ -352,8 +399,8 @@ export function EditorMemoryMention() {
 
   useEffect(() => {
     if (!s.open) return
-    const pad = 10
-    const width = Math.min(352, window.innerWidth - pad * 2)
+    const pad = 12
+    const width = Math.min(360, window.innerWidth - pad * 2)
     const estHeight = 310
     const left = Math.max(pad, Math.min(window.innerWidth - width - pad, s.left))
     const fitsBelow = s.top + estHeight <= window.innerHeight - pad
@@ -392,16 +439,17 @@ export function EditorMemoryMention() {
         position: 'fixed',
         top: `${coords.top}px`,
         left: `${coords.left}px`,
-        width: 'min(352px, calc(100vw - 20px))',
+        width: 'min(360px, calc(100vw - 24px))',
         maxHeight: 312,
         zIndex: 520,
+        boxSizing: 'border-box',
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
-        borderRadius: 12,
-        background: 'color-mix(in srgb, var(--panel) 96%, transparent)',
-        backdropFilter: 'blur(16px)',
-        WebkitBackdropFilter: 'blur(16px)',
+        borderRadius: 14,
+        background: 'color-mix(in srgb, var(--bg-overlay) 96%, transparent)',
+        backdropFilter: 'blur(18px)',
+        WebkitBackdropFilter: 'blur(18px)',
         border: '1px solid var(--line)',
         boxShadow: 'var(--shadow-pop)',
         color: 'var(--ink)',
@@ -413,15 +461,17 @@ export function EditorMemoryMention() {
           display: 'flex',
           alignItems: 'center',
           gap: 6,
-          padding: '7px 10px',
+          padding: '8px 12px',
           borderBottom: '1px solid var(--line-soft)',
           fontSize: 11.5,
           color: 'var(--muted)',
           flexShrink: 0,
+          boxSizing: 'border-box',
+          minWidth: 0,
         }}
       >
         <Brain size={13} style={{ color: 'var(--point)', flexShrink: 0 }} />
-        <span style={{ fontWeight: 500, color: 'var(--ink)' }}>调取记忆</span>
+        <span style={{ fontWeight: 500, color: 'var(--ink)', whiteSpace: 'nowrap' }}>调取记忆</span>
         {s.query ? (
           <span
             style={{
@@ -440,7 +490,7 @@ export function EditorMemoryMention() {
             @{s.query}
           </span>
         ) : null}
-        <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: 'var(--faint)' }}>
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: 'var(--faint)', flexShrink: 0 }}>
           {s.loading ? (
             <Loader2 size={12} style={{ animation: 'nf-storage-spin 0.9s linear infinite' }} />
           ) : (
@@ -456,8 +506,11 @@ export function EditorMemoryMention() {
         style={{
           flex: 1,
           minHeight: 0,
+          minWidth: 0,
           overflowY: 'auto',
-          padding: 5,
+          overflowX: 'hidden',
+          padding: 6,
+          boxSizing: 'border-box',
           display: 'flex',
           flexDirection: 'column',
           gap: 2,
@@ -465,11 +518,12 @@ export function EditorMemoryMention() {
       >
         {s.items.length === 0 ? (
           <div style={{ padding: '18px 12px', textAlign: 'center', fontSize: 12, color: 'var(--faint)' }}>
-            {s.loading ? '正在检索记忆…' : (s.query ? `未找到与「${s.query}」相关的记忆` : '暂无可调取的记忆条目')}
+            {s.loading ? '正在检索记忆…' : (s.query ? `未找到与「${s.query}」相关的记忆` : '暂无可调取的记忆')}
           </div>
         ) : (
           s.items.map((item, idx) => {
             const active = idx === s.activeIndex
+            const hasMeta = !!(item.childrenCount || item.mediaCount || (item.tags && item.tags.length > 0))
             return (
               <button
                 key={item.id}
@@ -486,26 +540,77 @@ export function EditorMemoryMention() {
                 onMouseDown={e => e.preventDefault()}
                 onClick={() => commitSelection(item)}
                 style={{
+                  boxSizing: 'border-box',
                   display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'flex-start',
-                  gap: 3,
+                  flexDirection: (item.thumbUrl || item.mediaKind === 'video') ? 'row' : 'column',
+                  alignItems: (item.thumbUrl || item.mediaKind === 'video') ? 'center' : 'stretch',
+                  flexShrink: 0,
+                  gap: (item.thumbUrl || item.mediaKind === 'video') ? 10 : 3,
                   width: '100%',
+                  minWidth: 0,
+                  maxWidth: '100%',
+                  overflow: 'hidden',
                   textAlign: 'left',
-                  padding: '7px 9px',
-                  borderRadius: 8,
+                  padding: '8px 10px',
+                  borderRadius: 9,
                   background: active ? 'var(--point-soft)' : 'transparent',
                   color: 'var(--ink)',
                   cursor: 'pointer',
                   transition: 'background-color 100ms ease',
                 }}
               >
+                {item.thumbUrl ? (
+                  <img
+                    src={item.thumbUrl}
+                    alt=""
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 7,
+                      objectFit: 'cover',
+                      objectPosition: 'top center',
+                      flexShrink: 0,
+                      border: '1px solid var(--line-soft)',
+                      background: 'var(--bg-subtle)',
+                    }}
+                  />
+                ) : item.mediaKind === 'video' ? (
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 7,
+                      flexShrink: 0,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      background: 'var(--ink)',
+                      color: 'var(--bg-canvas)',
+                    }}
+                  >
+                    <Film size={15} />
+                  </span>
+                ) : null}
+                <span
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 3,
+                    flex: 1,
+                    minWidth: 0,
+                    maxWidth: '100%',
+                    overflow: 'hidden',
+                  }}
+                >
                 {item.title && (
                   <span
                     style={{
-                      fontSize: 12,
+                      display: 'block',
+                      fontSize: 12.5,
                       fontWeight: 600,
                       color: active ? 'var(--point)' : 'var(--ink)',
+                      minWidth: 0,
                       maxWidth: '100%',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
@@ -518,62 +623,53 @@ export function EditorMemoryMention() {
                 <span
                   style={{
                     fontSize: 12.5,
-                    lineHeight: 1.48,
+                    lineHeight: 1.5,
                     color: active ? 'var(--ink)' : 'var(--muted)',
+                    minWidth: 0,
+                    maxWidth: '100%',
                     display: '-webkit-box',
                     WebkitLineClamp: 2,
                     WebkitBoxOrient: 'vertical',
                     overflow: 'hidden',
+                    overflowWrap: 'anywhere',
                     wordBreak: 'break-word',
                   }}
                 >
                   {item.preview}
                 </span>
-                {(item.blockKind || item.mediaCount || item.childrenCount || item.source || (item.tags && item.tags.length > 0)) && (
+                {hasMeta && (
                   <span
                     style={{
-                      display: 'inline-flex',
+                      display: 'flex',
                       alignItems: 'center',
                       gap: 6,
                       fontSize: 10.5,
                       color: 'var(--faint)',
+                      minWidth: 0,
                       maxWidth: '100%',
                       overflow: 'hidden',
                     }}
                   >
-                    {item.blockKind && BLOCK_KIND_LABELS[item.blockKind] && (
-                      <span
-                        style={{
-                          whiteSpace: 'nowrap',
-                          padding: '0 5px',
-                          borderRadius: 4,
-                          background: 'var(--line-soft)',
-                          color: 'var(--muted)',
-                        }}
-                      >
-                        {BLOCK_KIND_LABELS[item.blockKind]}
-                      </span>
-                    )}
                     {item.childrenCount ? (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap', flexShrink: 0 }}>
                         <Layers size={10} />
-                        {item.childrenCount} 块
+                        含 {item.childrenCount} 块
                       </span>
                     ) : null}
                     {item.mediaCount ? (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}>
-                        <ImageIcon size={10} />
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap', flexShrink: 0 }}>
+                        {item.mediaKind === 'video' ? <Film size={10} /> : <ImageIcon size={10} />}
                         {item.mediaCount}
                       </span>
                     ) : null}
-                    {item.source && <span style={{ whiteSpace: 'nowrap' }}>{item.source}</span>}
                     {item.tags && item.tags.length > 0 && (
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {item.tags.map(t => (t.startsWith('#') ? t : `#${t}`)).join(' ')}
                       </span>
                     )}
                   </span>
                 )}
+                </span>
               </button>
             )
           })

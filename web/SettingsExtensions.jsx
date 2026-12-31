@@ -267,7 +267,7 @@ export function PluginPresetModal({ presetForm, setPresetForm, mcpServers, setMc
       const rows = await noe.request('mcp.remove', { id: presetForm.id })
       setMcpServers(Array.isArray(rows) ? rows : [])
       setPresetForm(null)
-      toast(`已移除 ${isFeishu ? '飞书' : 'QQ 邮箱'} 连接器`)
+      toast(`已移除 ${isFeishu ? '飞书' : 'QQ 邮箱'} MCP 服务`)
     } catch (e) { toast(e?.message || '移除失败') } finally { setBusy(false) }
   }
 
@@ -283,7 +283,7 @@ export function PluginPresetModal({ presetForm, setPresetForm, mcpServers, setMc
               </span>
               <div>
                 <Dialog.Title className="nf-sd-title">
-                  {isFeishu ? '配置飞书连接器' : '配置 QQ 邮箱连接器'}
+                  {isFeishu ? '配置飞书 MCP 服务' : '配置 QQ 邮箱 MCP 服务'}
                 </Dialog.Title>
                 <div className="nf-sd-sub">{renderStatusPill(existingSrv)}</div>
               </div>

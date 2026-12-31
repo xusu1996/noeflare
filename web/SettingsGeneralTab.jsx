@@ -9,7 +9,14 @@ import { SplashGallery } from './SplashGallery.jsx'
 import { getSplashPlugin } from './splash-themes.js'
 import { Toggle } from './SettingsExtensions.jsx'
 import { SEASON_META, resolveActiveSeason } from './components/SeasonalAccent.tsx'
+import { ThemePreviewThumb, WeTypeVisualRadioGroup } from './components/CapabilityIllustrations.tsx'
 import { useWorkbenchVersion } from './workbench/store.js'
+
+const THEME_VISUAL_OPTS = [
+  { value: 'auto', label: '跟随系统', renderPreview: () => <ThemePreviewThumb mode="auto" /> },
+  { value: 'ink', label: '宣纸浅色', renderPreview: () => <ThemePreviewThumb mode="ink" /> },
+  { value: 'night', label: '墨夜深色', renderPreview: () => <ThemePreviewThumb mode="night" /> },
+]
 
 export function SettingsGeneralTab({
   displayName, setDisplayName,
@@ -122,7 +129,7 @@ export function SettingsGeneralTab({
         <div className="nf-card-row">
           <div className="nf-card-meta">
             <span className="nf-label">全局快捷键</span>
-            <span className="nf-desc">在任意应用中快速呼出语料捕捉或搜索语料库</span>
+            <span className="nf-desc">在任意应用中快速呼出屏幕捕捉或检索记忆流</span>
           </div>
           <span className="nf-shortcut-pill">
             {fmtShortcut('⌥⇧S')} 捕捉 · {fmtShortcut('⌥⇧L')} 搜索
@@ -176,17 +183,20 @@ export function SettingsAppearanceTab({
       <h2 className="nf-sec-title">外观</h2>
 
       <div className="nf-card">
-        <div className="nf-card-row">
+        <div className="nf-card-row col">
           <div className="nf-card-meta">
-            <span className="nf-label">主题</span>
+            <span className="nf-label">外观主题</span>
             <span className="nf-desc">跟随系统自动切换昼夜，也可固定为宣纸浅色或墨夜深色</span>
           </div>
-          <SegmentedControl
-            ariaLabel="主题切换"
-            value={theme}
-            onChange={updateTheme}
-            options={[['auto', '跟随系统'], ['ink', '宣纸浅色'], ['night', '墨夜深色']]}
-          />
+          <div style={{ marginTop: 4 }}>
+            <WeTypeVisualRadioGroup
+              ariaLabel="主题切换"
+              columns={3}
+              value={theme}
+              options={THEME_VISUAL_OPTS}
+              onChange={updateTheme}
+            />
+          </div>
         </div>
         <div className="nf-card-row">
           <div className="nf-card-meta">
@@ -219,6 +229,20 @@ export function SettingsAppearanceTab({
 
       <h3 className="nf-group-label">默认正文排版</h3>
       <div className="nf-card">
+        <div className="nf-card-row col">
+          <div
+            className="nf-wt-typo-preview"
+            style={{
+              fontFamily: serif
+                ? '"Songti SC", "Noto Serif SC", "STSong", Georgia, serif'
+                : 'var(--font-sans)',
+              fontSize: `${fontSize}px`,
+              lineHeight: lineHeight,
+            }}
+          >
+            思想在安静的留白里沉淀，文字于克制的节奏中成形。
+          </div>
+        </div>
         <div className="nf-card-row">
           <div className="nf-card-meta">
             <span className="nf-label">正文字体</span>

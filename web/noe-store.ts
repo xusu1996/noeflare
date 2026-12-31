@@ -93,6 +93,7 @@ export interface NoeSettings {
   provider?: string
   model?: string
   reasoningEffort?: string
+  studioReasoningEffort?: string
   policy?: string
   speakingRate?: number
   stepDisplay?: string
@@ -504,6 +505,23 @@ function upsertPartnerTask(raw: any): PartnerTaskItem | null {
   }
   store.partnerTasks.set(taskId, item)
   return item
+}
+
+let focusedPartnerTaskId = ''
+
+export function getFocusedPartnerTaskId(): string {
+  return focusedPartnerTaskId
+}
+
+export function consumeFocusedPartnerTaskId(): string {
+  const id = focusedPartnerTaskId
+  focusedPartnerTaskId = ''
+  return id
+}
+
+export function setFocusedPartnerTaskId(taskId: string): void {
+  focusedPartnerTaskId = String(taskId || '').trim()
+  update()
 }
 
 export function getPartnerTasks(): PartnerTaskItem[] {

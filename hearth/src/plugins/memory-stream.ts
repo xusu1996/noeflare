@@ -256,5 +256,30 @@ export const memoryStreamPlugin = {
       },
       summarize: (_a, r) => r ? `沉淀记忆块「${r.title}」` : '沉淀新记忆块',
     })
+
+    ctx.tools.register({
+      name: 'memory.delete',
+      plugin: 'plugin-memory-stream',
+      risk: 'write',
+      description: '删除作者明确要求移除的一条记忆流卡片索引。此工具强制触发前端一键确认卡片，仅在作者点击「允许」后执行；请尽量同时传入 title 便于确认卡展示。',
+      parameters: {
+        type: 'object',
+        required: ['id'],
+        properties: {
+          id: {type: 'string', description: '要删除的记忆卡片 ID'},
+          title: {type: 'string', maxLength: 160, description: '记忆标题或摘要（用于向作者展示确认卡片）'},
+        },
+      },
+      async run(args) {
+        const id = str(args.id, 'id')
+        const existing = await ctx.memoryStream.get(id).catch(() => null)
+        await ctx.memoryStream.delete(id)
+        return {ok: true, id, title: existing?.title || args.title || ''}
+      },
+      summarize: (a, r) => {
+        const title = r?.title || a?.title
+        return title ? `删除记忆卡片「${title}」` : `删除记忆卡片 (${a?.id || ''})`
+      },
+    })
   },
 }

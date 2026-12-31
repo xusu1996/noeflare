@@ -1,18 +1,44 @@
 import React from 'react'
 import { noe } from './hearth.js'
 import { toast } from './ui.js'
+import { SegmentedControl } from './Primitives.jsx'
 import { SAMPLE_PROFILE, SAMPLE_CONVENTION } from './SettingsExtensions.jsx'
+
+const STUDIO_EFFORT_OPTIONS = [
+  ['off', '关闭 (极速)'],
+  ['low', '低 (推荐)'],
+  ['medium', '标准'],
+  ['high', '高 (深思)'],
+]
 
 export function SettingsMemoryTab({
   profileText, setProfileText,
   conventionText, setConventionText,
   speakingRate, updateSpeakingRate,
+  studioReasoningEffort = 'low', updateStudioReasoningEffort,
 }) {
   return (
     <>
       <h2 className="nf-sec-title">创作</h2>
       <p className="nf-sec-intro">遵循行业通用的 AGENTS.md 规范：写下你的长期文风、工作区约定与口播节奏，每次对话 Susie 都会自动读取遵循。</p>
 
+      <h3 className="nf-group-label">创作台内联 AI</h3>
+      <div className="nf-card">
+        <div className="nf-card-row">
+          <div className="nf-card-meta">
+            <span className="nf-label">划词改写与「/」生成思考力度</span>
+            <span className="nf-desc">推荐「低」档位：约 1 秒内秒出且文笔更灵动；采用无状态单次调用，不写入本地会话日志、零内存残留</span>
+          </div>
+          <SegmentedControl
+            value={studioReasoningEffort}
+            options={STUDIO_EFFORT_OPTIONS}
+            onChange={v => updateStudioReasoningEffort?.(v)}
+            ariaLabel="创作台内联 AI 思考力度"
+          />
+        </div>
+      </div>
+
+      <h3 className="nf-group-label">写作档案与约定</h3>
       <div className="nf-card">
         <div className="nf-card-row col">
           <div className="nf-card-row-head">

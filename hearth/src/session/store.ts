@@ -69,6 +69,7 @@ export type SessionEventBody =
   | {type: 'todo', items: {text: string, done: boolean, status?: 'pending' | 'in_progress' | 'done'}[]}
   | {type: 'title', title: string}
   | {type: 'compaction', summary: string, uptoSeq: number}
+  | {type: 'topic.break', uptoSeq: number, label?: string}
   | {type: 'session.meta', engineId?: EngineId, engineSessionRef?: string, workspaceMode?: 'sandbox' | 'mounted', mountedPath?: string | null, extraDirs?: string[]}
   | {type: 'session.pin', pinned: boolean}
   | {type: 'task.receipt', taskId: string, runId: string, taskSessionId: string, taskSpaceId: string, partnerId: string, partnerName: string, engineId: EngineId, title: string, status: 'done' | 'error' | 'cancelled', summary: string}
@@ -529,9 +530,15 @@ export class Sessions extends Service {
       flushBatchImages()
     }
     const startAt = (() => {
-      const c = [...events].reverse().find(e => e.type === 'compaction') as any
-      if (c) out.push({role: 'user', content: `（以下为早前对话的结构化摘要）\n${c.summary}`}, {role: 'assistant', content: '好的，我已掌握此前的写作上下文、检索结论与引用编号。'})
-      return c ? c.uptoSeq : 0
+      const boundary = [...events].reverse().find(e => e.type === 'compaction' || e.type === 'topic.break') as any
+      if (boundary?.type === 'compaction') {
+        out.push({role: 'user', content: `（以下为早前对话的结构化摘要）\n${boundary.summary}`}, {role: 'assistant', content: '好的，我已掌握此前的写作上下文、检索结论与引用编号。'})
+        return boundary.uptoSeq
+      }
+      if (boundary?.type === 'topic.break') {
+        return boundary.uptoSeq
+      }
+      return 0
     })()
 
     const visibleEvents = events.filter(e => e.seq > startAt)
@@ -616,7 +623,46 @@ export class Sessions extends Service {
     const clean = summary.trim().slice(0, 16000)
     if (!clean) fail('E_INVALID', '摘要不能为空')
     await this.append(spaceId, sessionId, [{type: 'compaction', summary: clean, uptoSeq}])
+    // Trim bulky raw `reasoning` text from older compacted assistant events (keep latest 15 assistant turns' reasoning
+    // and preserve 100% of user/assistant dialogue text + `reasoningMs` verbatim) so long-lived sessions stay light.
+    await this.mutex.run(sessionId, async () => {
+      const s = await this.read(spaceId, sessionId)
+      const assistantSeqs = s.events.filter(e => e.type === 'assistant').map(e => e.seq)
+      const keepReasoningFromSeq = assistantSeqs.length > 15 ? assistantSeqs[assistantSeqs.length - 15] : 0
+      let trimmed = false
+      for (const e of s.events) {
+        if (e.type === 'assistant' && e.reasoning && e.seq <= uptoSeq && e.seq < keepReasoningFromSeq) {
+          delete e.reasoning
+          trimmed = true
+        }
+      }
+      if (trimmed) {
+        const {atomicWrite} = await import('../core/util.ts')
+        const lines = [JSON.stringify(s.header), ...s.events.map(ev => JSON.stringify(ev))]
+        await atomicWrite(s.path, lines.join('\n') + '\n')
+      }
+    })
     return this.stats(spaceId, sessionId)
+  }
+
+  /**
+   * Insert a non-destructive `topic.break` ("新起话头") divider into a continuous chat stream:
+   * all earlier messages remain 100% scrollable in the UI, while the LLM starts fresh after `uptoSeq`
+   * (and any external CLI `engineSessionRef` is cleared so external engines also begin a clean context).
+   */
+  async insertTopicBreak(spaceId: string, sessionId: string, label?: string) {
+    const s = await this.read(spaceId, sessionId)
+    const lastEv = s.events.length ? s.events[s.events.length - 1] : null
+    if (!lastEv || lastEv.type === 'topic.break') {
+      return {added: false, uptoSeq: lastEv?.seq || 0, stats: await this.stats(spaceId, sessionId)}
+    }
+    const cleanLabel = typeof label === 'string' && label.trim() ? label.trim().slice(0, 80) : undefined
+    const bodies: SessionEventBody[] = [{type: 'topic.break', uptoSeq: lastEv.seq, ...(cleanLabel ? {label: cleanLabel} : {})}]
+    if (this.resolveMeta(s).engineSessionRef) {
+      bodies.push({type: 'session.meta', engineSessionRef: ''})
+    }
+    await this.append(spaceId, sessionId, bodies)
+    return {added: true, uptoSeq: lastEv.seq, stats: await this.stats(spaceId, sessionId)}
   }
 
   async saveSubagentMessages(spaceId: string, subagentId: string, messages: ChatMessage[], role: string) {

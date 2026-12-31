@@ -291,7 +291,7 @@ export class Spaces extends Service {
       const p = this.partnerRoot(id)
       await mkdir(p, {recursive: true})
       const slug = id.slice(8)
-      let displayName = slug === 'noe' ? 'Noe · 创作伙伴' : slug
+      let displayName = slug === 'noe' ? 'Susie · 创作主理人' : slug
       try {
         const reg = await readJSON<{partners?: {id?: string, name?: string, role?: string}[]}>(
           join(this.dataDir, 'partners', 'registry.json'),

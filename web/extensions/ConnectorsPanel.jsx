@@ -105,10 +105,10 @@ export function ConnectorsPanel({
         const res = await noe.request('mcp.importJson', { json: customModal.jsonText })
         onMcpUpdated?.(Array.isArray(res?.servers) ? res.servers : [])
         setCustomModal(null)
-        toast(`已导入 ${res?.imported?.length || 0} 个 MCP 连接器`)
+        toast(`已导入 ${res?.imported?.length || 0} 个 MCP 服务`)
         return
       }
-      if (!customModal.name.trim()) return toast('请填写连接器名称')
+      if (!customModal.name.trim()) return toast('请填写 MCP 服务名称')
       const payload = customModal.mode === 'remote'
         ? {
             ...(customModal.id ? { id: customModal.id } : {}),
@@ -130,7 +130,7 @@ export function ConnectorsPanel({
       const rows = await noe.request('mcp.save', payload)
       onMcpUpdated?.(rows)
       setCustomModal(null)
-      toast(customModal.isNew ? '已添加外部连接器' : '已更新外部连接器')
+      toast(customModal.isNew ? '已添加外部 MCP 服务' : '已更新外部 MCP 服务')
     } catch (e) {
       toast(e?.message || '保存失败')
     } finally {
@@ -154,14 +154,14 @@ export function ConnectorsPanel({
   }
 
   const removeCustom = async srv => {
-    const ok = await dialog(`移除连接器「${srv.name}」？`, '将断开此 MCP 服务并清除关联的钥匙串凭证。', '确认移除')
+    const ok = await dialog(`移除 MCP 服务「${srv.name}」？`, '将断开此 MCP 服务并清除关联的钥匙串凭证。', '确认移除')
     if (!ok) return
     setBusy('remove')
     try {
       const rows = await noe.request('mcp.remove', { id: srv.id })
       onMcpUpdated?.(rows)
       setCustomModal(null)
-      toast(`已移除连接器「${srv.name}」`)
+      toast(`已移除 MCP 服务「${srv.name}」`)
     } catch (e) {
       toast(e?.message || '移除失败')
     } finally {
@@ -174,7 +174,7 @@ export function ConnectorsPanel({
       <div className="nf-cindy-sec">
         <div className="nf-cindy-sec-head">
           <div>
-            <h3 className="nf-cindy-sec-title">内置服务连接器</h3>
+            <h3 className="nf-cindy-sec-title">内置 MCP 服务</h3>
             <p className="nf-cindy-sec-sub">让所有伙伴与执行引擎直接读写你的外部工作资料，点击任意项进行配置。</p>
           </div>
         </div>
@@ -227,7 +227,7 @@ export function ConnectorsPanel({
       <div className="nf-cindy-sec">
         <div className="nf-cindy-sec-head">
           <div>
-            <h3 className="nf-cindy-sec-title">外部 MCP 连接器（{customServers.length}）</h3>
+            <h3 className="nf-cindy-sec-title">外部 MCP 服务（{customServers.length}）</h3>
             <p className="nf-cindy-sec-sub">接入自定义 Stdio 本地服务或 Streamable HTTP / SSE 远程 MCP 服务器，也支持直接粘贴 JSON 批量导入。</p>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -241,7 +241,7 @@ export function ConnectorsPanel({
           {filteredCustom.length === 0 ? (
             <div className="nf-list-row is-compact">
               <span className="nf-list-desc">
-                {q ? '没有找到匹配的外部连接器。' : '暂未接入自定义 MCP 服务，点击右上角「添加连接器」或「JSON 导入」即可接入。'}
+                {q ? '没有找到匹配的外部 MCP 服务。' : '暂未接入自定义 MCP 服务，点击右上角「添加 MCP」或「从 JSON 导入」即可接入。'}
               </span>
             </div>
           ) : (
@@ -343,7 +343,7 @@ export function ConnectorsPanel({
                 <span className="nf-list-ico"><Plug size={16} /></span>
                 <div>
                   <Dialog.Title className="nf-sd-title">
-                    {customModal?.isNew ? '添加外部 MCP 连接器' : `配置连接器：${customModal?.name || ''}`}
+                    {customModal?.isNew ? '添加外部 MCP 服务' : `配置 MCP：${customModal?.name || ''}`}
                   </Dialog.Title>
                   <div className="nf-sd-sub">
                     {customModal?.srv ? statusBadgeOf(customModal.srv).text : '敏感环境变量与请求头自动加密存入系统钥匙串'}
@@ -360,7 +360,7 @@ export function ConnectorsPanel({
                 {customModal.isNew && (
                   <div style={{ marginBottom: 6 }}>
                     <SegmentedControl
-                      ariaLabel="连接器类型"
+                      ariaLabel="MCP 传输类型"
                       value={customModal.mode}
                       onChange={v => setCustomModal(m => ({ ...m, mode: v }))}
                       options={[['stdio', 'Stdio 本地服务'], ['remote', 'HTTP / SSE'], ['json', 'JSON 导入']]}

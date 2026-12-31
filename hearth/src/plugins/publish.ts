@@ -222,7 +222,7 @@ const DEFAULT_SETTINGS: PublishSettings = {
   schema: 1,
   enabled: true,
   target: 'auto',
-  taskSpaceName: 'noeflare-publish',
+  taskSpaceName: 'susie-publish',
   platforms: {},
 }
 
@@ -234,7 +234,7 @@ const PUBLISH_PLATFORM_IDS = PUBLISH_PLATFORMS.map(p => p.id)
  * When `workId` is omitted/empty, returns `baseName` unchanged for backward compatibility.
  */
 export function resolveTaskSpaceName(baseName: string, workId?: string): string {
-  const base = String(baseName || 'noeflare-publish').trim().slice(0, 64) || 'noeflare-publish'
+  const base = String(baseName || 'susie-publish').trim().slice(0, 64) || 'susie-publish'
   const rawWork = String(workId || '').trim()
   if (!rawWork) return base
 
@@ -698,7 +698,7 @@ function buildEgoDispatchScript(payloadPath: string): string {
   return `
 const fs = await import("node:fs/promises");
 const payload = JSON.parse(await fs.readFile(${pathLit}, "utf8"));
-const spaceName = payload.taskSpaceName || "noeflare-publish";
+const spaceName = payload.taskSpaceName || "susie-publish";
 async function acquireTask() {
   try {
     return await useTaskSpace(spaceName);
@@ -724,7 +724,7 @@ function buildEgoDispatchBatchScript(payloadPath: string): string {
   return `
 const fs = await import("node:fs/promises");
 const payload = JSON.parse(await fs.readFile(${pathLit}, "utf8"));
-const defaultSpaceName = payload.taskSpaceName || "noeflare-publish";
+const defaultSpaceName = payload.taskSpaceName || "susie-publish";
 async function acquireTask(spaceName) {
   try {
     return await useTaskSpace(spaceName);
@@ -787,7 +787,7 @@ export class PublishService extends Service {
   private async loadConfig(): Promise<PublishSettings> {
     const raw = await readJSON<Partial<PublishSettings>>(this.file, DEFAULT_SETTINGS)
     const target: PublishTarget = raw?.target === 'ego' || raw?.target === 'builtin' ? raw.target : 'auto'
-    const taskSpaceName = String(raw?.taskSpaceName || 'noeflare-publish').trim().slice(0, 64) || 'noeflare-publish'
+    const taskSpaceName = String(raw?.taskSpaceName || 'susie-publish').trim().slice(0, 64) || 'susie-publish'
     const platforms = raw?.platforms && typeof raw.platforms === 'object' ? raw.platforms : {}
     return {
       schema: 1,
@@ -837,7 +837,7 @@ export class PublishService extends Service {
       enabled: patch.enabled !== undefined ? !!patch.enabled : cur.enabled,
       target: patch.target === 'auto' || patch.target === 'ego' || patch.target === 'builtin' ? patch.target : cur.target,
       taskSpaceName: patch.taskSpaceName !== undefined
-        ? (String(patch.taskSpaceName || '').trim().slice(0, 64) || 'noeflare-publish')
+        ? (String(patch.taskSpaceName || '').trim().slice(0, 64) || 'susie-publish')
         : cur.taskSpaceName,
       platforms: patch.platforms && typeof patch.platforms === 'object'
         ? {...cur.platforms, ...patch.platforms}
@@ -1045,7 +1045,7 @@ export class PublishService extends Service {
         if (!egoPath) {
           fail('E_UNAVAILABLE', '未检测到 ego lite / ego-browser，请在「设置 → 自动操作」中切换为「自动优先」或「仅内置浏览器」。')
         }
-        const payloadFile = join(tmpdir(), `noeflare-publish-${shortId('pub')}-${now()}.json`)
+        const payloadFile = join(tmpdir(), `susie-publish-${shortId('pub')}-${now()}.json`)
         try {
           await writeFile(payloadFile, JSON.stringify(payload), {encoding: 'utf8', mode: 0o600})
           const script = buildEgoDispatchScript(payloadFile)
@@ -1122,7 +1122,7 @@ export class PublishService extends Service {
         const egoResultsByIdx: PublishDispatchResult[] = []
         if (prepared.length > 0) {
           const batchTaskSpaceName = resolveTaskSpaceName(cfg.taskSpaceName, input.workId)
-          const payloadFile = join(tmpdir(), `noeflare-publish-batch-${shortId('pubb')}-${now()}.json`)
+          const payloadFile = join(tmpdir(), `susie-publish-batch-${shortId('pubb')}-${now()}.json`)
           const batchPayload = {
             taskSpaceName: batchTaskSpaceName,
             items: prepared.map(x => x.payload),

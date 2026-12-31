@@ -235,7 +235,7 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterTabApi }) {
         }
         if (sel.action === 'clip') {
           const ok = await d.add(sel.text, '', meta)
-          toast(ok ? '已零错字收入语料库' : '这条语料已在库中')
+          toast(ok ? '已零误差存入记忆流' : '记忆流中已有这条内容')
         } else if (sel.action === 'ask') {
           await d.add(sel.text, '', meta)
           const match = d.corpus.find(q => q.text === sel.text) || { id: crypto.randomUUID(), text: sel.text, note: '', ...meta }
@@ -247,7 +247,7 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterTabApi }) {
           const match = d.corpus.find(q => q.text === sel.text) || { id: crypto.randomUUID(), text: sel.text, note: '', ...meta }
           window.dispatchEvent(new CustomEvent('switch-to-editor', { detail: { openCorpus: false } }))
           requestAnimationFrame(() => d.studio.insert(match))
-          toast('已存入语料并带出处插入正文')
+          toast('已存入记忆流并插入正文')
         }
       }
     }
@@ -376,7 +376,7 @@ function SingleBrowserTab({ tab, isActive, onUpdateTab, onRegisterTabApi }) {
             </div>
             {recentClippedUrls.length === 0 ? (
               <div className="nf-brw-ntp-card">
-                伙伴或你打开的网页会出现在这里，在页面中划选任意文字可直接零误差收入语料库或送入当前对话。
+                伙伴或你打开的网页会出现在这里，在页面中划选任意文字可直接零误差存入记忆流或送入当前对话。
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

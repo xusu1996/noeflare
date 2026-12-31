@@ -16,6 +16,7 @@ export const PRESETS: Record<PolicyPreset, {label: string, description: string}>
 }
 
 const DRAFT_AUTO_ALLOW_WRITES = new Set(['work.create', 'fs.write', 'fs.edit', 'fs.patch'])
+const ALWAYS_ASK_TOOLS = new Set(['corpus.add', 'work.delete', 'memory.delete'])
 
 /**
  * Permission presets. Hard rules independent of preset: no tool can delete user works,
@@ -49,6 +50,7 @@ export class Policy extends Service {
     args: any,
     t: Pick<ToolContext, 'policy' | 'sessionId'> & Partial<Pick<ToolContext, 'spaceId' | 'subagentTmpOnly'>>,
   ): string | null {
+    if (ALWAYS_ASK_TOOLS.has(def.name)) return null
     if (def.sessionGrantKey) return def.sessionGrantKey(args, t as ToolContext)
     return def.name
   }
@@ -58,9 +60,9 @@ export class Policy extends Service {
     t: Pick<ToolContext, 'policy' | 'sessionId'> & Partial<Pick<ToolContext, 'spaceId' | 'subagentTmpOnly'>>,
     args?: any,
   ): Decision {
-    // Corpus human sovereignty: agent calls to corpus.add ALWAYS require per-item human approval,
+    // Sovereign & destructive actions ALWAYS require per-item human approval card in chat,
     // regardless of preset (suggest / draft / managed) or session grants.
-    if (def.name === 'corpus.add') return 'ask'
+    if (ALWAYS_ASK_TOOLS.has(def.name)) return 'ask'
     // Always evaluate dynamic argument risk checks BEFORE honoring any session-wide grant.
     if (args !== undefined && def.requiresApproval) {
       const needsPrompt = def.requiresApproval(args, t as ToolContext)

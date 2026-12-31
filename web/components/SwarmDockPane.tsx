@@ -12,6 +12,7 @@ import {
   readVersion as readNoeVersion,
   getSessionSwarmState,
   getPartnerTasks,
+  consumeFocusedPartnerTaskId,
   syncPartnerTasks,
   cancelPartnerTask,
   tellPartnerTask,
@@ -96,7 +97,10 @@ export function SwarmDockPane({
 }: SwarmDockPaneProps) {
   const hubVersion = useNoeHub()
   const [subTab, setSubTab] = useState<'tasks' | 'feed'>('tasks')
-  const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>({})
+  const [expandedTaskIds, setExpandedTaskIds] = useState<Record<string, boolean>>(() => {
+    const initialId = consumeFocusedPartnerTaskId()
+    return initialId ? { [initialId]: true } : {}
+  })
   const [tellDrafts, setTellDrafts] = useState<Record<string, string>>({})
   const [tellingIds, setTellingIds] = useState<Record<string, boolean>>({})
   const [stoppingIds, setStoppingIds] = useState<Record<string, boolean>>({})
@@ -105,6 +109,30 @@ export function SwarmDockPane({
 
   useEffect(() => {
     syncPartnerTasks().catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    const focusTask = (tid: string) => {
+      const clean = String(tid || '').trim()
+      if (!clean) return
+      setSubTab('tasks')
+      setExpandedTaskIds(prev => (prev[clean] ? prev : { ...prev, [clean]: true }))
+      requestAnimationFrame(() => {
+        const el = document.querySelector(`[data-partner-task-id="${CSS.escape(clean)}"]`)
+        el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      })
+    }
+    const existing = consumeFocusedPartnerTaskId()
+    if (existing) focusTask(existing)
+    const onFocusEvent = (e: Event) => {
+      const tid = (e as CustomEvent)?.detail?.taskId || consumeFocusedPartnerTaskId()
+      if (tid) {
+        consumeFocusedPartnerTaskId()
+        focusTask(tid)
+      }
+    }
+    window.addEventListener('nf-focus-partner-task', onFocusEvent)
+    return () => window.removeEventListener('nf-focus-partner-task', onFocusEvent)
   }, [])
 
   const partnerTasks: PartnerTaskItem[] = useMemo(
@@ -200,6 +228,7 @@ export function SwarmDockPane({
     return (
       <div
         key={task.taskId}
+        data-partner-task-id={task.taskId}
         className={
           'nf-swarm-task-card'
           + (taskRunning ? ' is-running' : taskError ? ' is-error' : ' is-done')

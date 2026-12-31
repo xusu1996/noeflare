@@ -498,7 +498,7 @@ export function PublishCenterModal({ open, detail, onClose }) {
   const [workCategory, setWorkCategory] = useState('article')
   const [selectedIds, setSelectedIds] = useState(['wechat_mp', 'zhihu'])
   const [activeId, setActiveId] = useState('wechat_mp')
-  const [engineInfo, setEngineInfo] = useState({ target: 'auto', egoAvailable: false, egoPath: null, taskSpaceName: 'noeflare-publish', connected: false })
+  const [engineInfo, setEngineInfo] = useState({ target: 'auto', egoAvailable: false, egoPath: null, taskSpaceName: 'susie-publish', connected: false })
   const [baseTitle, setBaseTitle] = useState('')
   const [baseBody, setBaseBody] = useState('')
   const [draftByPlatform, setDraftByPlatform] = useState({})
@@ -592,7 +592,7 @@ export function PublishCenterModal({ open, detail, onClose }) {
           target: st.target || 'auto',
           egoAvailable: !!st.egoAvailable,
           egoPath: st.egoPath || null,
-          taskSpaceName: st.taskSpaceName || 'noeflare-publish',
+          taskSpaceName: st.taskSpaceName || 'susie-publish',
           connected: true,
         })
       } catch {

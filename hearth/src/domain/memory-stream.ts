@@ -649,9 +649,11 @@ export class MemoryStore extends Service {
     try {
       const spaces = await this.ctx.spaces.list()
       const memDir = this.resolveMemoryDirSync()
+      const db = this.db()
       for (const sp of spaces) {
         if (this.disposed) return
         if (!sp.available || !existsSync(sp.path)) continue
+        if (sp.id === WORKBENCH_SPACE_ID || sp.id.startsWith('workbench:')) continue
         if (!force && this.migratedSpaces.has(sp.id)) continue
         this.migratedSpaces.add(sp.id)
         const listed = await this.ctx.catalog.list(sp.id, {limit: 1000}).catch(() => ({items: [] as any[]}))
@@ -662,6 +664,10 @@ export class MemoryStore extends Service {
           const absPath = resolve(sp.path, row.rel)
           if (isInsideDir(absPath, memDir)) continue
           if (String(row.id).startsWith('mem_')) continue
+          const linkedByActiveDesk = db
+            .prepare('SELECT id FROM memory_blocks WHERE active_work_id = ? AND archived = 0 LIMIT 1')
+            .get(row.id)
+          if (linkedByActiveDesk) continue
           await this.upsertFromWorkRow(sp.id, sp.name, sp.path, row, {fromMigration: true})
         }
       }

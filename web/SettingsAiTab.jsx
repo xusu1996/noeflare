@@ -69,6 +69,29 @@ const CTX_OPTIONS = [
   [1048576, '1M (1,048,576)'],
 ]
 
+const SPECIALIST_ROLES = [
+  { id: 'researcher', name: '调研与采集', desc: '只读检索 · 临时目录隔离 · 禁改文稿' },
+  { id: 'logic-critic', name: '逻辑与引文核查', desc: '严格只读核查与批注 · 禁代写正文' },
+  { id: 'creator', name: '多形态衍生与视觉', desc: '衍生子页与视觉素材 · 禁篡改母本' },
+  { id: 'publisher', name: '多平台界面分发', desc: '跨选题串行排队 · 禁自动点击发布' },
+]
+
+function encodeSubagentRoute(route) {
+  if (!route || (!route.provider && !route.model)) return ''
+  return `${route.provider || ''}::${route.model || ''}`
+}
+
+function decodeSubagentRoute(val) {
+  const raw = String(val || '').trim()
+  if (!raw) return null
+  const sep = raw.indexOf('::')
+  if (sep < 0) return { model: raw }
+  const p = raw.slice(0, sep).trim()
+  const m = raw.slice(sep + 2).trim()
+  if (!p && !m) return null
+  return { ...(p ? { provider: p } : {}), ...(m ? { model: m } : {}) }
+}
+
 const AI_TAB_STYLES = `
 .nf-ai-top-bar {
   display: flex;
@@ -522,6 +545,10 @@ export function SettingsAiTab({
 }) {
   const [subTab, setSubTab] = useState('channels')
   const [compactOpen, setCompactOpen] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [policy, setPolicy] = useState(() => noe.settings?.policy || 'draft')
+  const [maxConcurrent, setMaxConcurrent] = useState(() => Number(noe.settings?.maxConcurrentLlm) || 6)
+  const [subagentRoutes, setSubagentRoutes] = useState(() => noe.settings?.subagentRoutes || {})
   const [selectedId, setSelectedId] = useState(() => provider || 'magpie')
   const [modelQuery, setModelQuery] = useState('')
   const [localMagpie, setLocalMagpie] = useState(magpieInfo || { available: false, message: '检查中…', registered: [] })
@@ -596,6 +623,9 @@ export function SettingsAiTab({
       if (res.activeProfile) setActiveProfile?.(res.activeProfile)
       setHiddenModels(Array.isArray(s.hiddenModels) ? s.hiddenModels : [])
       setDisabledProviders(Array.isArray(s.disabledProviders) ? s.disabledProviders : [])
+      if (s.policy) setPolicy(s.policy)
+      if (s.maxConcurrentLlm != null) setMaxConcurrent(Number(s.maxConcurrentLlm) || 6)
+      if (s.subagentRoutes && typeof s.subagentRoutes === 'object') setSubagentRoutes(s.subagentRoutes)
       const cps = Array.isArray(s.customProviders) ? s.customProviders : []
       setCustomProviders(cps)
       const primary = cps.find(x => x.id === 'custom')
@@ -1402,6 +1432,108 @@ export function SettingsAiTab({
                   ]}
                 />
               </div>
+            </MotionCollapse>
+          </div>
+
+          <div className="nf-card nf-collapse-card">
+            <button
+              type="button"
+              className="nf-card-row clickable nf-collapse-trigger"
+              aria-expanded={advancedOpen}
+              onClick={() => setAdvancedOpen(v => !v)}
+            >
+              <div className="nf-card-meta">
+                <span className="nf-label">高级调度与子智能体路由</span>
+                <span className="nf-desc">
+                  并发上限 {maxConcurrent} 路 · 全局审批：{policy === 'suggest' ? '仅建议' : policy === 'managed' ? '完全权限' : '工作区自主'} · 专职子智能体模型分配
+                </span>
+              </div>
+              <span className="nf-collapse-meta">
+                <span>{advancedOpen ? '收起' : '展开'}</span>
+                {advancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              </span>
+            </button>
+            <MotionCollapse open={advancedOpen} className="nf-collapse-body">
+              <div className="nf-card-row">
+                <div className="nf-card-meta">
+                  <span className="nf-label">全局审批策略</span>
+                  <span className="nf-desc">控制工具越界与命令行执行的默认弹窗阈值（删稿/删记忆始终强制确认）</span>
+                </div>
+                <select
+                  className="nf-pill-select"
+                  aria-label="全局审批策略"
+                  value={policy}
+                  onChange={e => {
+                    const next = e.target.value
+                    setPolicy(next)
+                    applyKernelPatch({ policy: next })
+                    toast('已更新全局审批策略')
+                  }}
+                >
+                  <option value="suggest">仅建议（只读不改）</option>
+                  <option value="draft">工作区自主（当前目录放行，越界弹窗）</option>
+                  <option value="managed">完全权限（自主执行脚本）</option>
+                </select>
+              </div>
+
+              <div className="nf-card-row">
+                <div className="nf-card-meta">
+                  <span className="nf-label">模型并行调用上限（1–16）</span>
+                  <span className="nf-desc">全局异步限流，避免多伙伴与子智能体并发触发 429 限速</span>
+                </div>
+                <input
+                  type="number"
+                  min={1}
+                  max={16}
+                  className="nf-input-sm"
+                  style={{ width: 76, textAlign: 'center' }}
+                  value={maxConcurrent}
+                  onChange={e => setMaxConcurrent(Number(e.target.value) || 6)}
+                  onBlur={() => {
+                    const clamped = Math.max(1, Math.min(16, Math.round(Number(maxConcurrent) || 6)))
+                    setMaxConcurrent(clamped)
+                    applyKernelPatch({ maxConcurrentLlm: clamped })
+                    toast(`并发上限已设为 ${clamped}`)
+                  }}
+                />
+              </div>
+
+              {SPECIALIST_ROLES.map(role => {
+                const routeVal = encodeSubagentRoute(subagentRoutes?.[role.id])
+                return (
+                  <div key={role.id} className="nf-card-row">
+                    <div className="nf-card-meta">
+                      <span className="nf-label">{role.name}</span>
+                      <span className="nf-desc">{role.desc}</span>
+                    </div>
+                    <select
+                      className="nf-pill-select"
+                      aria-label={`${role.name}模型路由`}
+                      value={routeVal}
+                      onChange={e => {
+                        const parsed = decodeSubagentRoute(e.target.value)
+                        const next = { ...(subagentRoutes || {}) }
+                        if (parsed) next[role.id] = parsed
+                        else delete next[role.id]
+                        setSubagentRoutes(next)
+                        applyKernelPatch({ subagentRoutes: next })
+                        toast(`已更新「${role.name}」专属模型`)
+                      }}
+                    >
+                      <option value="">与父会话相同</option>
+                      {providerList.filter(p => p.enabled && p.models.length > 0).map(p => (
+                        <optgroup key={p.id} label={p.name}>
+                          {p.models.filter(m => !hiddenSet.has(`${p.id}:${m.id}`)).map(m => (
+                            <option key={`${p.id}::${m.id}`} value={`${p.id}::${m.id}`}>
+                              {m.label || m.id}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                  </div>
+                )
+              })}
             </MotionCollapse>
           </div>
         </>

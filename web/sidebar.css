@@ -1356,3 +1356,131 @@ body:not(.platform-darwin) .nf-side-top { padding-left: 12px; }
 .nf-task-sub-row.is-drop-after::after {
   bottom: -1px;
 }
+
+/* ── Telegram-Style Flat Partner Contact List (Susie V2) ─────────────────── */
+.nf-tg-contact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 8px 14px;
+}
+
+.nf-tg-contact-row {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  transition: background-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.nf-tg-contact-row:hover {
+  background: var(--bg-hover);
+}
+
+.nf-tg-contact-row.active {
+  background: var(--bg-active);
+  border-color: var(--line-soft);
+  box-shadow: var(--shadow-card);
+}
+
+.nf-tg-avatar-wrap {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nf-tg-live-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #16a34a;
+  border: 2px solid var(--bg-shell);
+}
+
+.nf-tg-contact-row.active .nf-tg-live-dot {
+  border-color: var(--bg-active);
+}
+
+.nf-tg-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nf-tg-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nf-tg-name-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.nf-tg-name {
+  font-size: 13.5px;
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nf-tg-tag {
+  flex: none;
+  font-size: 10px;
+  font-weight: var(--fw-medium);
+  color: var(--point);
+  background: var(--point-soft);
+  padding: 1px 6px;
+  border-radius: 999px;
+  line-height: 1.45;
+}
+
+.nf-tg-time {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.nf-tg-preview {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nf-tg-preview.is-live {
+  color: var(--ok-fg);
+}
+
+.nf-tg-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 36px 12px;
+  font-size: 12.5px;
+  color: var(--faint);
+}

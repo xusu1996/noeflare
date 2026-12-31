@@ -138,7 +138,7 @@ export function PartnerRightDock({
           <button
             type="button"
             className="nf-icon-btn"
-            title={expanded ? '恢复默认宽度' : '加宽显示'}
+            title={expanded ? '退出全画布视图 (Esc)' : '全画布沉浸查看'}
             onClick={onToggleExpand}
           >
             {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}

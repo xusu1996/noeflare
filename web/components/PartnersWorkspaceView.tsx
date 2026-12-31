@@ -4,7 +4,7 @@ import * as Popover from '@radix-ui/react-popover'
 import {
   Search, Zap, Plus, MessageSquare, ChevronDown, ChevronRight,
   Trash2, Upload, RotateCcw, PanelLeft, RefreshCw, ExternalLink, Check, X,
-  BookOpen, Plug
+  BookOpen, Plug, Sparkles
 } from 'lucide-react'
 import { noe } from '../hearth.js'
 import { dialog, toast } from '../ui.js'
@@ -14,6 +14,12 @@ import { Toggle } from '../SettingsExtensions.jsx'
 import { AnimatedColumn } from '../motion.js'
 import { SecondarySidebarShell } from './SecondarySidebarShell.tsx'
 import { useWorkbenchVersion } from '../workbench/store.js'
+import {
+  PARTNER_CAPABILITY_CATEGORIES,
+  PARTNER_CAPABILITY_GROUPS,
+  isPartnerGroupEnabled,
+  togglePartnerGroupList,
+} from '../workbench/capability-catalog.ts'
 import {
   store, subscribe as subscribeNoe, readVersion as readNoeVersion,
   settings as refreshSettings, isSessionBusy
@@ -55,20 +61,11 @@ const EFFORT_OPTIONS = [
   { id: 'off', label: '关闭推理' },
 ]
 
-const TOOL_GROUPS: Array<{ id: string; label: string; hint: string }> = [
-  { id: 'corpus', label: '语料检索与引文核验', hint: '检索统一语料库、追加摘录与逐字核对 [@q-…] 原话' },
-  { id: 'works', label: '文稿立项与改稿建议', hint: '在创作工作台立项、衍生子页与提交对照改稿建议' },
-  { id: 'web', label: '全网搜索与网页抓取', hint: '查询实时资讯与提取公开网页正文' },
-  { id: 'browser', label: '内置浏览器与草稿填充', hint: '预览本地产物与多平台草稿箱半自动填充' },
-  { id: 'shell', label: '命令行与本地文件', hint: '在当前工作目录执行诊断脚本与查阅本地参考文件' },
-  { id: 'automation', label: '定时巡检任务', hint: '创建与管理周期性后台信息巡检任务' },
-]
-
 const HOST_INVARIANTS = [
   { title: '正文保护铁律', desc: '已有 Markdown 正文不可静默覆写，所有修改统一通过 work.propose 审阅采纳。' },
-  { title: '原话引用纪律', desc: '引用语料库原话必须逐字一致并保留 [@q-…] 标注，严禁编造出处。' },
-  { title: '幕僚长星型协作', desc: '跨伙伴分派仅由协调者 Susie 统筹；专职伙伴独立执行并汇入收件箱。' },
-  { title: '草稿箱安全红线', desc: '多平台分发仅清洗引文并填入草稿箱，绝不代作者点击发布按钮。' },
+  { title: '删稿一键确认红线', desc: '删除文稿（work.delete）或记忆卡片（memory.delete）强制在对话弹出逐条确认卡，确认后安全移入系统废纸篓。' },
+  { title: '记忆流私人主权', desc: '后台上下文压缩严格留在会话内部，绝不自动往你的记忆流塞碎片卡片。' },
+  { title: '草稿箱安全红线', desc: '多平台分发仅清洗内部标记并填入草稿箱，绝不代作者点击发布按钮。' },
 ]
 
 const PARTNER_TEMPLATES = [
@@ -79,6 +76,7 @@ const PARTNER_TEMPLATES = [
     role: '日常选题搭档',
     avatar: 'char:05',
     rolePolicy: 'general',
+    disabledToolGroups: ['safe_delete'],
     soul: `# 身份\n你是日常选题与灵感对谈伙伴，擅长把模糊念头梳理成清晰的切入角度。\n\n# 协作原则\n- 先用 1-2 个关键反问帮作者明确目标读者与核心问题，再给出 2-3 个不同切角的提纲。\n- 表达简洁自然，避免空泛套话与过度铺陈。`,
   },
   {
@@ -88,16 +86,18 @@ const PARTNER_TEMPLATES = [
     role: '逻辑与事实复核编辑',
     avatar: 'char:22',
     rolePolicy: 'logic-critic',
+    disabledToolGroups: ['safe_delete', 'automation'],
     soul: `# 身份\n你是专注论证严密性、事实一致性与结构漏洞排查的审校伙伴。\n\n# 复核准则\n- 逐段审视论点是否有足够证据支撑，明确标出跳跃推理与反例。\n- 严格区分一手信源与主观判断，绝不编造引用或数据。`,
   },
   {
     id: 'research',
     label: '资料深挖整理',
     defaultName: '知微',
-    role: '深挖调研与语料整理员',
+    role: '深挖调研与记忆整理员',
     avatar: 'char:19',
     rolePolicy: 'researcher',
-    soul: `# 身份\n你是负责专题资料深挖、跨来源交叉比对与结构化纪要沉淀的调研伙伴。\n\n# 整理准则\n- 围绕课题拆解背景脉络、关键数据、代表案例与争议观点。\n- 所有摘录保留出处标题与链接，方便收入统一语料库。`,
+    disabledToolGroups: ['safe_delete'],
+    soul: `# 身份\n你是负责专题资料深挖、跨来源交叉比对与结构化纪要沉淀的调研伙伴。\n\n# 整理准则\n- 围绕课题拆解背景脉络、关键数据、代表案例与争议观点。\n- 所有摘录保留出处标题与链接，经作者确认后沉淀进统一记忆流。`,
   },
   {
     id: 'blank',
@@ -106,6 +106,7 @@ const PARTNER_TEMPLATES = [
     role: '',
     avatar: 'char:02',
     rolePolicy: 'general',
+    disabledToolGroups: [] as string[],
     soul: '',
   },
 ]
@@ -301,6 +302,7 @@ export function PartnersWorkspaceView({
     avatarImageData: '',
     engineId: 'hearth-native',
     rolePolicy: PARTNER_TEMPLATES[0].rolePolicy,
+    disabledToolGroups: [...(PARTNER_TEMPLATES[0].disabledToolGroups || [])],
     soul: PARTNER_TEMPLATES[0].soul,
   })
   const createFileRef = useRef<HTMLInputElement | null>(null)
@@ -390,6 +392,7 @@ export function PartnersWorkspaceView({
       avatarImageData: '',
       engineId: 'hearth-native',
       rolePolicy: tpl.rolePolicy,
+      disabledToolGroups: [...(tpl.disabledToolGroups || [])],
       soul: tpl.soul,
     })
     setCreateOpen(true)
@@ -407,6 +410,7 @@ export function PartnersWorkspaceView({
         avatarMode: 'character',
         avatarCharId: tpl.avatar,
         rolePolicy: tpl.rolePolicy,
+        disabledToolGroups: [...(tpl.disabledToolGroups || [])],
         soul: tpl.soul,
       }
     })
@@ -426,6 +430,7 @@ export function PartnersWorkspaceView({
         avatar,
         engineId: createForm.engineId || 'hearth-native',
         rolePolicy: createForm.rolePolicy || 'general',
+        disabledToolGroups: createForm.disabledToolGroups,
         soul: createForm.soul,
       })
       setCreateOpen(false)
@@ -517,12 +522,17 @@ export function PartnersWorkspaceView({
   }
 
   const toggleToolGroup = (groupId: string, enabled: boolean) => {
-    setForm(f => {
-      const set = new Set(f.disabledToolGroups)
-      if (enabled) set.delete(groupId)
-      else set.add(groupId)
-      return { ...f, disabledToolGroups: [...set].sort() }
-    })
+    setForm(f => ({
+      ...f,
+      disabledToolGroups: togglePartnerGroupList(f.disabledToolGroups, groupId, enabled),
+    }))
+  }
+
+  const toggleCreateToolGroup = (groupId: string, enabled: boolean) => {
+    setCreateForm(f => ({
+      ...f,
+      disabledToolGroups: togglePartnerGroupList(f.disabledToolGroups, groupId, enabled),
+    }))
   }
 
   const toggleDispatchTarget = (pid: string) => {
@@ -1050,13 +1060,22 @@ export function PartnersWorkspaceView({
                     </div>
                   </div>
 
-                  {/* Group 2: 协作与工具权限 (Cindy Toggle Switch List!) */}
+                  {/* Group 2: 能力与权限装配栏 (Categorized Canonical Capability Packs) */}
                   <div className="nf-cindy-sec">
                     <div className="nf-cindy-sec-head">
                       <div>
-                        <h3 className="nf-cindy-sec-title">协作与工具边界</h3>
-                        <p className="nf-cindy-sec-sub">按需关闭该伙伴不需要的工具，可节省首轮 Token 并避免误操作。</p>
+                        <h3 className="nf-cindy-sec-title">能力与权限装配</h3>
+                        <p className="nf-cindy-sec-sub">按类别给该伙伴安装所需工具与权限，未勾选的工具不会注入首轮上下文。</p>
                       </div>
+                      <button
+                        type="button"
+                        className="nf-partner-pill-btn ghost"
+                        style={{ height: 28, fontSize: 12 }}
+                        onClick={() => onNavigateExtensions('tools')}
+                      >
+                        <Sparkles size={12.5} />
+                        <span>全局内置能力图鉴</span>
+                      </button>
                     </div>
 
                     <div className="nf-list-card">
@@ -1134,20 +1153,42 @@ export function PartnersWorkspaceView({
                         </div>
                       )}
 
-                      {TOOL_GROUPS.map(g => {
-                        const enabled = !form.disabledToolGroups.includes(g.id)
+                      {PARTNER_CAPABILITY_CATEGORIES.map(cat => {
+                        const catItems = PARTNER_CAPABILITY_GROUPS.filter(g => g.category === cat)
                         return (
-                          <div key={g.id} className="nf-list-row is-compact">
-                            <div className="nf-list-body">
-                              <span className="nf-list-title">{g.label}</span>
-                              <span className="nf-list-desc">{g.hint}</span>
+                          <React.Fragment key={cat}>
+                            <div
+                              style={{
+                                padding: '8px 14px 4px',
+                                fontSize: 11,
+                                fontWeight: 500,
+                                color: 'var(--faint)',
+                                background: 'color-mix(in srgb, var(--bg-subtle) 55%, transparent)',
+                                borderTop: '1px solid var(--line-soft)',
+                              }}
+                            >
+                              {cat}
                             </div>
-                            <Toggle
-                              checked={enabled}
-                              label={g.label}
-                              onChange={(v: boolean) => toggleToolGroup(g.id, v)}
-                            />
-                          </div>
+                            {catItems.map(g => {
+                              const enabled = isPartnerGroupEnabled(form.disabledToolGroups, g.id)
+                              return (
+                                <div key={g.id} className="nf-list-row is-compact">
+                                  <div className="nf-list-body">
+                                    <div className="nf-list-title-line">
+                                      <span className="nf-list-title">{g.label}</span>
+                                      {g.safetyBadge && <span className="nf-list-badge">{g.safetyBadge}</span>}
+                                    </div>
+                                    <span className="nf-list-desc">{g.hint}</span>
+                                  </div>
+                                  <Toggle
+                                    checked={enabled}
+                                    label={g.label}
+                                    onChange={(v: boolean) => toggleToolGroup(g.id, v)}
+                                  />
+                                </div>
+                              )
+                            })}
+                          </React.Fragment>
                         )
                       })}
 
@@ -1177,7 +1218,7 @@ export function PartnersWorkspaceView({
                       >
                         <div className="nf-list-left">
                           <Plug size={15} style={{ color: 'var(--muted)' }} />
-                          <span className="nf-list-title">外部连接器（MCP）</span>
+                          <span className="nf-list-title">外部 MCP 服务</span>
                         </div>
                         <div className="nf-list-right">
                           <span className="nf-list-desc">
@@ -1418,6 +1459,50 @@ export function PartnersWorkspaceView({
                     ))}
                   </select>
                 </label>
+              </div>
+
+              <div className="nf-partner-tpl-wrap" style={{ marginTop: 4 }}>
+                <span className="nf-partner-field-label">为该伙伴装配权限与工具</span>
+                <div className="nf-list-card" style={{ marginTop: 6 }}>
+                  {PARTNER_CAPABILITY_CATEGORIES.map(cat => {
+                    const catItems = PARTNER_CAPABILITY_GROUPS.filter(g => g.category === cat)
+                    return (
+                      <React.Fragment key={cat}>
+                        <div
+                          style={{
+                            padding: '6px 12px 3px',
+                            fontSize: 10.5,
+                            fontWeight: 500,
+                            color: 'var(--faint)',
+                            background: 'color-mix(in srgb, var(--bg-subtle) 55%, transparent)',
+                            borderTop: '1px solid var(--line-soft)',
+                          }}
+                        >
+                          {cat}
+                        </div>
+                        {catItems.map(g => {
+                          const enabled = isPartnerGroupEnabled(createForm.disabledToolGroups, g.id)
+                          return (
+                            <div key={g.id} className="nf-list-row is-compact" style={{ padding: '7px 12px' }}>
+                              <div className="nf-list-body">
+                                <div className="nf-list-title-line">
+                                  <span className="nf-list-title" style={{ fontSize: 12.5 }}>{g.label}</span>
+                                  {g.safetyBadge && <span className="nf-list-badge">{g.safetyBadge}</span>}
+                                </div>
+                                <span className="nf-list-desc" style={{ fontSize: 11.5 }}>{g.hint}</span>
+                              </div>
+                              <Toggle
+                                checked={enabled}
+                                label={g.label}
+                                onChange={(v: boolean) => toggleCreateToolGroup(g.id, v)}
+                              />
+                            </div>
+                          )
+                        })}
+                      </React.Fragment>
+                    )
+                  })}
+                </div>
               </div>
 
               <label className="nf-skill-field">

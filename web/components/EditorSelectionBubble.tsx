@@ -1,17 +1,21 @@
 /**
- * React Selection Formatting Bubble Toolbar + In-Place Micro-Edit Prompt
+ * React Selection Formatting Bubble Toolbar + Precision Character-Range Inline Edit
  * (web/components/EditorSelectionBubble.tsx)
  *
- * Upgraded AI action: clicking `改写 / 指示 Susie` snapshots the active ProseMirror
- * selection immediately and expands a minimalist single-line input in place without
- * dismissing on editor blur. Submitting calls `agent.micro` and saves the returned
- * Proposal directly to `noe-store` so the in-place Diff ProposalCard pops up inside
- * `EditorStudioPane`.
+ * 3-phase modular state machine (`toolbar` -> `prompt` -> `preview`):
+ * 1. `toolbar`: standard formatting buttons + `改写`.
+ * 2. `prompt`: locks ProseMirror `Decoration.inline` on exact `{ from, to }` so the
+ *    highlighted target words stay clearly visible even on editor blur, anchors cleanly
+ *    BELOW `rectBottom + 12px` (never covering the selected words or preceding lines),
+ *    and calls `agent.selectionEdit` with exact `selectedText` + surrounding context.
+ * 3. `preview`: renders the proposed replacement right below the highlighted target
+ *    with one-click `✓ 替换 (Enter)` / `↻ 重试` / `✕ 放弃 (Esc)` applying an atomic
+ *    single-step ProseMirror replacement on `{ from, to }` (`⌘Z` undoable).
  */
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowUp, Loader2, Sparkles, X } from 'lucide-react'
+import { ArrowUp, Check, Loader2, RotateCcw, Sparkles, X } from 'lucide-react'
 import { noe } from '../hearth.js'
-import { prepare, saveProposal, update } from '../noe-store.js'
+import { desk as d } from '../services/desk.js'
 import { report, toast } from '../ui.js'
 
 export interface EditorBubbleMarks {
@@ -28,28 +32,41 @@ export interface EditorSelectionSnapshot {
   text: string
   from: number
   to: number
-  paragraphTexts: string[]
-  paragraphIndices: number[]
+  beforeContext?: string
+  afterContext?: string
+  title?: string
+  paragraphTexts?: string[]
+  paragraphIndices?: number[]
   noHeading?: boolean
 }
 
 export interface EditorBubblePayload {
   top: number
   left: number
+  rectTop?: number
+  rectBottom?: number
+  rectLeft?: number
+  rectWidth?: number
   marks: EditorBubbleMarks
   connected: boolean
   onFormat: (key: string) => void
   onLink: () => void
   onAsk?: () => void
   snapshotSelection?: () => EditorSelectionSnapshot | null
+  setSelectionLock?: (range: { from: number; to: number } | null) => void
+  replaceSelectionRange?: (from: number, to: number, replacementText: string) => boolean
   onRefocusEditor?: () => void
 }
 
+type BubblePhase = 'toolbar' | 'prompt' | 'preview'
+
 interface EditorBubbleState extends EditorBubblePayload {
   visible: boolean
-  promptOpen: boolean
+  phase: BubblePhase
   submitting: boolean
   snapshot: EditorSelectionSnapshot | null
+  replacement: string
+  lastInstruction: string
 }
 
 const DEFAULT_MARKS: EditorBubbleMarks = {
@@ -64,9 +81,11 @@ const DEFAULT_MARKS: EditorBubbleMarks = {
 
 let state: EditorBubbleState = {
   visible: false,
-  promptOpen: false,
+  phase: 'toolbar',
   submitting: false,
   snapshot: null,
+  replacement: '',
+  lastInstruction: '',
   top: 0,
   left: 0,
   marks: DEFAULT_MARKS,
@@ -83,7 +102,7 @@ function emit(): void {
 }
 
 export function isEditorBubbleInteracting(): boolean {
-  return state.visible && (state.promptOpen || state.submitting)
+  return state.visible && (state.phase !== 'toolbar' || state.submitting)
 }
 
 export function updateEditorBubble(payload: EditorBubblePayload): void {
@@ -92,8 +111,9 @@ export function updateEditorBubble(payload: EditorBubblePayload): void {
     ...state,
     ...payload,
     visible: true,
-    promptOpen: false,
+    phase: 'toolbar',
     submitting: false,
+    replacement: '',
   }
   emit()
 }
@@ -101,29 +121,16 @@ export function updateEditorBubble(payload: EditorBubblePayload): void {
 export function hideEditorBubble(force = false): void {
   if (!state.visible) return
   if (!force && isEditorBubbleInteracting()) return
+  try { state.setSelectionLock?.(null) } catch {}
   state = {
     ...state,
     visible: false,
-    promptOpen: false,
+    phase: 'toolbar',
     submitting: false,
     snapshot: null,
+    replacement: '',
+    lastInstruction: '',
   }
-  emit()
-}
-
-function setPromptOpen(open: boolean, snapshot: EditorSelectionSnapshot | null = null): void {
-  state = {
-    ...state,
-    promptOpen: open,
-    submitting: open ? state.submitting : false,
-    snapshot: open ? snapshot : null,
-  }
-  emit()
-}
-
-function setSubmitting(submitting: boolean): void {
-  if (state.submitting === submitting) return
-  state = { ...state, submitting }
   emit()
 }
 
@@ -144,103 +151,28 @@ const FORMAT_ITEMS: Array<{ key: string; label: string; tag?: keyof EditorBubble
   { key: 'clear', label: '清格式' },
 ]
 
-function normalizeForMatch(raw: string): string {
-  return String(raw || '')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/[`*_~>]/g, '')
-    .replace(/\s*\[@q-[0-9a-z]{4,32}\]/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
+function computeSafeFloatingCoords(
+  s: EditorBubbleState,
+  boxWidth: number,
+  estHeight: number,
+): { top: number; left: number } {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+  const pad = 12
+  const anchorLeft = typeof s.rectLeft === 'number'
+    ? s.rectLeft + (s.rectWidth || 0) / 2 - boxWidth / 2
+    : s.left
+  const left = Math.max(pad, Math.min(vw - boxWidth - pad, anchorLeft))
 
-function resolveMicroBlockIds(
-  work: any,
-  snapshot: EditorSelectionSnapshot | null,
-  prepared: any,
-): string[] {
-  const blocks: Array<{ id: string; text?: string; kind?: string; level?: number }> = Array.isArray(work?.blocks)
-    ? work.blocks
-    : []
-  if (!blocks.length) {
-    const fallback = Array.isArray(prepared?.blockIds) && prepared.blockIds.length
-      ? prepared.blockIds
-      : ((noe as any).selection?.blockIds || [])
-    return Array.isArray(fallback) ? [...new Set(fallback.filter(Boolean))].slice(0, 6) : []
+  const rectBottom = typeof s.rectBottom === 'number' ? s.rectBottom : s.top + 38
+  const rectTop = typeof s.rectTop === 'number' ? s.rectTop : s.top
+  // Prefer anchoring BELOW the highlighted phrase so target text and preceding lines stay 100% readable
+  const belowTop = rectBottom + 12
+  if (belowTop + estHeight <= vh - pad) {
+    return { top: Math.max(pad, belowTop), left }
   }
-
-  const validIds = new Set(blocks.map(b => b.id))
-  const hasLeadingTitle = !snapshot?.noHeading && blocks[0]?.kind === 'heading' && blocks[0]?.level === 1
-  const headingOffset = hasLeadingTitle ? 1 : 0
-  const matched: string[] = []
-  const pushId = (id: string | undefined) => {
-    if (id && validIds.has(id) && !matched.includes(id)) matched.push(id)
-  }
-
-  // 1. Match snapshotted paragraph texts against work.blocks, preferring closest block index
-  const paraTexts = (snapshot?.paragraphTexts || []).map(normalizeForMatch).filter(Boolean)
-  const paraIndices = snapshot?.paragraphIndices || []
-  if (paraTexts.length > 0) {
-    paraTexts.forEach((pNorm, i) => {
-      const targetIdx = (paraIndices[i] ?? paraIndices[0] ?? i) + headingOffset
-      let bestId: string | undefined
-      let bestDist = Infinity
-      for (let idx = 0; idx < blocks.length; idx++) {
-        const bNorm = normalizeForMatch(blocks[idx]?.text || '')
-        if (!bNorm) continue
-        if (bNorm === pNorm || bNorm.includes(pNorm) || (pNorm.length >= 6 && pNorm.includes(bNorm))) {
-          const dist = Math.abs(idx - targetIdx)
-          if (dist < bestDist) {
-            bestDist = dist
-            bestId = blocks[idx].id
-          }
-        }
-      }
-      pushId(bestId)
-    })
-  }
-
-  // 2. Match selected text lines directly against work.blocks
-  if (!matched.length && snapshot?.text?.trim()) {
-    const lines = snapshot.text
-      .split(/\r?\n+/)
-      .map(normalizeForMatch)
-      .filter(s => s.length >= 2)
-    const anchorIdx = (paraIndices[0] ?? 0) + headingOffset
-    for (const line of lines) {
-      let bestId: string | undefined
-      let bestDist = Infinity
-      for (let idx = 0; idx < blocks.length; idx++) {
-        const bNorm = normalizeForMatch(blocks[idx]?.text || '')
-        if (!bNorm) continue
-        if (bNorm.includes(line) || (line.length >= 6 && line.includes(bNorm))) {
-          const dist = Math.abs(idx - anchorIdx)
-          if (dist < bestDist) {
-            bestDist = dist
-            bestId = blocks[idx].id
-          }
-        }
-      }
-      pushId(bestId)
-    }
-  }
-
-  // 3. Position-based fallback from snapshotted paragraph indices
-  if (!matched.length && paraIndices.length > 0) {
-    for (const pIdx of paraIndices) {
-      const b = blocks[pIdx + headingOffset] || blocks[pIdx]
-      pushId(b?.id)
-    }
-  }
-
-  // 4. Fallback to prepare().blockIds or noe.selection.blockIds
-  if (!matched.length && Array.isArray(prepared?.blockIds)) {
-    for (const id of prepared.blockIds) pushId(id)
-  }
-  if (!matched.length && Array.isArray((noe as any).selection?.blockIds)) {
-    for (const id of (noe as any).selection.blockIds) pushId(id)
-  }
-
-  return matched.slice(0, 6)
+  const aboveTop = rectTop - estHeight - 12
+  return { top: Math.max(pad, aboveTop), left }
 }
 
 export function EditorSelectionBubble() {
@@ -250,18 +182,21 @@ export function EditorSelectionBubble() {
   const inputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
-    if (!s.visible || !s.promptOpen) {
+    if (!s.visible || s.phase === 'toolbar') {
       setInstruction('')
       return
     }
-    const raf = requestAnimationFrame(() => {
-      inputRef.current?.focus()
-    })
-    return () => cancelAnimationFrame(raf)
-  }, [s.visible, s.promptOpen])
+    if (s.phase === 'prompt') {
+      const raf = requestAnimationFrame(() => {
+        inputRef.current?.focus()
+      })
+      return () => cancelAnimationFrame(raf)
+    }
+  }, [s.visible, s.phase])
 
+  // Close when clicking outside prompt/preview
   useEffect(() => {
-    if (!s.visible || !s.promptOpen) return
+    if (!s.visible || s.phase === 'toolbar') return
     const onPointerDown = (e: MouseEvent) => {
       if (state.submitting) return
       if (bubbleRef.current && bubbleRef.current.contains(e.target as Node)) return
@@ -269,146 +204,398 @@ export function EditorSelectionBubble() {
     }
     document.addEventListener('mousedown', onPointerDown, true)
     return () => document.removeEventListener('mousedown', onPointerDown, true)
-  }, [s.visible, s.promptOpen])
+  }, [s.visible, s.phase])
+
+  // Keyboard shortcuts in preview phase: Enter accepts replacement, Esc discards
+  useEffect(() => {
+    if (!s.visible || s.phase !== 'preview') return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (state.submitting) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        const refocus = state.onRefocusEditor
+        hideEditorBubble(true)
+        refocus?.()
+      } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault()
+        e.stopPropagation()
+        applyReplacement()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => document.removeEventListener('keydown', onKeyDown, true)
+  }, [s.visible, s.phase])
 
   if (!s.visible) return <div id="bubble" hidden />
 
   const handleOpenPrompt = () => {
     const snap = s.snapshotSelection ? s.snapshotSelection() : null
-    setPromptOpen(true, snap)
+    if (!snap || !snap.text.trim()) {
+      toast('请先选中需要改写的文字')
+      return
+    }
+    s.setSelectionLock?.({ from: snap.from, to: snap.to })
+    state = {
+      ...state,
+      phase: 'prompt',
+      submitting: false,
+      snapshot: snap,
+      replacement: '',
+    }
+    emit()
   }
 
-  const handleCancelPrompt = () => {
-    if (s.submitting) return
-    const refocus = s.onRefocusEditor
+  const handleCancel = () => {
+    if (state.submitting) return
+    const refocus = state.onRefocusEditor
     hideEditorBubble(true)
     refocus?.()
   }
 
-  const handleSubmit = async () => {
-    const prompt = instruction.trim()
-    if (!prompt || state.submitting) return
+  const runSelectionEdit = async (rawInstruction: string) => {
+    const prompt = rawInstruction.trim()
+    const snap = state.snapshot
+    if (!prompt || !snap || state.submitting) return
     if (!noe.connected) {
       toast('Hearth 内核尚未连接，请稍后再试')
       return
     }
 
-    const snap = state.snapshot
-    setSubmitting(true)
+    state = { ...state, submitting: true, lastInstruction: prompt }
+    emit()
+
     try {
-      const prepared = await prepare()
-      const { spaceId, workId, work } = prepared || {}
-      if (!spaceId || !workId) {
-        throw new Error('当前文稿尚未准备就绪，请稍后再试')
-      }
-      const blockIds = resolveMicroBlockIds(work, snap, prepared)
-      if (!blockIds.length) {
-        throw new Error('找不到对应的段落，请重新选中正文后再试')
-      }
-      const prop = await noe.request('agent.micro', {
+      const activeWork = d.current
+      const spaceId = activeWork?.hlink?.spaceId || activeWork?.hspace || noe.space?.id || undefined
+      const workId = activeWork?.hlink?.id || undefined
+      const res = await noe.request('agent.selectionEdit', {
         spaceId,
         workId,
-        blockIds,
+        title: snap.title || activeWork?.title || '',
+        selectedText: snap.text,
+        beforeContext: snap.beforeContext || '',
+        afterContext: snap.afterContext || '',
         instruction: prompt,
-      })
-      if (prop) {
-        saveProposal(prop)
-        update()
+      }) as { replacement?: string; truncated?: boolean }
+
+      const replacement = String(res?.replacement || '').trim()
+      if (!replacement) {
+        throw new Error('没有生成可用内容，请换个说法再试')
       }
-      setInstruction('')
-      hideEditorBubble(true)
+      if (!state.visible || state.snapshot !== snap) return
+
+      state = {
+        ...state,
+        submitting: false,
+        phase: 'preview',
+        replacement,
+      }
+      emit()
     } catch (err) {
       report(err)
-      setSubmitting(false)
+      state = { ...state, submitting: false, phase: 'prompt' }
+      emit()
       requestAnimationFrame(() => inputRef.current?.focus())
     }
   }
 
-  if (s.promptOpen) {
-    const clampedLeft = typeof window !== 'undefined'
-      ? Math.max(8, Math.min(window.innerWidth - 368, s.left))
-      : s.left
+  const applyReplacement = () => {
+    const snap = state.snapshot
+    const rep = state.replacement
+    if (!snap || !rep) return
+    const ok = state.replaceSelectionRange?.(snap.from, snap.to, rep)
+    hideEditorBubble(true)
+    if (ok) {
+      toast('已替换选区（可按 ⌘Z 撤销）')
+    }
+  }
+
+  const snippetLabel = s.snapshot?.text
+    ? (s.snapshot.text.replace(/\s+/g, ' ').trim().length > 16
+      ? s.snapshot.text.replace(/\s+/g, ' ').trim().slice(0, 16) + '…'
+      : s.snapshot.text.replace(/\s+/g, ' ').trim())
+    : ''
+
+  if (s.phase === 'prompt') {
+    const boxW = Math.min(410, (typeof window !== 'undefined' ? window.innerWidth : 1280) - 24)
+    const { top, left } = computeSafeFloatingCoords(s, boxW, 92)
     return (
       <div
         ref={bubbleRef}
         id="bubble"
         className="is-prompting"
-        style={{
-          top: `${s.top}px`,
-          left: `${clampedLeft}px`,
-          width: 'min(360px, calc(100vw - 16px))',
-          padding: '5px 6px 5px 10px',
-          gap: 6,
-        }}
+        style={{ top: `${top}px`, left: `${left}px`, width: `${boxW}px` }}
       >
-        <Sparkles size={13} style={{ flexShrink: 0, opacity: 0.9 }} />
-        <input
-          ref={inputRef}
-          type="text"
-          value={instruction}
-          disabled={s.submitting}
-          placeholder="告诉 Susie 怎么改这段…"
-          aria-label="告诉 Susie 怎么改这段"
-          onChange={e => setInstruction(e.target.value)}
-          onKeyDown={e => {
-            e.stopPropagation()
-            if (e.key === 'Escape') {
-              e.preventDefault()
-              handleCancelPrompt()
-              return
-            }
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-              e.preventDefault()
-              void handleSubmit()
-            }
-          }}
+        <div
           style={{
-            flex: 1,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            fontSize: 11.5,
+            color: 'var(--muted)',
             minWidth: 0,
-            border: 0,
-            outline: 0,
-            background: 'transparent',
-            color: 'inherit',
-            fontSize: 12.5,
-            lineHeight: 1.4,
-            padding: '2px 0',
-          }}
-        />
-        <button
-          type="button"
-          className="askAI"
-          disabled={s.submitting || !instruction.trim()}
-          title="提交改写"
-          aria-label="提交改写"
-          onMouseDown={e => e.preventDefault()}
-          onClick={() => void handleSubmit()}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 4,
-            padding: '4px 8px',
-            opacity: s.submitting || !instruction.trim() ? 0.55 : 1,
           }}
         >
-          {s.submitting ? <Loader2 size={13} style={{ animation: 'nf-storage-spin 0.9s linear infinite' }} /> : <ArrowUp size={13} />}
-        </button>
-        <button
-          type="button"
-          disabled={s.submitting}
-          title="取消 (Esc)"
-          aria-label="取消改写"
-          onMouseDown={e => e.preventDefault()}
-          onClick={handleCancelPrompt}
+          <Sparkles size={12.5} style={{ color: 'var(--point)', flexShrink: 0 }} />
+          <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>已选</span>
+          <span
+            style={{
+              padding: '1px 7px',
+              borderRadius: 6,
+              background: 'var(--point-soft)',
+              color: 'var(--point)',
+              fontWeight: 500,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              minWidth: 0,
+            }}
+            title={s.snapshot?.text || ''}
+          >
+            「{snippetLabel}」
+          </span>
+          <button
+            type="button"
+            disabled={s.submitting}
+            title="取消 (Esc)"
+            aria-label="取消改写"
+            onMouseDown={e => e.preventDefault()}
+            onClick={handleCancel}
+            style={{
+              marginLeft: 'auto',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 22,
+              height: 22,
+              padding: 0,
+              borderRadius: 6,
+              color: 'var(--muted)',
+              flexShrink: 0,
+            }}
+          >
+            <X size={13} />
+          </button>
+        </div>
+
+        <div
           style={{
-            display: 'inline-flex',
+            display: 'flex',
             alignItems: 'center',
-            justifyContent: 'center',
-            padding: '4px 5px',
+            gap: 6,
+            padding: '4px 4px 4px 10px',
+            borderRadius: 10,
+            background: 'var(--bg-subtle)',
+            border: '1px solid var(--line-soft)',
           }}
         >
-          <X size={13} />
-        </button>
+          <input
+            ref={inputRef}
+            type="text"
+            value={instruction}
+            disabled={s.submitting}
+            placeholder="告诉 Susie 怎么改写或扩写这段…"
+            aria-label="告诉 Susie 怎么改写或扩写"
+            onChange={e => setInstruction(e.target.value)}
+            onKeyDown={e => {
+              e.stopPropagation()
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                handleCancel()
+                return
+              }
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                e.preventDefault()
+                void runSelectionEdit(instruction)
+              }
+            }}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              border: 0,
+              outline: 0,
+              background: 'transparent',
+              color: 'var(--ink)',
+              fontSize: 13,
+              lineHeight: 1.45,
+              padding: '3px 0',
+            }}
+          />
+          <button
+            type="button"
+            disabled={s.submitting || !instruction.trim()}
+            title="提交 (Enter)"
+            aria-label="提交改写"
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => void runSelectionEdit(instruction)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 28,
+              height: 28,
+              padding: 0,
+              borderRadius: 8,
+              background: 'var(--point)',
+              color: '#fff',
+              flexShrink: 0,
+              opacity: s.submitting || !instruction.trim() ? 0.45 : 1,
+            }}
+          >
+            {s.submitting
+              ? <Loader2 size={13.5} style={{ animation: 'nf-storage-spin 0.9s linear infinite' }} />
+              : <ArrowUp size={14} />}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (s.phase === 'preview') {
+    const boxW = Math.min(440, (typeof window !== 'undefined' ? window.innerWidth : 1280) - 24)
+    const { top, left } = computeSafeFloatingCoords(s, boxW, 210)
+    return (
+      <div
+        ref={bubbleRef}
+        id="bubble"
+        className="is-previewing"
+        style={{ top: `${top}px`, left: `${left}px`, width: `${boxW}px` }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            fontSize: 11.5,
+            color: 'var(--muted)',
+          }}
+        >
+          <Sparkles size={12.5} style={{ color: 'var(--point)', flexShrink: 0 }} />
+          <span style={{ fontWeight: 500, color: 'var(--ink)' }}>替换为</span>
+          <span
+            style={{
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              color: 'var(--faint)',
+              minWidth: 0,
+              flex: 1,
+            }}
+            title={s.lastInstruction}
+          >
+            · {s.lastInstruction}
+          </span>
+        </div>
+
+        <div
+          style={{
+            maxHeight: 196,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            padding: '9px 11px',
+            borderRadius: 10,
+            background: 'var(--bg-subtle)',
+            border: '1px solid var(--line-soft)',
+            fontSize: 13.5,
+            lineHeight: 1.68,
+            color: 'var(--ink)',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+          }}
+        >
+          {s.replacement}
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+            gap: 6,
+          }}
+        >
+          <button
+            type="button"
+            disabled={s.submitting}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => {
+              setInstruction(s.lastInstruction)
+              state = { ...state, phase: 'prompt' }
+              emit()
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '5px 10px',
+              borderRadius: 8,
+              fontSize: 12,
+              color: 'var(--muted)',
+              background: 'var(--bg-subtle)',
+              border: '1px solid var(--line-soft)',
+            }}
+          >
+            <span>改指令</span>
+          </button>
+          <button
+            type="button"
+            disabled={s.submitting}
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => void runSelectionEdit(s.lastInstruction)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '5px 10px',
+              borderRadius: 8,
+              fontSize: 12,
+              color: 'var(--muted)',
+              background: 'var(--bg-subtle)',
+              border: '1px solid var(--line-soft)',
+            }}
+          >
+            <RotateCcw size={12} />
+            <span>重试</span>
+          </button>
+          <button
+            type="button"
+            disabled={s.submitting}
+            onMouseDown={e => e.preventDefault()}
+            onClick={handleCancel}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '5px 10px',
+              borderRadius: 8,
+              fontSize: 12,
+              color: 'var(--muted)',
+            }}
+          >
+            <span>放弃</span>
+          </button>
+          <button
+            type="button"
+            disabled={s.submitting}
+            onMouseDown={e => e.preventDefault()}
+            onClick={applyReplacement}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '5px 12px',
+              borderRadius: 8,
+              fontSize: 12,
+              fontWeight: 500,
+              background: 'var(--point)',
+              color: '#fff',
+            }}
+          >
+            <Check size={13} />
+            <span>替换</span>
+          </button>
+        </div>
       </div>
     )
   }
@@ -437,7 +624,7 @@ export function EditorSelectionBubble() {
         style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
       >
         <Sparkles size={12} />
-        <span>改写 / 指示 Susie</span>
+        <span>改写</span>
       </button>
     </div>
   )

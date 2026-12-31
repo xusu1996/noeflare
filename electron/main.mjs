@@ -1193,12 +1193,12 @@ function ensureCaptureBridge() {
       try {
         const { ok, duplicate, clip: saved } = await addClipObject(clip)
         if (ok && saved) {
-          sendAppEvent('toast', { message: `🔥 已收录语料：${saved.text.slice(0, 22)}${saved.text.length > 22 ? '…' : ''}` })
+          sendAppEvent('toast', { message: `🔥 已存入记忆流：${saved.text.slice(0, 22)}${saved.text.length > 22 ? '…' : ''}` })
         } else if (duplicate) {
-          sendAppEvent('toast', { message: '语料库中已存在相同内容，未重复收录' })
+          sendAppEvent('toast', { message: '记忆流中已存在相同内容，未重复收录' })
         }
       } catch (e) {
-        sendAppEvent('toast', { message: e?.message || '语料写入失败' })
+        sendAppEvent('toast', { message: e?.message || '记忆写入失败' })
       }
     },
     onUndo: async (id) => {
@@ -1616,12 +1616,12 @@ function setupTrayAndShortcuts() {
       const menu = Menu.buildFromTemplate([
         { label: `打开 ${CHANNEL_INFO.displayName} 工作台`, click: showMain },
         { type: 'separator' },
-        { label: `燃料捕捉 (${capKeyLabel})`, click: () => triggerCapture('scan') },
+        { label: `屏幕捕捉 (${capKeyLabel})`, click: () => triggerCapture('scan') },
         { label: '选择窗口/屏幕捕捉…', click: () => triggerCapture('pick') },
         { label: '试用连摘 (体验原生 OCR)', click: () => triggerCapture('practice') },
         { label: '打开图片识字…', click: () => pickImageForCapture() },
         { type: 'separator' },
-        { label: `搜索语料 (${searchKeyLabel})`, click: () => { showMain(); sendAppEvent('focus-search') } },
+        { label: `搜索记忆流 (${searchKeyLabel})`, click: () => { showMain(); sendAppEvent('focus-search') } },
         { type: 'separator' },
         { label: `退出 ${CHANNEL_INFO.displayName}`, click: () => app.quit() }
       ])
@@ -1928,8 +1928,11 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
     }
 
     case 'saveArticleAsset': {
+      const metaDirName = body.spaceRoot && existsSync(join(body.spaceRoot, '.noeflare')) && !existsSync(join(body.spaceRoot, '.susie'))
+        ? '.noeflare'
+        : '.susie'
       const assetsBase = body.spaceRoot && existsSync(body.spaceRoot)
-        ? join(body.spaceRoot, '.noeflare', 'assets')
+        ? join(body.spaceRoot, metaDirName, 'assets')
         : join(DATA_DIR, 'assets')
       mkdirSync(assetsBase, { recursive: true })
       let buf = null
@@ -1951,7 +1954,7 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
       if (!existsSync(dest)) writeFileSync(dest, buf)
       return {
         fileUrl: pathToFileURL(dest).href,
-        relPath: body.spaceRoot && existsSync(body.spaceRoot) ? `.noeflare/assets/${fileName}` : fileName,
+        relPath: body.spaceRoot && existsSync(body.spaceRoot) ? `${metaDirName}/assets/${fileName}` : fileName,
         name: String(body.name || fileName).replace(/\.[^.]+$/, '')
       }
     }
@@ -1966,8 +1969,11 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
       const src = res.filePaths[0]
       const buf = readFileSync(src)
       const ext = extname(src).toLowerCase() || '.png'
+      const metaDirName = body.spaceRoot && existsSync(join(body.spaceRoot, '.noeflare')) && !existsSync(join(body.spaceRoot, '.susie'))
+        ? '.noeflare'
+        : '.susie'
       const assetsBase = body.spaceRoot && existsSync(body.spaceRoot)
-        ? join(body.spaceRoot, '.noeflare', 'assets')
+        ? join(body.spaceRoot, metaDirName, 'assets')
         : join(DATA_DIR, 'assets')
       mkdirSync(assetsBase, { recursive: true })
       const hash = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16)
@@ -1976,7 +1982,7 @@ ipcMain.handle('noeflare:op', async (_event, body = {}) => {
       if (!existsSync(dest)) copyFileSync(src, dest)
       return {
         fileUrl: pathToFileURL(dest).href,
-        relPath: body.spaceRoot && existsSync(body.spaceRoot) ? `.noeflare/assets/${fileName}` : fileName,
+        relPath: body.spaceRoot && existsSync(body.spaceRoot) ? `${metaDirName}/assets/${fileName}` : fileName,
         name: basename(src).replace(/\.[^.]+$/, '')
       }
     }

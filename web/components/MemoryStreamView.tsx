@@ -1,34 +1,30 @@
+/**
+ * MyMind-Inspired Unified Memory Stream View (web/components/MemoryStreamView.tsx)
+ *
+ * Full-canvas sanctuary (zero secondary sidebar, zero bordered top header, zero bulky top composer):
+ * - Top-right minimalist mode switches: `全部` · `标签` (popover when tags exist) · `意外发现` (Serendipity).
+ * - Frameless giant serif-italic hero search: `努力回想……`.
+ * - Masonry Grid Slot #0: `<QuickNoteCard />` (`新的快速笔记`) with FLIP spring expansion & blurred veil.
+ * - Unified pure elevated `<MemorySpecimenCard />` items with iOS physical drag-to-merge and
+ *   single-click `<MemoryCardPreviewModal />` lightbox (`[在创作台打开]` explicit button).
+ */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import * as Popover from '@radix-ui/react-popover'
 import {
-  Film,
   Hash,
-  Image as ImageIcon,
   Layers,
-  MoreHorizontal,
-  Music,
-  PanelLeft,
-  Paperclip,
-  Play,
   RotateCcw,
-  Search,
-  Send,
+  Shuffle,
   Sparkles,
   X,
 } from 'lucide-react'
 import { noe } from '../hearth.js'
 import { dialog, openMenu, toast } from '../ui.js'
-import { AnimatedColumn } from '../motion.js'
-import { fmtShortcut } from '../platform.js'
 import { useWorkbenchSelector } from '../workbench/store.js'
-import { SecondarySidebarShell } from './SecondarySidebarShell.tsx'
 import { MasonryWall } from './MasonryWall.tsx'
 import {
   MemoryCardPreviewModal,
-  countChars,
-  extractInlineTags,
-  formatRelativeTime,
   inferMediaType,
-  mediaDisplayName,
   resolveMemoryMediaUrl,
   stripMarkdownPreview,
   type MemoryBlock,
@@ -37,6 +33,13 @@ import {
   type MemoryMergeUndoPayload,
   type MemoryTagCount,
 } from './MemoryCardPreviewModal.tsx'
+import { QuickNoteCard } from './memory-cards/QuickNoteCard.tsx'
+import { MemorySpecimenCard } from './memory-cards/MemorySpecimenCard.tsx'
+import {
+  deterministicShuffle,
+  isPureMediaKeyword,
+  matchesSmartMediaKeyword,
+} from './memory-cards/card-utils.ts'
 
 export type {
   MemoryBlock,
@@ -51,14 +54,6 @@ export interface MemoryStreamViewProps {
   sidebarWidth?: number
   onToggleSidebar?: () => void
   onOpenOnDesk?: (blockId: string) => void | Promise<void>
-}
-
-interface PendingUpload {
-  id: string
-  dataUrl: string
-  fileName: string
-  mime: string
-  kind: 'image' | 'video' | 'audio' | 'other'
 }
 
 interface DragVisualState {
@@ -76,314 +71,33 @@ interface UndoBannerState {
   payload: MemoryMergeUndoPayload
 }
 
+type StreamViewTab = 'all' | 'serendipity'
+
 const DRAG_THRESHOLD_PX = 6
 const MERGE_DWELL_MS = 320
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result || ''))
-    reader.onerror = () => reject(new Error(`无法读取文件：${file.name}`))
-    reader.readAsDataURL(file)
-  })
-}
-
-function classifyFileKind(file: File): 'image' | 'video' | 'audio' | 'other' {
-  const mime = String(file.type || '').toLowerCase()
-  if (mime.startsWith('image/')) return 'image'
-  if (mime.startsWith('video/')) return 'video'
-  if (mime.startsWith('audio/')) return 'audio'
-  return inferMediaType({ fileName: file.name, mime })
-}
-
-function pickCardDisplayMode(block: MemoryBlock): 'composite' | 'media' | 'doc' | 'short' {
-  if (block.blockKind === 'composite') return 'composite'
-  if (block.media && block.media.length > 0) return 'media'
-  const cleanText = stripMarkdownPreview(block.bodyPreview || block.body || '')
-  if (block.blockKind === 'doc' || (block.title && cleanText.length > 100) || cleanText.length > 220) {
-    return 'doc'
-  }
-  return 'short'
-}
-
-interface MemoryCardVisualProps {
-  block: MemoryBlock
-  isDraggingSource: boolean
-  isMergeHover: boolean
-  isMergeArmed: boolean
-  onPointerDown: (e: React.PointerEvent, block: MemoryBlock) => void
-  onClick: (block: MemoryBlock) => void
-  onContextMenu: (e: React.MouseEvent, block: MemoryBlock) => void
-  onMoreClick: (e: React.MouseEvent, block: MemoryBlock) => void
-  onTagClick: (tag: string) => void
-}
-
-function MemoryStreamCard({
-  block,
-  isDraggingSource,
-  isMergeHover,
-  isMergeArmed,
-  onPointerDown,
-  onClick,
-  onContextMenu,
-  onMoreClick,
-  onTagClick,
-}: MemoryCardVisualProps) {
-  const mode = pickCardDisplayMode(block)
-  const previewText = useMemo(
-    () => stripMarkdownPreview(block.bodyPreview || block.body || ''),
-    [block.bodyPreview, block.body]
-  )
-  const isQuoteSized = mode === 'short' && !block.title && previewText.length > 0 && previewText.length <= 84
-  const media = block.media || []
-  const images = useMemo(() => media.filter(m => inferMediaType(m) === 'image'), [media])
-  const videos = useMemo(() => media.filter(m => inferMediaType(m) === 'video'), [media])
-  const audios = useMemo(() => media.filter(m => inferMediaType(m) === 'audio'), [media])
-
-  const childList = block.children || []
-  const childCount = mode === 'composite'
-    ? Math.max(childList.length, block.childrenIds?.length || 0)
-    : 0
-  const previewChildren = childList.slice(0, 2)
-  const extraChildCount = Math.max(0, childCount - previewChildren.length)
-  const textChars = useMemo(() => countChars(block.body || block.bodyPreview || ''), [block.body, block.bodyPreview])
-
-  const cardClass = [
-    'nf-mem-card',
-    `is-${mode}`,
-    isQuoteSized ? 'is-quote' : '',
-    isDraggingSource ? 'is-drag-source' : '',
-    isMergeHover ? 'is-merge-hover' : '',
-    isMergeArmed ? 'is-merge-armed' : '',
-  ].filter(Boolean).join(' ')
-
-  return (
-    <article
-      data-memory-card-id={block.id}
-      className={cardClass}
-      tabIndex={0}
-      role="button"
-      aria-label={block.title || previewText.slice(0, 48) || '记忆卡片'}
-      onPointerDown={e => onPointerDown(e, block)}
-      onClick={() => onClick(block)}
-      onContextMenu={e => onContextMenu(e, block)}
-      onKeyDown={e => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          onClick(block)
-        }
-      }}
-    >
-      {isMergeArmed && (
-        <div className="nf-mem-merge-pill" aria-live="polite">
-          <Layers size={12.5} aria-hidden />
-          <span>松手合拢为组合卡片</span>
-        </div>
-      )}
-
-      <button
-        type="button"
-        className="nf-mem-card-more"
-        data-no-drag="true"
-        aria-label="更多操作"
-        title="更多操作"
-        onPointerDown={e => e.stopPropagation()}
-        onClick={e => {
-          e.stopPropagation()
-          onMoreClick(e, block)
-        }}
-      >
-        <MoreHorizontal size={14} />
-      </button>
-
-      {mode === 'composite' && (
-        <div className="nf-mem-comp-inner">
-          <div className="nf-mem-comp-head">
-            {block.title ? (
-              <h3 className="nf-mem-card-title">{block.title}</h3>
-            ) : (
-              <span className="nf-mem-comp-label">组合记忆</span>
-            )}
-            <span className="nf-mem-comp-badge">
-              <Layers size={11} aria-hidden />
-              <span>含 {childCount} 块</span>
-            </span>
-          </div>
-
-          <div className="nf-mem-comp-slices">
-            {previewChildren.map(child => {
-              const cThumb = (child.media || []).find(m => inferMediaType(m) === 'image')
-              const cThumbUrl = cThumb ? resolveMemoryMediaUrl(cThumb) : ''
-              const cHasVideo = (child.media || []).some(m => inferMediaType(m) === 'video')
-              const cHasAudio = (child.media || []).some(m => inferMediaType(m) === 'audio')
-              const cText = stripMarkdownPreview(child.title || child.bodyPreview || child.body || '')
-              return (
-                <div key={child.id} className="nf-mem-comp-slice">
-                  {cThumbUrl && (
-                    <img
-                      src={cThumbUrl}
-                      alt=""
-                      className="nf-mem-comp-slice-thumb"
-                      loading="lazy"
-                      draggable={false}
-                    />
-                  )}
-                  <div className="nf-mem-comp-slice-text">
-                    {cText ? (
-                      <p>{cText}</p>
-                    ) : (
-                      <p className="is-muted">
-                        {cHasVideo ? '视频片段' : cHasAudio ? '音频片段' : cThumbUrl ? '图片片段' : '记忆片段'}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              )
-            })}
-            {previewChildren.length === 0 && previewText && (
-              <p className="nf-mem-card-excerpt">{previewText}</p>
-            )}
-          </div>
-
-          {extraChildCount > 0 && (
-            <div className="nf-mem-comp-more-hint">另有 {extraChildCount} 块内容</div>
-          )}
-        </div>
-      )}
-
-      {mode === 'media' && (
-        <div className="nf-mem-media-inner">
-          {images.length === 1 && (
-            <div className="nf-mem-media-hero">
-              <img
-                src={resolveMemoryMediaUrl(images[0])}
-                alt={mediaDisplayName(images[0])}
-                loading="lazy"
-                draggable={false}
-              />
-            </div>
-          )}
-
-          {images.length > 1 && (
-            <div className={'nf-mem-media-grid ' + (images.length === 2 ? 'is-two' : 'is-multi')}>
-              {images.slice(0, 3).map((img, i) => (
-                <div key={`${img.absPath || img.relPath || i}`} className="nf-mem-media-cell">
-                  <img
-                    src={resolveMemoryMediaUrl(img)}
-                    alt={mediaDisplayName(img)}
-                    loading="lazy"
-                    draggable={false}
-                  />
-                  {i === 2 && images.length > 3 && (
-                    <span className="nf-mem-media-more-count">+{images.length - 3}</span>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {videos.length > 0 && (
-            <div className="nf-mem-media-video-tile">
-              <video
-                src={resolveMemoryMediaUrl(videos[0])}
-                preload="metadata"
-                muted
-                playsInline
-              />
-              <span className="nf-mem-video-play-chip" aria-hidden>
-                <Play size={12} fill="currentColor" />
-                <span>{videos.length > 1 ? `${videos.length} 段视频` : mediaDisplayName(videos[0])}</span>
-              </span>
-            </div>
-          )}
-
-          {audios.length > 0 && (
-            <div className="nf-mem-media-audio-pill">
-              <Music size={14} aria-hidden />
-              <span>{mediaDisplayName(audios[0])}</span>
-              {audios.length > 1 && <small>+{audios.length - 1}</small>}
-            </div>
-          )}
-
-          {(block.title || previewText) && (
-            <div className="nf-mem-media-caption">
-              {block.title && <h3 className="nf-mem-card-title">{block.title}</h3>}
-              {previewText && <p className="nf-mem-card-excerpt">{previewText}</p>}
-            </div>
-          )}
-        </div>
-      )}
-
-      {mode === 'doc' && (
-        <div className="nf-mem-doc-inner">
-          {block.title && <h3 className="nf-mem-doc-title">{block.title}</h3>}
-          {previewText && <p className="nf-mem-doc-excerpt">{previewText}</p>}
-        </div>
-      )}
-
-      {mode === 'short' && (
-        <div className="nf-mem-short-inner">
-          {block.title && <h3 className="nf-mem-card-title">{block.title}</h3>}
-          {previewText && <p className="nf-mem-short-text">{previewText}</p>}
-        </div>
-      )}
-
-      <footer className="nf-mem-card-foot">
-        <div className="nf-mem-card-tags">
-          {(block.tags || []).slice(0, 4).map(tag => (
-            <button
-              key={tag}
-              type="button"
-              className="nf-mem-card-tag"
-              data-no-drag="true"
-              onPointerDown={e => e.stopPropagation()}
-              onClick={e => {
-                e.stopPropagation()
-                onTagClick(tag)
-              }}
-            >
-              #{tag}
-            </button>
-          ))}
-        </div>
-        <div className="nf-mem-card-meta">
-          {mode === 'doc' && textChars > 0 && (
-            <span>{textChars.toLocaleString('zh-CN')} 字</span>
-          )}
-          <span>{formatRelativeTime(block.updatedAt || block.createdAt)}</span>
-        </div>
-      </footer>
-    </article>
-  )
-}
-
 export function MemoryStreamView({
-  sidebarOpen = true,
-  sidebarWidth = 240,
-  onToggleSidebar,
   onOpenOnDesk,
 }: MemoryStreamViewProps) {
   const isConnected = useWorkbenchSelector(() => Boolean(noe.connected))
 
   // Stream data & filters
   const [items, setItems] = useState<MemoryBlock[]>([])
-  const [total, setTotal] = useState(0)
-  const [allTotal, setAllTotal] = useState(0)
   const [tags, setTags] = useState<MemoryTagCount[]>([])
+  const [viewTab, setViewTab] = useState<StreamViewTab>('all')
+  const [serendipitySeed, setSerendipitySeed] = useState(() => Date.now() & 0xfffffff)
+  const [tagsMenuOpen, setTagsMenuOpen] = useState(false)
   const [activeTag, setActiveTag] = useState<string>('')
   const [searchQuery, setSearchQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
+  const [heroScrolledOut, setHeroScrolledOut] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
 
-  // Flomo-style quick capture composer
-  const [draftBody, setDraftBody] = useState('')
-  const [uploads, setUploads] = useState<PendingUpload[]>([])
-  const [submitting, setSubmitting] = useState(false)
-  const [composerDropActive, setComposerDropActive] = useState(false)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const stageScrollRef = useRef<HTMLDivElement>(null)
+  const stageSectionRef = useRef<HTMLElement | null>(null)
+  const stageScrollRef = useRef<HTMLDivElement | null>(null)
+  const heroSearchRef = useRef<HTMLInputElement | null>(null)
+  const floatingSearchRef = useRef<HTMLInputElement | null>(null)
 
   // Preview lightbox state
   const [previewBlockId, setPreviewBlockId] = useState<string | null>(null)
@@ -407,9 +121,24 @@ export function MemoryStreamView({
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedQuery(searchQuery.trim())
-    }, 180)
+    }, 160)
     return () => clearTimeout(timer)
   }, [searchQuery])
+
+  // Global search shortcut (⌥⇧L / Tray) focuses active Memory Stream search input
+  useEffect(() => {
+    const onFocusSearch = () => {
+      const target = (heroScrolledOut ? floatingSearchRef.current : heroSearchRef.current)
+        || heroSearchRef.current
+        || floatingSearchRef.current
+      if (target) {
+        target.focus()
+        target.select?.()
+      }
+    }
+    window.addEventListener('nf-focus-memory-search', onFocusSearch)
+    return () => window.removeEventListener('nf-focus-memory-search', onFocusSearch)
+  }, [heroScrolledOut])
 
   const loadStream = useCallback(async (opts?: { silent?: boolean }) => {
     const silent = Boolean(opts?.silent)
@@ -418,28 +147,27 @@ export function MemoryStreamView({
       setLoadError('')
     }
     try {
-      if (debouncedQuery) {
+      const q = debouncedQuery
+      const smartMediaOnly = Boolean(q && isPureMediaKeyword(q))
+      if (q && !smartMediaOnly) {
         const res = await noe.request('memory.stream.search', {
-          query: debouncedQuery,
+          query: q,
           tag: activeTag || undefined,
-          limit: 120,
+          limit: 140,
         }) as { items?: MemoryBlock[] }
         const found = Array.isArray(res?.items) ? res.items : []
         setItems(found)
-        setTotal(found.length)
       } else {
         const res = await noe.request('memory.stream.list', {
           tag: activeTag || undefined,
           limit: 200,
           offset: 0,
         }) as { items?: MemoryBlock[]; total?: number; tags?: MemoryTagCount[] }
-        const nextItems = Array.isArray(res?.items) ? res.items : []
-        const nextTotal = typeof res?.total === 'number' ? res.total : nextItems.length
+        const rawItems = Array.isArray(res?.items) ? res.items : []
+        const nextItems = smartMediaOnly
+          ? rawItems.filter(b => matchesSmartMediaKeyword(b, q))
+          : rawItems
         setItems(nextItems)
-        setTotal(nextTotal)
-        if (!activeTag) {
-          setAllTotal(nextTotal)
-        }
         if (Array.isArray(res?.tags)) {
           setTags(res.tags)
         }
@@ -459,15 +187,12 @@ export function MemoryStreamView({
     void loadStream()
   }, [isConnected, loadStream])
 
-  // Also load full tag counts once if initial render happened with a query/tag
   const refreshTagList = useCallback(async () => {
     if (!isConnected) return
     try {
       const res = await noe.request('memory.stream.list', { limit: 1, offset: 0 }) as {
-        total?: number
         tags?: MemoryTagCount[]
       }
-      if (typeof res?.total === 'number') setAllTotal(res.total)
       if (Array.isArray(res?.tags)) setTags(res.tags)
     } catch {}
   }, [isConnected])
@@ -499,104 +224,20 @@ export function MemoryStreamView({
     }
   }, [])
 
-  // Auto-grow composer textarea
-  useEffect(() => {
-    const el = textareaRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    const nextH = Math.min(240, Math.max(66, el.scrollHeight))
-    el.style.height = `${nextH}px`
-  }, [draftBody])
-
-  const liveDraftTags = useMemo(() => extractInlineTags(draftBody), [draftBody])
-
-  const addFilesToUploads = useCallback(async (files: FileList | File[]) => {
-    const list = Array.from(files || [])
-    if (!list.length) return
-    const next: PendingUpload[] = []
-    for (const file of list) {
-      if (file.size > 60 * 1024 * 1024) {
-        toast(`文件过大（超过 60MB）：${file.name}`)
-        continue
-      }
-      try {
-        const dataUrl = await readFileAsDataUrl(file)
-        next.push({
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          dataUrl,
-          fileName: file.name || `paste-${Date.now()}.png`,
-          mime: file.type || 'application/octet-stream',
-          kind: classifyFileKind(file),
-        })
-      } catch (err: any) {
-        toast(err?.message || '读取附件失败')
-      }
+  const visibleItems = useMemo(() => {
+    if (viewTab === 'serendipity' && !debouncedQuery) {
+      return deterministicShuffle(items, serendipitySeed)
     }
-    if (next.length) {
-      setUploads(prev => [...prev, ...next])
-    }
-  }, [])
+    return items
+  }, [items, viewTab, debouncedQuery, serendipitySeed])
 
-  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const files: File[] = []
-    if (e.clipboardData?.items) {
-      for (const item of Array.from(e.clipboardData.items)) {
-        if (item.kind === 'file') {
-          const f = item.getAsFile()
-          if (f) files.push(f)
-        }
-      }
+  const handleQuickNoteCreated = useCallback((created: MemoryBlock) => {
+    if (created?.id && !debouncedQuery) {
+      setItems(prev => [created, ...prev.filter(x => x.id !== created.id)])
     }
-    if (files.length > 0) {
-      e.preventDefault()
-      void addFilesToUploads(files)
-    }
-  }
-
-  const handleComposerDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    setComposerDropActive(false)
-    if (e.dataTransfer?.files?.length) {
-      void addFilesToUploads(e.dataTransfer.files)
-    }
-  }
-
-  const handleSubmitCapture = async () => {
-    const trimmed = draftBody.trim()
-    if ((!trimmed && uploads.length === 0) || submitting) return
-    setSubmitting(true)
-    try {
-      const autoTags = extractInlineTags(trimmed)
-      const mergedTags = activeTag && !autoTags.some(t => t.toLowerCase() === activeTag.toLowerCase())
-        ? [activeTag, ...autoTags]
-        : autoTags
-
-      const created = await noe.request('memory.block.create', {
-        body: trimmed,
-        tags: mergedTags.length ? mergedTags : undefined,
-        mediaUploads: uploads.length
-          ? uploads.map(u => ({ dataUrl: u.dataUrl, fileName: u.fileName, mime: u.mime }))
-          : undefined,
-      }) as MemoryBlock
-
-      setDraftBody('')
-      setUploads([])
-      if (textareaRef.current) {
-        textareaRef.current.style.height = '66px'
-      }
-      if (created && created.id && !debouncedQuery) {
-        setItems(prev => [created, ...prev.filter(x => x.id !== created.id)])
-        setTotal(t => t + 1)
-        if (!activeTag) setAllTotal(t => t + 1)
-      }
-      void loadStream({ silent: true })
-      if (activeTag || debouncedQuery) void refreshTagList()
-    } catch (e: any) {
-      toast(e?.message || '记录失败，请重试')
-    } finally {
-      setSubmitting(false)
-    }
-  }
+    void loadStream({ silent: true })
+    if (activeTag || debouncedQuery) void refreshTagList()
+  }, [activeTag, debouncedQuery, loadStream, refreshTagList])
 
   const handleDeleteBlock = useCallback(async (block: MemoryBlock) => {
     const ok = await dialog(
@@ -610,8 +251,6 @@ export function MemoryStreamView({
     try {
       await noe.request('memory.block.delete', { id: block.id })
       setItems(prev => prev.filter(x => x.id !== block.id))
-      setTotal(t => Math.max(0, t - 1))
-      if (!activeTag) setAllTotal(t => Math.max(0, t - 1))
       if (previewBlockId === block.id) setPreviewBlockId(null)
       toast('已删除记忆')
       void loadStream({ silent: true })
@@ -860,8 +499,12 @@ export function MemoryStreamView({
   }, [openCardActionsMenu])
 
   const handleSelectTag = useCallback((tag: string) => {
+    setTagsMenuOpen(false)
     setActiveTag(prev => (prev === tag ? '' : tag))
+    setViewTab('all')
   }, [])
+
+  const showQuickNoteSlot = !debouncedQuery && viewTab === 'all'
 
   const ghostPreviewText = dragVisual
     ? stripMarkdownPreview(dragVisual.sourceBlock.title || dragVisual.sourceBlock.bodyPreview || dragVisual.sourceBlock.body || '')
@@ -870,232 +513,184 @@ export function MemoryStreamView({
   const ghostThumbUrl = ghostThumbItem ? resolveMemoryMediaUrl(ghostThumbItem) : ''
 
   return (
-    <div className="nf-hub-layout nf-mem-hub">
-      <AnimatedColumn
-        open={sidebarOpen}
-        width={sidebarWidth}
-        side="left"
-        className="nf-hub-nav"
-        ariaLabel="记忆流标签导航"
-        style={{ '--sidebar-w': `${sidebarWidth}px` } as React.CSSProperties}
-      >
-        <SecondarySidebarShell
-          title="记忆流"
-          offline={!isConnected}
-          onToggleCollapse={onToggleSidebar}
-          collapseTitle="收起记忆栏"
+    <div className="nf-hub-layout nf-mem-hub is-full-canvas">
+      <section ref={stageSectionRef} className="nf-hub-sheet nf-mem-stage" aria-label="记忆流主舞台">
+        {/* Scroll-triggered MyMind-style floating Liquid Glass search capsule */}
+        <div
+          className={'nf-mem-floating-pill' + (heroScrolledOut ? ' is-visible' : '')}
+          aria-hidden={!heroScrolledOut}
         >
-          <div className="nf-hub-nav-list nf-mem-nav-list">
+          <input
+            ref={floatingSearchRef}
+            type="text"
+            className="nf-mem-floating-input"
+            placeholder="努力回想……"
+            value={searchQuery}
+            tabIndex={heroScrolledOut ? 0 : -1}
+            onChange={e => setSearchQuery(e.target.value)}
+            aria-label="悬浮搜索记忆流"
+          />
+          {activeTag && (
             <button
               type="button"
-              className={'nf-hub-nav-item nf-mem-nav-item' + (!activeTag ? ' active' : '')}
+              className="nf-mem-filter-clear"
+              tabIndex={heroScrolledOut ? 0 : -1}
               onClick={() => setActiveTag('')}
+              title="清除标签筛选"
             >
-              <Layers size={15} />
-              <span className="nf-mem-nav-label">全部记忆</span>
-              <span className="nf-mem-nav-count">{allTotal}</span>
+              <span>#{activeTag}</span>
+              <X size={11} />
             </button>
-
-            <div className="nf-mem-nav-sec-label">标签</div>
-
-            {tags.length === 0 ? (
-              <div className="nf-mem-nav-empty">
-                在速记中输入 <code>#标签</code> 自动归类
-              </div>
-            ) : (
-              tags.map(t => (
-                <button
-                  key={t.tag}
-                  type="button"
-                  className={'nf-hub-nav-item nf-mem-nav-item' + (activeTag === t.tag ? ' active' : '')}
-                  onClick={() => handleSelectTag(t.tag)}
-                >
-                  <Hash size={13.5} />
-                  <span className="nf-mem-nav-label">{t.tag}</span>
-                  <span className="nf-mem-nav-count">{t.count}</span>
-                </button>
-              ))
-            )}
-          </div>
-        </SecondarySidebarShell>
-      </AnimatedColumn>
-
-      <section className="nf-hub-sheet nf-mem-stage" aria-label="记忆流主舞台">
-        <header className="nf-mem-topbar">
-          <div className="nf-mem-topbar-left">
-            {!sidebarOpen && onToggleSidebar && (
-              <button
-                type="button"
-                className="nf-icon-btn"
-                title="展开记忆栏"
-                aria-label="展开记忆栏"
-                onClick={onToggleSidebar}
-              >
-                <PanelLeft size={16} />
-              </button>
-            )}
-            <h1 className="nf-mem-heading">
-              {activeTag ? `#${activeTag}` : '记忆流'}
-            </h1>
-            {activeTag && (
-              <button
-                type="button"
-                className="nf-mem-filter-clear"
-                onClick={() => setActiveTag('')}
-                title="清除标签筛选"
-              >
-                <X size={12} />
-                <span>全部</span>
-              </button>
-            )}
-            <span className="nf-mem-topbar-count">{total} 条</span>
-          </div>
-
-          <div className="nf-mem-search-box">
-            <Search size={13.5} aria-hidden className="nf-mem-search-ico" />
-            <input
-              type="text"
-              className="nf-mem-search-input"
-              placeholder="搜索记忆、原话或 #标签…"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              aria-label="搜索记忆流"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                className="nf-mem-search-clear"
-                aria-label="清空搜索"
-                onClick={() => setSearchQuery('')}
-              >
-                <X size={12.5} />
-              </button>
-            )}
-          </div>
-        </header>
-
-        <div ref={stageScrollRef} className="nf-mem-scroll">
-          <div className="nf-mem-canvas-inner">
-            {/* Warm flomo-style quick capture composer */}
-            <div
-              className={'nf-mem-composer' + (composerDropActive ? ' is-file-drop' : '')}
-              onDragOver={e => {
-                if (e.dataTransfer?.types?.includes('Files')) {
-                  e.preventDefault()
-                  setComposerDropActive(true)
-                }
+          )}
+          {searchQuery && (
+            <button
+              type="button"
+              className="nf-mem-floating-clear"
+              tabIndex={heroScrolledOut ? 0 : -1}
+              aria-label="清空搜索"
+              onClick={() => {
+                setSearchQuery('')
+                floatingSearchRef.current?.focus()
               }}
-              onDragLeave={() => setComposerDropActive(false)}
-              onDrop={handleComposerDrop}
             >
-              <textarea
-                ref={textareaRef}
-                className="nf-mem-composer-input"
-                placeholder="记下此刻的想法、摘录或片段… 支持 #标签 与粘贴图片"
-                value={draftBody}
-                rows={2}
-                onChange={e => setDraftBody(e.target.value)}
-                onPaste={handleComposerPaste}
-                onKeyDown={e => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                    e.preventDefault()
-                    void handleSubmitCapture()
-                  }
-                }}
-              />
+              <X size={14} />
+            </button>
+          )}
+        </div>
 
-              {uploads.length > 0 && (
-                <div className="nf-mem-composer-uploads">
-                  {uploads.map(u => (
-                    <div key={u.id} className={'nf-mem-upload-chip is-' + u.kind}>
-                      {u.kind === 'image' ? (
-                        <img src={u.dataUrl} alt={u.fileName} className="nf-mem-upload-thumb" />
-                      ) : u.kind === 'video' ? (
-                        <Film size={13.5} aria-hidden />
-                      ) : u.kind === 'audio' ? (
-                        <Music size={13.5} aria-hidden />
-                      ) : (
-                        <Paperclip size={13.5} aria-hidden />
-                      )}
-                      {u.kind !== 'image' && (
-                        <span className="nf-mem-upload-name">{u.fileName}</span>
-                      )}
+        <div
+          ref={stageScrollRef}
+          className="nf-mem-scroll"
+          onScroll={e => {
+            const scrolled = e.currentTarget.scrollTop > 84
+            setHeroScrolledOut(prev => (prev === scrolled ? prev : scrolled))
+          }}
+        >
+          <div className="nf-mem-canvas-inner">
+            {/* MyMind-style airy frameless header: giant italic search + minimalist right tabs */}
+            <header className="nf-mem-hero">
+              <div className="nf-mem-hero-nav">
+                <div className="nf-mem-hero-tabs" role="tablist" aria-label="记忆流视图">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewTab === 'all' && !activeTag}
+                    className={'nf-mem-hero-tab' + (viewTab === 'all' && !activeTag ? ' is-active' : '')}
+                    onClick={() => {
+                      setViewTab('all')
+                      setActiveTag('')
+                    }}
+                  >
+                    全部
+                  </button>
+
+                  {tags.length > 0 && (
+                    <Popover.Root open={tagsMenuOpen} onOpenChange={setTagsMenuOpen}>
+                      <Popover.Trigger asChild>
+                        <button
+                          type="button"
+                          className={'nf-mem-hero-tab' + (activeTag || tagsMenuOpen ? ' is-active' : '')}
+                        >
+                          {activeTag ? `#${activeTag}` : '标签'}
+                        </button>
+                      </Popover.Trigger>
+                      <Popover.Portal>
+                        <Popover.Content side="bottom" align="end" sideOffset={8} className="nf-mem-tag-pop">
+                          <div className="nf-mem-tag-pop-head">
+                            <span>按标签筛选</span>
+                            {activeTag && (
+                              <button
+                                type="button"
+                                className="nf-mem-tag-pop-clear"
+                                onClick={() => {
+                                  setActiveTag('')
+                                  setTagsMenuOpen(false)
+                                }}
+                              >
+                                显示全部
+                              </button>
+                            )}
+                          </div>
+                          <div className="nf-mem-tag-pop-list">
+                            {tags.map(t => (
+                              <button
+                                key={t.tag}
+                                type="button"
+                                className={'nf-mem-tag-pop-item' + (activeTag === t.tag ? ' is-active' : '')}
+                                onClick={() => handleSelectTag(t.tag)}
+                              >
+                                <Hash size={12} />
+                                <span className="nf-mem-tag-pop-name">{t.tag}</span>
+                                <span className="nf-mem-tag-pop-cnt">{t.count}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </Popover.Content>
+                      </Popover.Portal>
+                    </Popover.Root>
+                  )}
+
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewTab === 'serendipity'}
+                    className={'nf-mem-hero-tab' + (viewTab === 'serendipity' ? ' is-active' : '')}
+                    onClick={() => {
+                      if (viewTab === 'serendipity') {
+                        setSerendipitySeed(s => (s + 7919) & 0xfffffff)
+                      } else {
+                        setViewTab('serendipity')
+                        setSerendipitySeed(Date.now() & 0xfffffff)
+                      }
+                    }}
+                    title="随机重温历史记忆卡片（再次点击换一批）"
+                  >
+                    <span>意外发现</span>
+                    {viewTab === 'serendipity' && <Shuffle size={12} aria-hidden />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="nf-mem-hero-search-row">
+                <input
+                  ref={heroSearchRef}
+                  type="text"
+                  className="nf-mem-hero-search"
+                  placeholder="努力回想……"
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  aria-label="在记忆流中搜索"
+                />
+                {(searchQuery || activeTag) && (
+                  <div className="nf-mem-hero-active-pills">
+                    {activeTag && (
                       <button
                         type="button"
-                        className="nf-mem-upload-rm"
-                        aria-label={`移除 ${u.fileName}`}
-                        onClick={() => setUploads(prev => prev.filter(x => x.id !== u.id))}
+                        className="nf-mem-filter-clear"
+                        onClick={() => setActiveTag('')}
+                        title="清除标签筛选"
                       >
-                        <X size={11} />
+                        <span>#{activeTag}</span>
+                        <X size={11.5} />
                       </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="nf-mem-composer-foot">
-                <div className="nf-mem-composer-tools">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*,video/*,audio/*"
-                    multiple
-                    hidden
-                    onChange={e => {
-                      if (e.target.files?.length) {
-                        void addFilesToUploads(e.target.files)
-                      }
-                      e.target.value = ''
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="nf-mem-tool-btn"
-                    title="添加图片、视频或音频"
-                    aria-label="添加媒体附件"
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    <ImageIcon size={15} />
-                  </button>
-
-                  <button
-                    type="button"
-                    className="nf-mem-tool-btn"
-                    title="插入 #标签"
-                    aria-label="插入标签"
-                    onClick={() => {
-                      const el = textareaRef.current
-                      const prefix = draftBody && !/\s$/.test(draftBody) ? ' #' : '#'
-                      setDraftBody(prev => prev + prefix)
-                      requestAnimationFrame(() => el?.focus())
-                    }}
-                  >
-                    <Hash size={15} />
-                  </button>
-
-                  {liveDraftTags.length > 0 && (
-                    <div className="nf-mem-composer-live-tags">
-                      {liveDraftTags.map(t => (
-                        <span key={t} className="nf-mem-live-tag">#{t}</span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="nf-mem-composer-submit-wrap">
-                  <span className="nf-mem-composer-hint">{fmtShortcut('⌘↵')}</span>
-                  <button
-                    type="button"
-                    className="nf-mem-send-btn"
-                    disabled={submitting || (!draftBody.trim() && uploads.length === 0)}
-                    onClick={() => { void handleSubmitCapture() }}
-                  >
-                    <Send size={13} aria-hidden />
-                    <span>{submitting ? '记录中…' : '记录'}</span>
-                  </button>
-                </div>
+                    )}
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        className="nf-mem-hero-clear-btn"
+                        aria-label="清空搜索"
+                        onClick={() => {
+                          setSearchQuery('')
+                          heroSearchRef.current?.focus()
+                        }}
+                      >
+                        <X size={15} />
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
-            </div>
+            </header>
 
             {loadError && (
               <div className="nf-mem-error-banner" role="alert">
@@ -1104,28 +699,34 @@ export function MemoryStreamView({
               </div>
             )}
 
-            {loading && items.length === 0 ? (
+            {loading && visibleItems.length === 0 && !showQuickNoteSlot ? (
               <div className="nf-mem-empty-state" role="status">
                 <span>正在翻开记忆流…</span>
               </div>
-            ) : items.length === 0 ? (
+            ) : !showQuickNoteSlot && visibleItems.length === 0 ? (
               <div className="nf-mem-empty-state">
                 <Sparkles size={22} aria-hidden className="nf-mem-empty-ico" />
                 <p className="nf-mem-empty-title">
                   {debouncedQuery
                     ? `没有找到与「${debouncedQuery}」相关的记忆`
-                    : activeTag
-                      ? `#${activeTag} 下还没有记忆`
-                      : '第一条记忆，从上方写下开始'}
+                    : '暂无符合条件的记忆'}
                 </p>
                 <p className="nf-mem-empty-sub">
-                  直接打字、粘贴截图或拖入音视频；将任意卡片拖到另一张上稍作停留，即可合拢为组合卡片。
+                  试试搜索关键词、#标签，或输入「图片」「视频」「组合」来快速回忆。
                 </p>
               </div>
             ) : (
-              <MasonryWall className="nf-mem-wall" gap={14} minColWidth={268}>
-                {items.map(block => (
-                  <MemoryStreamCard
+              <MasonryWall className="nf-mem-wall" gap={18} minColWidth={276}>
+                {showQuickNoteSlot && (
+                  <QuickNoteCard
+                    key="__quick_note_slot__"
+                    stageRef={stageSectionRef}
+                    activeTag={activeTag}
+                    onCreated={handleQuickNoteCreated}
+                  />
+                )}
+                {visibleItems.map(block => (
+                  <MemorySpecimenCard
                     key={block.id}
                     block={block}
                     isDraggingSource={dragVisual?.sourceBlock.id === block.id}

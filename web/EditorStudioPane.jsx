@@ -175,26 +175,29 @@ export const EditorStudioPane = React.memo(function EditorStudioPane({
   return (
     <section id="studio" aria-label="文章编辑区">
       <div id="mini" className="nf-ed-floatbar">
-        <div className="nf-ed-capsule" id="editorLeftTools" role="toolbar" aria-label="插入与排版">
+        <div
+          className="nf-ed-capsule"
+          id="editorLeftTools"
+          role="toolbar"
+          aria-label="插入与排版"
+          style={!showSidebarToggle ? { display: 'none' } : undefined}
+        >
           {showSidebarToggle && (
-            <>
-              <button
-                type="button"
-                className="nf-ed-side-toggle"
-                title={`展开侧边栏 (${fmtShortcut('⌘\\')})`}
-                aria-label="展开侧边栏"
-                onClick={onOpenSidebar}
-              >
-                <PanelLeft size={14} />
-              </button>
-              <span className="nf-ed-sep" aria-hidden="true" />
-            </>
+            <button
+              type="button"
+              className="nf-ed-side-toggle"
+              title={`展开侧边栏 (${fmtShortcut('⌘\\')})`}
+              aria-label="展开侧边栏"
+              onClick={onOpenSidebar}
+            >
+              <PanelLeft size={14} />
+            </button>
           )}
           <button id="switch" hidden title="切换文章"><span>未命名</span></button>
-          <button id="edFmt" title="文本格式 (T)" aria-label="文本格式">
+          <button id="edFmt" className="nf-ed-tucked" title="文本格式 (T)" aria-label="文本格式">
             <span className="nf-ed-t">T</span>
           </button>
-          <button id="edAdd" title="插入图片、表格、提示框、代码块、记忆或 AI 内容块 (/)" aria-label="插入内容">
+          <button id="edAdd" className="nf-ed-tucked" title="插入图片、视频、表格、提示框、代码块、记忆或 AI 内容块 (/)" aria-label="插入内容">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M12 5v14M5 12h14" />
             </svg>
@@ -204,26 +207,26 @@ export const EditorStudioPane = React.memo(function EditorStudioPane({
         <div className="nf-ed-capsule nf-ed-right" id="editorRightTools" role="toolbar" aria-label="文章工具">
           <button id="stats" title="查看字数与预计时长">0 字</button>
           <button id="speakTime" hidden title="预计口播时长（点击调整语速）">00:00</button>
-          <button id="saved" aria-label="保存状态" title="本地保存状态">已保存</button>
+          <button id="saved" className="nf-ed-tucked" aria-label="保存状态" title="本地保存状态">已保存</button>
           <button id="refs" hidden title="查看并核对文章中的引用">引用 0</button>
-          <button id="undo" title="撤销 ⌘Z" aria-label="撤销">
+          <button id="undo" className="nf-ed-tucked" title="撤销 ⌘Z" aria-label="撤销">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M9 4 3 10l6 6M3 10h11a7 7 0 0 1 7 7v2" />
             </svg>
           </button>
-          <button id="redo" title="重做 ⇧⌘Z" aria-label="重做">
+          <button id="redo" className="nf-ed-tucked" title="重做 ⇧⌘Z" aria-label="重做">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path transform="translate(24,0) scale(-1,1)" d="M9 4 3 10l6 6M3 10h11a7 7 0 0 1 7 7v2" />
             </svg>
           </button>
-          <button id="md" title="Markdown 源码" aria-label="Markdown 源码">
+          <button id="md" className="nf-ed-tucked" title="Markdown 源码" aria-label="Markdown 源码">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <polyline points="8 7 3 12 8 17" />
               <polyline points="16 7 21 12 16 17" />
               <line x1="13.5" y1="5" x2="10.5" y2="19" />
             </svg>
           </button>
-          <button id="editOptions" title="更多操作：导出、大纲、查找、版本与文稿管理" aria-label="文稿与编辑工具">
+          <button id="editOptions" title="更多操作：撤销、重做、源码视图、大纲、查找、导出与文稿管理" aria-label="文稿与编辑工具">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <circle cx="5.5" cy="12" r="1.7" />
               <circle cx="12" cy="12" r="1.7" />

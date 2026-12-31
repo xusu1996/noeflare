@@ -381,7 +381,7 @@ export class FsEngine extends Service {
 
   private assertSafeWriteTarget(realTarget: string) {
     if (isSecretPath(realTarget)) {
-      fail('E_DENIED', '禁止访问敏感凭证文件或 .noeflare 内部目录')
+      fail('E_DENIED', '禁止访问敏感凭证文件或 .susie 内部目录')
     }
   }
 
@@ -742,7 +742,10 @@ export class FsEngine extends Service {
         })
       } else if (p.kind === 'delete') {
         await withFileLock(this.lockPathFor(p.realTarget), async () => {
-          const trashDir = join(p.trashRoot, '.noeflare', 'trash')
+          const metaDir = (await exists(join(p.trashRoot, '.noeflare'))) && !(await exists(join(p.trashRoot, '.susie')))
+            ? '.noeflare'
+            : '.susie'
+          const trashDir = join(p.trashRoot, metaDir, 'trash')
           await mkdir(trashDir, {recursive: true})
           const trashDest = join(trashDir, `${Date.now()}-${basename(p.realTarget)}`)
           await rename(p.realTarget, trashDest).catch(async () => {

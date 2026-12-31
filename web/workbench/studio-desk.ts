@@ -42,12 +42,17 @@ export function resolveDeskStage(w?: Pick<DeskWorkItem, 'taskStage' | 'stage'> |
  * excerpt is identical to their title do not repeat the same string twice.
  */
 export function cleanDeskExcerpt(excerpt?: string, title?: string): string {
-  const raw = String(excerpt || '').replace(/\s+/g, ' ').trim()
+  const raw = String(excerpt || '').replace(/&#32;|&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim()
   if (!raw) return ''
   const norm = (s: string) => s.replace(/^#+\s*/, '').replace(/[\s·\-—:：,，.。!！?？]+/g, '').toLowerCase()
   const nt = norm(String(title || ''))
   const ne = norm(raw)
   if (!ne || (nt && ne === nt)) return ''
+  const cleanTitle = String(title || '').trim()
+  if (cleanTitle && raw.startsWith(cleanTitle)) {
+    const rest = raw.slice(cleanTitle.length).replace(/^[\s·\-—:：,，.。]+/, '').trim()
+    if (rest) return rest
+  }
   return raw
 }
 

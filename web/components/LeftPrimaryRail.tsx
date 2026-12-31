@@ -1,9 +1,13 @@
 import React, { useEffect, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import {
-  MessageSquare, PenLine, Layers, BarChart3, Clock, Users, Puzzle, MoreHorizontal,
-  Pin, RotateCcw, Download
+  RotateCcw, Download
 } from 'lucide-react'
+import {
+  NavChatIcon, NavStudioIcon, NavMemoryIcon, NavDataIcon, NavPartnersIcon,
+  NavExtensionsIcon, NavAutomationIcon, NavMoreIcon, PinIcon,
+  type SemanticIconProps,
+} from './ui/icons.tsx'
 import { desk as d } from '../services/desk.js'
 import { noe } from '../hearth.js'
 import { getActiveAccount } from '../OnboardingGate.jsx'
@@ -29,20 +33,20 @@ interface RailModuleSpec {
   id: string
   label: string
   group: RailGroupId
-  icon: React.ComponentType<{ size?: number; style?: React.CSSProperties }>
+  icon: React.ComponentType<SemanticIconProps>
 }
 
 const ALL_MODULES: RailModuleSpec[] = [
   // Group 1: Dynamic Workspaces (Dialogue <-> Creation Studio)
-  { id: 'partner', label: '对话', group: 'workspace', icon: MessageSquare },
-  { id: 'work', label: '创作台', group: 'workspace', icon: PenLine },
+  { id: 'partner', label: '对话', group: 'workspace', icon: NavChatIcon },
+  { id: 'work', label: '创作台', group: 'workspace', icon: NavStudioIcon },
   // Group 2: Static Asset Vaults (Unified Memory Stream -> Channel Data)
-  { id: 'memory', label: '记忆流', group: 'assets', icon: Layers },
-  { id: 'data', label: '数据', group: 'assets', icon: BarChart3 },
+  { id: 'memory', label: '记忆流', group: 'assets', icon: NavMemoryIcon },
+  { id: 'data', label: '数据', group: 'assets', icon: NavDataIcon },
   // Group 3: Team & Capability Infrastructure
-  { id: 'roster', label: '伙伴', group: 'system', icon: Users },
-  { id: 'extensions', label: '插件', group: 'system', icon: Puzzle },
-  { id: 'automation', label: '自动化', group: 'system', icon: Clock },
+  { id: 'roster', label: '伙伴', group: 'system', icon: NavPartnersIcon },
+  { id: 'extensions', label: '能力', group: 'system', icon: NavExtensionsIcon },
+  { id: 'automation', label: '自动化', group: 'system', icon: NavAutomationIcon },
 ]
 
 function migrateRailPins(saved: string[]): string[] {
@@ -97,7 +101,7 @@ const SIDEBAR_MODULE_LABELS: Record<string, string> = {
   memory: '记忆栏',
   data: '数据栏',
   roster: '伙伴栏',
-  extensions: '插件栏',
+  extensions: '能力栏',
 }
 
 export function LeftPrimaryRail({
@@ -219,10 +223,7 @@ export function LeftPrimaryRail({
                   aria-label={mod.label}
                   onClick={() => handleModuleClick(mod.id)}
                 >
-                  <Icon size={18} />
-                  {mod.id === 'partner' && actionableCount > 0 && (
-                    <span className="nf-rail-badge">{actionableCount > 99 ? '99+' : actionableCount}</span>
-                  )}
+                  <Icon size={20} active={isActive} />
                   {mod.id === 'work' && hasPendingWorkProposal && (
                     <i className="nf-rail-dot is-point" aria-label="有待审改稿建议" />
                   )}
@@ -246,7 +247,7 @@ export function LeftPrimaryRail({
               title="更多功能与钉选管理"
               aria-label="更多功能"
             >
-              <MoreHorizontal size={18} />
+              <NavMoreIcon size={20} active={moreOpen || (!pinnedIds.includes(mode) && ALL_MODULES.some(m => m.id === mode))} />
             </button>
           </Popover.Trigger>
           <Popover.Portal>
@@ -262,7 +263,7 @@ export function LeftPrimaryRail({
                       className="nf-rail-more-main"
                       onClick={() => handleModuleClick(mod.id)}
                     >
-                      <Icon size={15} style={{ color: mode === mod.id ? 'var(--point)' : 'var(--muted)' }} />
+                      <Icon size={16} active={mode === mod.id} style={{ color: mode === mod.id ? 'var(--point)' : 'var(--muted)' }} />
                       <span>{mod.label}</span>
                     </button>
                     {!isCoreLocked && (
@@ -272,7 +273,7 @@ export function LeftPrimaryRail({
                         title={isPinned ? '从侧边栏取消固定' : '固定到侧边栏'}
                         onClick={() => togglePin(mod.id)}
                       >
-                        <Pin size={13} />
+                        <PinIcon size={13.5} active={isPinned} />
                       </button>
                     )}
                   </div>

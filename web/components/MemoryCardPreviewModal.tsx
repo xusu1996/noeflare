@@ -20,6 +20,7 @@ import {
 import { noe } from '../hearth.js'
 import { toast } from '../ui.js'
 import { buildLocalPreviewUrl } from '../ArtifactPane.jsx'
+import { openImageLightbox } from '../ImageLightbox.jsx'
 import { fmtShortcut } from '../platform.js'
 
 export type MemoryBlockKind = 'note' | 'media' | 'doc' | 'composite'
@@ -71,48 +72,89 @@ export interface MemoryMergeUndoPayload {
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|svg|avif|bmp|heic)(\?|$)/i
 const VIDEO_EXT_RE = /\.(mp4|mov|webm|m4v|mkv)(\?|$)/i
 const AUDIO_EXT_RE = /\.(mp3|wav|m4a|ogg|flac|aac|opus)(\?|$)/i
+const STANDALONE_MEDIA_RE = /^!\[([^\]]*)\]\(([^)\s]+)\)$/
+
+function unescapeMarkdownText(text: string): string {
+  return String(text || '').replace(/\\([\\`*_~[\]()#+\-.!])/g, '$1')
+}
+
+function resolveMarkdownMediaSrc(rawSrc: string): string {
+  const clean = String(rawSrc || '').trim().replace(/^<|>$/g, '')
+  if (!clean) return ''
+  if (/^(nf-local|https?|file|data|blob):/i.test(clean)) return clean
+  return buildLocalPreviewUrl(clean)
+}
 
 function renderInlineNodes(text: string, keyPrefix: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = []
-  const tokenRe = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+))/g
+  const tokenRe = /(`[^`\n]+`|!\[([^\]]*)\]\(([^)\s]+)\)|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]+))/g
   let lastIdx = 0
   let partIdx = 0
 
   for (const m of text.matchAll(tokenRe)) {
     const start = m.index ?? 0
     if (start > lastIdx) {
-      nodes.push(text.slice(lastIdx, start))
+      nodes.push(unescapeMarkdownText(text.slice(lastIdx, start)))
     }
     const raw = m[0]
     const k = `${keyPrefix}-${partIdx++}`
     if (raw.startsWith('`') && raw.endsWith('`')) {
       nodes.push(<code key={k}>{raw.slice(1, -1)}</code>)
+    } else if (raw.startsWith('![') && m[3]) {
+      const alt = unescapeMarkdownText(m[2] || '')
+      const rawUrl = m[3]
+      const src = resolveMarkdownMediaSrc(rawUrl)
+      if (src) {
+        if (VIDEO_EXT_RE.test(rawUrl)) {
+          nodes.push(
+            <video
+              key={k}
+              className="nf-mem-modal-prose-video"
+              src={src}
+              controls
+              playsInline
+              preload="metadata"
+            />
+          )
+        } else {
+          nodes.push(
+            <img
+              key={k}
+              className="nf-mem-modal-prose-img"
+              src={src}
+              alt={alt}
+              loading="lazy"
+              onClick={() => openImageLightbox([{ url: src, name: alt, kind: 'image' }], 0)}
+            />
+          )
+        }
+      }
     } else if (raw.startsWith('**') && raw.endsWith('**')) {
-      nodes.push(<strong key={k}>{raw.slice(2, -2)}</strong>)
+      nodes.push(<strong key={k}>{unescapeMarkdownText(raw.slice(2, -2))}</strong>)
     } else if (raw.startsWith('~~') && raw.endsWith('~~')) {
-      nodes.push(<del key={k}>{raw.slice(2, -2)}</del>)
+      nodes.push(<del key={k}>{unescapeMarkdownText(raw.slice(2, -2))}</del>)
     } else if (raw.startsWith('*') && raw.endsWith('*')) {
-      nodes.push(<em key={k}>{raw.slice(1, -1)}</em>)
-    } else if (m[2] && m[3]) {
+      nodes.push(<em key={k}>{unescapeMarkdownText(raw.slice(1, -1))}</em>)
+    } else if (m[4] && m[5]) {
       nodes.push(
-        <a key={k} href={m[3]} target="_blank" rel="noreferrer">
-          {m[2]}
+        <a key={k} href={m[5]} target="_blank" rel="noreferrer">
+          {unescapeMarkdownText(m[4])}
         </a>
       )
-    } else if (m[4]) {
+    } else if (m[6]) {
       nodes.push(
-        <a key={k} href={m[4]} target="_blank" rel="noreferrer">
-          {m[4]}
+        <a key={k} href={m[6]} target="_blank" rel="noreferrer">
+          {m[6]}
         </a>
       )
     } else {
-      nodes.push(raw)
+      nodes.push(unescapeMarkdownText(raw))
     }
     lastIdx = start + raw.length
   }
 
   if (lastIdx < text.length) {
-    nodes.push(text.slice(lastIdx))
+    nodes.push(unescapeMarkdownText(text.slice(lastIdx)))
   }
   return nodes
 }
@@ -244,11 +286,52 @@ function MemoryMarkdownProse({ source, className }: { source: string; className:
         continue
       }
 
+      // Standalone embedded image / video markdown line
+      const standaloneMediaMatch = line.trim().match(STANDALONE_MEDIA_RE)
+      if (standaloneMediaMatch) {
+        const alt = unescapeMarkdownText(standaloneMediaMatch[1] || '')
+        const rawUrl = standaloneMediaMatch[2] || ''
+        const src = resolveMarkdownMediaSrc(rawUrl)
+        const bk = blockKey++
+        if (src) {
+          if (VIDEO_EXT_RE.test(rawUrl)) {
+            out.push(
+              <figure key={`b-${bk}`} className="nf-mem-modal-prose-figure is-video">
+                <video
+                  className="nf-mem-modal-prose-video"
+                  src={src}
+                  controls
+                  playsInline
+                  preload="metadata"
+                />
+                {alt && <figcaption>{alt}</figcaption>}
+              </figure>
+            )
+          } else {
+            out.push(
+              <figure key={`b-${bk}`} className="nf-mem-modal-prose-figure">
+                <img
+                  className="nf-mem-modal-prose-img"
+                  src={src}
+                  alt={alt}
+                  loading="lazy"
+                  onClick={() => openImageLightbox([{ url: src, name: alt, kind: 'image' }], 0)}
+                />
+                {alt && <figcaption>{alt}</figcaption>}
+              </figure>
+            )
+          }
+        }
+        i++
+        continue
+      }
+
       // Paragraph (merge consecutive non-special lines with <br />)
       const paraLines: string[] = []
       while (
         i < lines.length &&
         lines[i].trim() &&
+        !STANDALONE_MEDIA_RE.test(lines[i].trim()) &&
         !/^(```|#{1,3}\s+|>\s?|\s*[-*+]\s+|\s*\d+\.\s+|(\s*[-*_]\s*){3,}$)/.test(lines[i])
       ) {
         paraLines.push(lines[i])

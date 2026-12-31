@@ -95,13 +95,24 @@ function renderInline(children) {
   return literalLine(line)
 }
 
-function allowedImageURL(value) {
+const VIDEO_ASSET_EXT_RE = /\.(mp4|mov|webm|m4v)(?:[?#]|$)/i
+
+export function isVideoAssetURL(value) {
+  return typeof value === 'string' && VIDEO_ASSET_EXT_RE.test(value.trim())
+}
+
+export function allowedMediaURL(value) {
   if (typeof value !== 'string' || !value.trim() || /[\u0000-\u001f\u007f]/.test(value)) return ''
   const v = value.trim()
+  if (/^nf-local:\/\/file\/[^\s]+$/i.test(v)) return v
   if (/^data:image\/[a-z0-9+.-]+;base64,/i.test(v)) return v
   if (/^file:\/\//i.test(v)) return v
-  if (/^\.noeflare\/assets\/[^?#\\]+$/i.test(v)) return v
+  if (/^\.(?:noeflare|susie)\/assets\/[^?#\\]+$/i.test(v)) return v
   return allowedURL(v)
+}
+
+function allowedImageURL(value) {
+  return allowedMediaURL(value)
 }
 
 function escapeCell(text) {
@@ -121,6 +132,12 @@ function renderBlock(n) {
       const src = allowedImageURL(n.attrs?.src)
       if (!src) return ''
       const alt = String(n.attrs?.alt || '').replace(/[\]\r\n]/g, ' ').trim()
+      return `![${alt}](${src})`
+    }
+    case 'video': {
+      const src = allowedMediaURL(n.attrs?.src)
+      if (!src) return ''
+      const alt = String(n.attrs?.alt || n.attrs?.title || '').replace(/[\]\r\n]/g, ' ').trim()
       return `![${alt}](${src})`
     }
     case 'callout': {
@@ -254,12 +271,12 @@ function parseBlocks(source) {
           stack.at(-3)?.type === 'bulletList' && /^\[[ xX]\](?:\s|$)/.test(t.content)) {
         parent.task = t.content[1] !== ' '
       }
-      // Standalone markdown image line -> block image node!
+      // Standalone markdown media line -> block image or video node!
       const kids = t.children || []
       if (node.type === 'paragraph' && parent?.type === 'doc' && kids.length === 1 && kids[0].type === 'image') {
-        const src = allowedImageURL(kids[0].attrGet('src'))
+        const src = allowedMediaURL(kids[0].attrGet('src'))
         if (src) {
-          node.type = 'image'
+          node.type = isVideoAssetURL(src) ? 'video' : 'image'
           node.attrs = { src, alt: kids[0].content || '' }
           delete node.content
           continue

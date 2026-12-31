@@ -204,7 +204,7 @@ export function ImBotsPanel({ imStatusRaw, query = '', onRefresh }) {
     {
       id: 'feishu',
       name: '飞书 / Lark',
-      desc: status.feishu.error || (status.feishu.configured ? `App ID: ${status.feishu.appId} · WebSocket 长连接` : 'WebSocket 长连接机器人，留空密钥自动复用飞书连接器凭证'),
+      desc: status.feishu.error || (status.feishu.configured ? `App ID: ${status.feishu.appId} · WebSocket 长连接` : 'WebSocket 长连接机器人，留空密钥自动复用飞书 MCP 凭证'),
       Icon: MessageSquare,
       badge: status.feishu.connected ? { text: '已连接', cls: 'ok' } : (status.feishu.error ? { text: '异常', cls: 'err' } : (status.feishu.configured ? { text: '已配置', cls: '' } : null)),
     },
@@ -226,7 +226,7 @@ export function ImBotsPanel({ imStatusRaw, query = '', onRefresh }) {
         <div className="nf-cindy-sec-head">
           <div>
             <h3 className="nf-cindy-sec-title">选一个消息应用</h3>
-            <p className="nf-cindy-sec-sub">在手机端随时给 Susie 发链接入语料库或远程发起对话，凭证仅加密存于本机钥匙串。</p>
+            <p className="nf-cindy-sec-sub">在手机端随时给 Susie 发链接入记忆流或远程发起对话，凭证仅加密存于本机钥匙串。</p>
           </div>
         </div>
 
@@ -286,7 +286,7 @@ export function ImBotsPanel({ imStatusRaw, query = '', onRefresh }) {
                 <span className="nf-list-title">收到消息时</span>
                 <span className="nf-list-desc">
                   {status.routing.mode === 'dual' && '以 #、摘：、语料：开头或纯链接自动入库，其余消息对话 Susie'}
-                  {status.routing.mode === 'corpus_only' && '所有入站消息均直接收入统一语料库'}
+                  {status.routing.mode === 'corpus_only' && '所有入站消息均直接存入统一记忆流'}
                   {status.routing.mode === 'chat_only' && '所有入站消息均转发给 Susie 当前会话'}
                 </span>
               </div>
@@ -440,7 +440,7 @@ export function ImBotsPanel({ imStatusRaw, query = '', onRefresh }) {
                   <input
                     type="password"
                     value={feishuForm.appSecret}
-                    placeholder={status.feishu.hasSecret ? '已保存，留空保持不变' : '留空将复用飞书连接器密钥'}
+                    placeholder={status.feishu.hasSecret ? '已保存，留空保持不变' : '留空将复用飞书 MCP 密钥'}
                     onChange={e => setFeishuForm(f => ({ ...f, appSecret: e.target.value }))}
                   />
                 </label>

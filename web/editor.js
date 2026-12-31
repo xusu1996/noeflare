@@ -7,7 +7,8 @@ import {Selection,Plugin,PluginKey} from '@tiptap/pm/state'
 import {Decoration,DecorationSet} from '@tiptap/pm/view'
 import {closeHistory} from '@tiptap/pm/history'
 import { fmtShortcut } from './platform.js'
-import {toMarkdown,fromMarkdown,plainText} from './markdown.js'
+import {toMarkdown,fromMarkdown,plainText,isVideoAssetURL} from './markdown.js'
+import {ImageBlock,VideoBlock} from './editor-extensions/media-blocks.ts'
 import {$,all,el,button,action,toast,report,openMenu,closeMenu,getMenuMode,handleSuggestKey,dialog} from './ui.js'
 import {updateEditorBubble,hideEditorBubble,isEditorBubbleInteracting} from './components/EditorSelectionBubble.tsx'
 import {openEditorMemoryMention,closeEditorMemoryMention,isEditorMemoryMentionOpen,handleEditorMemoryMentionKey} from './components/EditorMemoryMention.tsx'
@@ -19,6 +20,24 @@ const fmtTimecode = sec => {
 }
 
 const scriptTimecodeKey = new PluginKey('nf-script-timecodes')
+const aiSelectionLockKey = new PluginKey('nf-ai-selection-lock')
+
+const makeAiSelectionLockPlugin = getRange => new Plugin({
+ key: aiSelectionLockKey,
+ props: {
+  decorations(state) {
+   const range = getRange()
+   if (!range) return DecorationSet.empty
+   const max = state.doc.content.size
+   const from = Math.max(0, Math.min(range.from, max))
+   const to = Math.max(from, Math.min(range.to, max))
+   if (from >= to) return DecorationSet.empty
+   return DecorationSet.create(state.doc, [
+    Decoration.inline(from, to, { class: 'nf-ai-target-span' })
+   ])
+  }
+ }
+})
 
 const makeScriptTimecodePlugin = (getWork, getRate) => new Plugin({
  key: scriptTimecodeKey,
@@ -64,69 +83,6 @@ const Citation=Mark.create({
  },
  parseHTML:()=>[{tag:'span.nf-corpus-mark[data-qid]'},{tag:'span.shiju-mark[data-qid]'}],
  renderHTML:({HTMLAttributes})=>['span',mergeAttributes({class:'nf-corpus-mark'},HTMLAttributes),0]
-})
-
-const ImageBlock=Node.create({
- name:'image',group:'block',atom:true,draggable:true,selectable:true,
- addAttributes:()=>({
-  src:{default:''},
-  alt:{default:''}
- }),
- parseHTML:()=>[{
-  tag:'img[src]',
-  getAttrs:el=>({src:el.getAttribute('src')||'',alt:el.getAttribute('alt')||''})
- }],
- renderHTML:({HTMLAttributes})=>['figure',{class:'nf-ed-img'},['img',mergeAttributes({loading:'lazy'},HTMLAttributes)]],
- addNodeView(){
-  return ({node,getPos,editor})=>{
-   const fig=document.createElement('figure')
-   fig.className='nf-ed-img'
-   fig.contentEditable='false'
-   const img=document.createElement('img')
-   img.src=node.attrs.src||''
-   img.alt=node.attrs.alt||''
-   img.loading='lazy'
-   const bar=document.createElement('div')
-   bar.className='nf-ed-img-bar'
-   const cap=document.createElement('input')
-   cap.type='text'
-   cap.placeholder='添加图片说明…'
-   cap.value=node.attrs.alt||''
-   cap.className='nf-ed-img-cap'
-   cap.addEventListener('change',()=>{
-    const pos=typeof getPos==='function'?getPos():null
-    if(pos==null)return
-    editor.view.dispatch(editor.state.tr.setNodeMarkup(pos,undefined,{...node.attrs,alt:cap.value}))
-   })
-   cap.addEventListener('keydown',e=>e.stopPropagation())
-   const del=document.createElement('button')
-   del.type='button'
-   del.className='nf-ed-img-del'
-   del.textContent='删除'
-   del.addEventListener('click',e=>{
-    e.preventDefault();e.stopPropagation()
-    const pos=typeof getPos==='function'?getPos():null
-    if(pos==null)return
-    editor.view.dispatch(editor.state.tr.delete(pos,pos+node.nodeSize))
-    editor.view.focus()
-   })
-   bar.append(cap,del)
-   fig.append(img,bar)
-   return {
-    dom:fig,
-    stopEvent:e=>e.target===cap||e.target===del,
-    ignoreMutation:()=>true,
-    update:next=>{
-     if(next.type.name!=='image')return false
-     img.src=next.attrs.src||''
-     img.alt=next.attrs.alt||''
-     if(document.activeElement!==cap)cap.value=next.attrs.alt||''
-     node=next
-     return true
-    }
-   }
-  }
- }
 })
 
 const Callout=Node.create({
@@ -238,6 +194,7 @@ export function createStudio(api){
  const grip=$('#grip'),caret=$('#caret'),tail=$('#tail')
  let editor,editingMD=false,mdBase,dragging=null,block=null,flash,suggestion=null,sourceTimer
  let peek=false,count=0,fromBlock=null,inlinePluginKey=null,typingTimer=null,editorLoadGen=0
+ let lockedSelectionRange=null
  const work=()=>api.current()
  const setHeight=t=>{t.style.height='auto';t.style.height=(t.scrollHeight+2)+'px'}
  const markTyping=()=>{
@@ -317,6 +274,7 @@ export function createStudio(api){
  }
  function source(on){
   if(on===editingMD)return
+  lockedSelectionRange=null
   closeMenu();closeEditorMemoryMention();suggestion=null;hideEditorBubble(true);grip.hidden=true;hideSearch();closeInlineAI()
   if(on){
    mdBase=work().doc
@@ -399,6 +357,29 @@ export function createStudio(api){
     }
    }]
   ],false)
+ }
+
+ async function insertVideoPicker(){
+  const targetEditor=editor
+  const targetWorkId=work()?.id
+  const targetGen=editorLoadGen
+  try{
+   const picked=await api.call('pickCorpusMedia',{mediaType:'video'})
+   if(!picked||picked.cancelled||!picked.sourcePath)return
+   const spaceRoot=api.spaceRoot?.()||''
+   const saved=await api.call('saveArticleAsset',{filePath:picked.sourcePath,name:picked.fileName||'video.mp4',spaceRoot})
+   if(!saved?.fileUrl)return
+   if(targetGen!==editorLoadGen||editor!==targetEditor||!targetEditor||targetEditor.isDestroyed||work()?.id!==targetWorkId){
+    toast('已切换稿件，视频未插入当前稿件')
+    return
+   }
+   source(false)
+   editor.chain().focus().insertContent({type:'video',attrs:{src:saved.fileUrl,alt:saved.name||''}}).run()
+   toast('已插入视频')
+  }catch(e){
+   if(targetGen!==editorLoadGen||editor!==targetEditor||!targetEditor||targetEditor.isDestroyed)return
+   report(e)
+  }
  }
 
  function insertTable(rows=3,cols=3){
@@ -514,6 +495,7 @@ export function createStudio(api){
 
  function load(){
   editorLoadGen++
+  lockedSelectionRange=null
   if(editor)editor.destroy()
   editingMD=false;body.hidden=false;raw.hidden=true;inlinePluginKey=null
   $('#md').classList.remove('on');hideSearch();closeMenu();closeEditorMemoryMention()
@@ -524,7 +506,7 @@ export function createStudio(api){
    extensions:[
     StarterKit.configure({heading:{levels:[1,2,3]},dropcursor:false,
      link:{openOnClick:false,autolink:false,linkOnPaste:false,protocols:['https','http']}}),
-    Citation.configure({resolve:hasCorpus}),ImageBlock,Callout,SimpleTable,SimpleTableRow,SimpleTableHeader,SimpleTableCell,
+    Citation.configure({resolve:hasCorpus}),ImageBlock,VideoBlock,Callout,SimpleTable,SimpleTableRow,SimpleTableHeader,SimpleTableCell,
     TaskList,TaskItem.configure({nested:true}),Highlight,
     Placeholder.configure({placeholder:'写下第一句，输入 / 插入内容，@ 调取记忆',showOnlyCurrent:false})
    ],
@@ -570,6 +552,7 @@ export function createStudio(api){
    onBlur:()=>{if(!isEditorBubbleInteracting())hideEditorBubble()}
   })
   editor.registerPlugin(makeScriptTimecodePlugin(work, () => api.rate?.() || 240))
+  editor.registerPlugin(makeAiSelectionLockPlugin(() => lockedSelectionRange))
   editor.view.dom.addEventListener('compositionend',()=>setTimeout(suggest,10))
   sync()
   canvas.scrollTop=0;resize()
@@ -664,6 +647,7 @@ export function createStudio(api){
   ['调取记忆…',triggerAtMention,'@'],
   null,
   ['插入图片…',()=>insertImageMenu($('#edAdd')),'图'],
+  ['插入视频…',()=>insertVideoPicker(),'影'],
   ['插入表格 (3×3)',()=>insertTable(3,3),'表'],
   ['提示框 (Callout)',()=>insertCallout(),'块'],
   ['代码块',()=>{source(false);editor.chain().focus().toggleCodeBlock().run()},'{}'],
@@ -864,7 +848,7 @@ export function createStudio(api){
    end=$from.pos
    start=Math.max(0,end-liveMatch[1].length-1)
   }
-  const hasBlockMd=/\n\s*\n|^\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|```)/m.test(cleanText)
+  const hasBlockMd=/!\[[^\]]*\]\([^)]+\)|\n\s*\n|^\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|```)/m.test(cleanText)
   if(hasBlockMd){
    const parsed=stripCorpusMarksFromJSON(fromMarkdown(cleanText))
    const blocksJson=Array.isArray(parsed?.content)?parsed.content:[]
@@ -920,7 +904,8 @@ export function createStudio(api){
   const remove=()=>editor.chain().focus().deleteRange({from:start,to:end})
   const slashExtras=[
    ['AI 原地生成内容',()=>{remove().run();openInlineAI()},'✨'],
-   ['插入图片',()=>{remove().run();insertImageMenu($('#edAdd'))},'图'],
+   ['插入图片',()=>{remove().run();insertImageMenu($('#editOptions')||$('#edAdd'))},'图'],
+   ['插入视频',()=>{remove().run();insertVideoPicker()},'影'],
    ['插入表格',()=>{remove().run();insertTable(3,3)},'表'],
    ['提示框',()=>{remove().run();insertCallout()},'块'],
    ['代码块',()=>remove().toggleCodeBlock().run(),'{}'],
@@ -937,6 +922,8 @@ export function createStudio(api){
   if(empty)return null
   const doc=editor.state.doc
   const text=doc.textBetween(from,to,'\n')
+  const beforeContext=doc.textBetween(Math.max(0,from-900),from,'\n')
+  const afterContext=doc.textBetween(to,Math.min(doc.content.size,to+600),'\n')
   const paragraphTexts=[]
   const paragraphIndices=[]
   let blockIdx=0
@@ -951,7 +938,69 @@ export function createStudio(api){
    }
    blockIdx+=span
   })
-  return {text,from,to,paragraphTexts,paragraphIndices,noHeading:!!work()?.noHeading}
+  return {
+   text,from,to,beforeContext,afterContext,
+   title:work()?.title||'',
+   paragraphTexts,paragraphIndices,
+   noHeading:!!work()?.noHeading
+  }
+ }
+ function setSelectionLock(range){
+  lockedSelectionRange=range&&typeof range.from==='number'&&typeof range.to==='number'&&range.to>range.from
+   ? {from:range.from,to:range.to}
+   : null
+  if(editor&&!editor.isDestroyed){
+   editor.view.dispatch(editor.state.tr.setMeta(aiSelectionLockKey,Date.now()))
+  }
+ }
+ function replaceEditorRange(from,to,replacementText){
+  if(!editor||editor.isDestroyed)return false
+  const clean=String(replacementText||'').trim()
+  if(!clean)return false
+  lockedSelectionRange=null
+  const docSize=editor.state.doc.content.size
+  const safeFrom=Math.max(0,Math.min(from,docSize))
+  const safeTo=Math.max(safeFrom,Math.min(to,docSize))
+  const $from=editor.state.doc.resolve(safeFrom)
+  const $to=editor.state.doc.resolve(safeTo)
+  const isSingleLine=!/[\r\n]/.test(clean)
+  const isBlockMarkdown=/^(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|```|---)/m.test(clean)
+
+  if($from.sameParent($to)&&$from.parent.isTextblock&&isSingleLine&&!isBlockMarkdown){
+   const tr=closeHistory(editor.state.tr)
+    .insertText(clean,safeFrom,safeTo)
+    .setMeta(aiSelectionLockKey,Date.now())
+   editor.view.dispatch(tr.scrollIntoView())
+   try{editor.commands.setTextSelection({from:safeFrom,to:safeFrom+clean.length})}catch{}
+   editor.view.focus()
+   return true
+  }
+
+  try{
+   const parsed=fromMarkdown(clean)
+   const frag=editor.schema.nodeFromJSON(parsed).content
+   if($from.sameParent($to)&&$from.parent.isTextblock&&frag.childCount===1&&frag.firstChild?.isTextblock&&!isBlockMarkdown){
+    const tr=closeHistory(editor.state.tr)
+     .replaceWith(safeFrom,safeTo,frag.firstChild.content)
+     .setMeta(aiSelectionLockKey,Date.now())
+    editor.view.dispatch(tr.scrollIntoView())
+    editor.view.focus()
+    return true
+   }
+   const tr=closeHistory(editor.state.tr)
+    .replaceWith(safeFrom,safeTo,frag)
+    .setMeta(aiSelectionLockKey,Date.now())
+   editor.view.dispatch(tr.scrollIntoView())
+   editor.view.focus()
+   return true
+  }catch{
+   const tr=closeHistory(editor.state.tr)
+    .insertText(clean,safeFrom,safeTo)
+    .setMeta(aiSelectionLockKey,Date.now())
+   editor.view.dispatch(tr.scrollIntoView())
+   editor.view.focus()
+   return true
+  }
  }
  function showBubble(){
   if(isEditorBubbleInteracting())return
@@ -970,6 +1019,10 @@ export function createStudio(api){
   updateEditorBubble({
    top,
    left,
+   rectTop:rect.top,
+   rectBottom:rect.bottom,
+   rectLeft:rect.left,
+   rectWidth:rect.width,
    connected:!!api.connected?.(),
    marks:{
     bold:editor.isActive('bold'),
@@ -994,6 +1047,8 @@ export function createStudio(api){
    onLink:()=>link(),
    onAsk:()=>window.dispatchEvent(new Event('ask-selection')),
    snapshotSelection:snapshotEditorSelection,
+   setSelectionLock,
+   replaceSelectionRange:replaceEditorRange,
    onRefocusEditor:()=>editor?.view?.focus(),
   })
  }
@@ -1007,11 +1062,12 @@ export function createStudio(api){
  function hideSearch(){closeEditorFindBar(false)}
  function find(){source(false);openEditorFindBar(editor)}
  window.addEventListener('editor-insert-image',e=>{
-  const {fileUrl,name}=e.detail||{}
+  const {fileUrl,name,mediaKind}=e.detail||{}
   if(!fileUrl||!editor||editor.isDestroyed)return
   source(false)
-  editor.chain().focus().insertContent({type:'image',attrs:{src:fileUrl,alt:name||''}}).run()
-  toast('已插入图片到当前文章')
+  const isVid=mediaKind==='video'||isVideoAssetURL(fileUrl)
+  editor.chain().focus().insertContent({type:isVid?'video':'image',attrs:{src:fileUrl,alt:name||''}}).run()
+  toast(isVid?'已插入视频到当前文章':'已插入图片到当前文章')
  })
  return {load,insert,reveal,resize,find,formatMenu,outline,flushRaw,source,updateStats,openInlineAI,insertTable,toggleKind,
   locate(event,commit=false){

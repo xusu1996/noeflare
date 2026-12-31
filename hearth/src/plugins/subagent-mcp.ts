@@ -703,7 +703,7 @@ export class McpHub extends Service {
           const reInit = await doPost('initialize', {
             protocolVersion: '2025-03-26',
             capabilities: {},
-            clientInfo: {name: 'noeflare-hearth', version: this.version},
+            clientInfo: {name: 'susie-hearth', version: this.version},
           }, ++seq, 10000)
           if (reInit.ok) {
             await doPost('notifications/initialized', {}, null, 6000).catch(() => {})
@@ -877,7 +877,7 @@ export class McpHub extends Service {
         initRes = await conn.rpcCall('initialize', {
           protocolVersion: '2025-03-26',
           capabilities: {},
-          clientInfo: {name: 'noeflare-hearth', version: this.version},
+          clientInfo: {name: 'susie-hearth', version: this.version},
         }, 12000)
       } catch (initErr: any) {
         // Automatic fallback from Streamable HTTP -> legacy HTTP+SSE on 405 Method Not Allowed
@@ -888,7 +888,7 @@ export class McpHub extends Service {
           initRes = await conn.rpcCall('initialize', {
             protocolVersion: '2025-03-26',
             capabilities: {},
-            clientInfo: {name: 'noeflare-hearth', version: this.version},
+            clientInfo: {name: 'susie-hearth', version: this.version},
           }, 12000)
         } else {
           throw initErr

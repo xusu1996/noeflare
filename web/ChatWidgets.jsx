@@ -8,7 +8,7 @@ import {
   Check, Undo2, TriangleAlert, Plug, Search, LayoutGrid, Sparkles
 } from 'lucide-react'
 import { IconNoeSpark, IconCorpus } from './AppIcon.jsx'
-import { BrandMark } from './BrandMark.jsx'
+import { BrandMark, PartnerAvatar } from './BrandMark.jsx'
 import { ModelBrandIcon } from './components/ModelBrandIcons.tsx'
 import { desk as d } from './services/desk.js'
 import { noe } from './hearth.js'
@@ -676,13 +676,13 @@ function CreateFromAnswer({ g, r, text }) {
     assertSpace(g)
     const heading = text.match(/^\s*#[ \t]+([^\n]+)(?:\n+|$)/)
     const suggested = heading?.[1]?.trim() || r.summary.title || '新文章'
-    const title = await dialog('存为新文章', `将保存到工作区「${noe.space.name}」并作为标签打开。`, '创建并打开', suggested)
+    const title = await dialog('送去创作台', `将以新草稿形式保存到工作区「${noe.space.name}」并打开编辑。`, '进入创作台', suggested)
     if (!title?.trim()) return
     assertSpace(g)
     const body = heading ? '# ' + title.trim() + '\n\n' + text.slice(heading[0].length) : text
     await noe.createWork(title.trim(), body, 'article', '')
   }
-  return <Btn icon={FilePlus2} text="存为文章" on={materialize} />
+  return <Btn icon={FilePlus2} text="送去创作台" on={materialize} />
 }
 
 /**
@@ -781,8 +781,12 @@ function linkifyWorkMentions(rawHtml, deliverables) {
 export function AnswerTurn({ r, e, traceSteps, durationMs }) {
   const deliverables = useMemo(() => extractDeliverables(traceSteps || []), [traceSteps])
   const html = useMemo(() => linkifyWorkMentions(mdText(e.text), deliverables), [e.text, deliverables])
-  const modelLabel = shortModelLabel('', e.model)
-  const isPartnerChat = String(r?.g?.spaceId || '').startsWith('partner:')
+  const spaceId = String(r?.g?.spaceId || '')
+  const isPartnerChat = spaceId.startsWith('partner:')
+  const partnerId = isPartnerChat ? spaceId.slice('partner:'.length) : 'noe'
+  const partnerObj = (noe.partners || []).find(p => p.id === partnerId)
+  const authorName = partnerObj?.name || (isPartnerChat ? partnerId : 'Susie')
+  const authorAvatar = partnerObj?.avatar || 'core'
   const onMdClick = ev => {
     const btn = ev.target.closest?.('[data-open-work]')
     if (!btn) return
@@ -795,6 +799,20 @@ export function AnswerTurn({ r, e, traceSteps, durationMs }) {
       title: hit?.title || '',
     })
   }
+  const saveToMemory = async () => {
+    try {
+      if (noe.connected) {
+        await noe.request('memory.block.create', {
+          body: e.text,
+          sourceMeta: { origin: 'chat', source: `${authorName} 对话` },
+        })
+        toast('已存入记忆流')
+        return
+      }
+    } catch {}
+    const ok = await d.add(e.text, '', { source: `${authorName} 对话`, sourceType: 'ai' })
+    toast(ok ? '已存入记忆流' : '记忆流中已有这条内容')
+  }
   return (
     <div className="noe-answer">
       {traceSteps && traceSteps.length > 0 && (
@@ -803,19 +821,15 @@ export function AnswerTurn({ r, e, traceSteps, durationMs }) {
       {e.text && (
         <>
           <div className="noe-author">
-            <BrandMark size={16} variant="core" interactive={false} /><b>Susie</b>
-            <small>{modelLabel}</small>
+            <PartnerAvatar avatar={authorAvatar} name={authorName} size={18} interactive={false} />
+            <b>{authorName}</b>
           </div>
           <div className="noe-md" onClick={onMdClick} dangerouslySetInnerHTML={{ __html: html }} />
           <DeliverableBar deliverables={deliverables} autoOpenedIds={r?.autoOpenedWorkIds} isPartnerChat={isPartnerChat} />
           <div className="noe-actions">
             <Btn icon={Copy} label="复制" on={() => d.copy(e.text)} />
-            <Btn icon={IconCorpus} label="存为语料" on={async () => {
-              const ok = await d.add(e.text, '', { source: 'Susie 对话', sourceType: 'ai' })
-              toast(ok ? '已收入语料库' : '语料库中已有这条内容')
-            }} />
+            <Btn icon={IconCorpus} text="存入记忆流" label="存入记忆流" on={saveToMemory} />
             <CreateFromAnswer g={r.g} r={r} text={e.text} />
-            <Btn icon={GitFork} text="分叉" label="从此轮新开分支" on={() => fork(r, e.seq)} />
           </div>
         </>
       )}
@@ -841,6 +855,11 @@ export function groupTurnEvents(events) {
     if (ev.type === 'compaction') {
       flushTraceAsStandalone()
       blocks.push({ kind: 'compaction', key: 'c-' + ev.seq, ev })
+      continue
+    }
+    if (ev.type === 'topic.break') {
+      flushTraceAsStandalone()
+      blocks.push({ kind: 'topic_break', key: 'tb-' + ev.seq, ev })
       continue
     }
     if (ev.type === 'user') {

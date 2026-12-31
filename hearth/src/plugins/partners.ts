@@ -10,13 +10,13 @@ import type {RunContext} from '../agent/prompt.ts'
 
 export type PartnerRolePolicy = 'coordinator' | 'researcher' | 'logic-critic' | 'creator' | 'publisher' | 'general'
 export type PartnerReasoningEffort = 'inherit' | 'off' | 'low' | 'medium' | 'high'
-export type PartnerToolGroupId = 'corpus' | 'works' | 'web' | 'browser' | 'shell' | 'automation'
+export type PartnerToolGroupId = 'memory' | 'corpus' | 'works' | 'safe_delete' | 'web' | 'browser' | 'shell' | 'automation'
 
 const VALID_ROLE_POLICIES = new Set<PartnerRolePolicy>([
   'coordinator', 'researcher', 'logic-critic', 'creator', 'publisher', 'general',
 ])
 const VALID_REASONING_EFFORTS = new Set<PartnerReasoningEffort>(['inherit', 'off', 'low', 'medium', 'high'])
-const VALID_TOOL_GROUPS = new Set<PartnerToolGroupId>(['corpus', 'works', 'web', 'browser', 'shell', 'automation'])
+const VALID_TOOL_GROUPS = new Set<PartnerToolGroupId>(['memory', 'corpus', 'works', 'safe_delete', 'web', 'browser', 'shell', 'automation'])
 
 export function normalizeRolePolicy(raw?: unknown, fallback: PartnerRolePolicy = 'general'): PartnerRolePolicy {
   const v = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
@@ -58,7 +58,9 @@ export function normalizeDispatchTargets(raw?: unknown): string[] | null {
 export function isToolAllowedByPartnerGroups(toolName: string, disabledGroups?: string[]): boolean {
   if (!Array.isArray(disabledGroups) || !disabledGroups.length) return true
   const disabled = new Set(disabledGroups)
-  if (disabled.has('corpus') && (toolName.startsWith('corpus.') || toolName === 'cite.check')) return false
+  const memDisabled = disabled.has('memory') || disabled.has('corpus')
+  if (disabled.has('safe_delete') && (toolName === 'work.delete' || toolName === 'memory.delete' || toolName === 'corpus.remove')) return false
+  if (memDisabled && (toolName.startsWith('memory.') || toolName.startsWith('corpus.') || toolName === 'cite.check')) return false
   if (disabled.has('works') && (toolName.startsWith('work.') || toolName === 'script.time')) return false
   if (disabled.has('web') && (toolName === 'web.search' || toolName === 'web.fetch')) return false
   if (disabled.has('browser') && (toolName.startsWith('browser.') || toolName.startsWith('publish.'))) return false

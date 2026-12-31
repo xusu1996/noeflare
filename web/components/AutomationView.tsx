@@ -87,7 +87,7 @@ export function AutomationView({ sidebarOpen = true, onToggleSidebar }: Automati
           </header>
 
           <p className="nf-sec-intro" style={{ marginTop: -8, marginBottom: 18 }}>
-            后台按周期派出独立只读研究子智能体执行巡检调研，并可将提纯结论自动沉淀入统一语料库。
+            后台按周期派出独立只读研究子智能体执行巡检调研，并可将提纯结论自动沉淀入统一记忆流。
           </p>
 
           {adding && (
@@ -162,10 +162,10 @@ export function AutomationView({ sidebarOpen = true, onToggleSidebar }: Automati
                 </label>
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 }}>
-                  <span className="nf-desc">巡检完成后自动沉淀摘要至统一语料库</span>
+                  <span className="nf-desc">巡检完成后自动沉淀摘要至统一记忆流</span>
                   <Toggle
                     checked={adding.autoDepositCorpus}
-                    label="自动沉淀入语料库"
+                    label="自动沉淀入记忆流"
                     onChange={(v: boolean) => setAdding({ ...adding, autoDepositCorpus: v })}
                   />
                 </div>

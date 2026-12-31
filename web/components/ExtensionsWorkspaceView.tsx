@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import {
-  BookOpen, Globe, MessageCircle, PanelLeft, Plug, Plus, RefreshCw, Search, Wrench
+  BookOpen, Globe, MessageCircle, PanelLeft, Plug, Plus, RefreshCw, Search, Sparkles
 } from 'lucide-react'
 import { noe } from '../hearth.js'
 import { toast } from '../ui.js'
@@ -23,21 +23,21 @@ export interface ExtensionsWorkspaceViewProps {
 }
 
 const CATEGORIES: Array<{ id: ExtensionsCategory; label: string; sub: string; Icon: any }> = [
-  { id: 'connectors', label: '连接器', sub: '外部服务与 MCP 接入', Icon: Plug },
-  { id: 'skills', label: '技能库', sub: '可复用 SKILL.md 方法论', Icon: BookOpen },
-  { id: 'tools', label: '工具与权限', sub: '内置能力、审批与并发', Icon: Wrench },
+  { id: 'tools', label: '内置能力', sub: '原生手势图鉴与全局权限', Icon: Sparkles },
+  { id: 'connectors', label: 'MCP', sub: '外部协议服务与工具接入', Icon: Plug },
+  { id: 'skills', label: 'Skills', sub: '可复用 SKILL.md 方法论', Icon: BookOpen },
   { id: 'im', label: 'IM 机器人', sub: '微信 / 飞书 / 企微入口', Icon: MessageCircle },
   { id: 'publish', label: '多平台分发', sub: '8 大内容平台草稿适配', Icon: Globe },
 ]
 
 function normalizeCategory(raw?: string): ExtensionsCategory {
-  if (!raw) return 'connectors'
+  if (!raw) return 'tools'
   if (raw === 'connectors' || raw === 'skills' || raw === 'tools' || raw === 'im' || raw === 'publish') return raw
   if (raw.startsWith('skill')) return 'skills'
-  if (raw.startsWith('builtin')) return 'tools'
+  if (raw.startsWith('builtin') || raw === 'capabilities') return 'tools'
   if (raw.startsWith('im')) return 'im'
   if (raw === 'auto') return 'publish'
-  return 'connectors'
+  return 'tools'
 }
 
 export function ExtensionsWorkspaceView({
@@ -159,13 +159,13 @@ export function ExtensionsWorkspaceView({
         style={{ '--sidebar-w': `${sidebarWidth}px` } as React.CSSProperties}
       >
         <SecondarySidebarShell
-          title="插件"
+          title="能力"
           onToggleCollapse={onToggleSidebar}
-          collapseTitle="收起插件栏"
+          collapseTitle="收起能力栏"
           search={{
             value: query,
             onChange: setQuery,
-            placeholder: '搜索连接器、技能或工具…',
+            placeholder: '搜索内置能力、Skills 或 MCP…',
           }}
         >
         <div className="nf-hub-nav-list">
@@ -200,7 +200,7 @@ export function ExtensionsWorkspaceView({
         <header className="nf-insp-header">
           <div className="nf-insp-header-left">
             {!sidebarOpen && (
-              <button type="button" className="nf-icon-btn" title="展开插件栏" aria-label="展开插件栏" onClick={onToggleSidebar}>
+              <button type="button" className="nf-icon-btn" title="展开能力栏" aria-label="展开能力栏" onClick={onToggleSidebar}>
                 <PanelLeft size={16} />
               </button>
             )}
@@ -225,7 +225,7 @@ export function ExtensionsWorkspaceView({
                 onClick={() => setNewConnTrigger(v => v + 1)}
               >
                 <Plus size={13.5} />
-                <span>添加连接器</span>
+                <span>添加 MCP</span>
               </button>
             )}
 
@@ -236,7 +236,7 @@ export function ExtensionsWorkspaceView({
                 onClick={() => setNewSkillTrigger(v => v + 1)}
               >
                 <Plus size={13.5} />
-                <span>新建技能</span>
+                <span>新建 Skill</span>
               </button>
             )}
           </div>

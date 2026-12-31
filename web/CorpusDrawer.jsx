@@ -592,6 +592,7 @@ export function CorpusDrawer() {
                         e.dataTransfer.setDragImage(ghost, 12, ghost.offsetHeight + 10)
                       }
                       e.dataTransfer.effectAllowed = 'copy'
+                      e.dataTransfer.setData('application/x-susie-memory-id', String(q.id))
                       e.dataTransfer.setData('application/x-noeflare-corpus-id', String(q.id))
                       e.dataTransfer.setData('application/x-noeflare-id', String(q.id))
                       e.dataTransfer.setData('text/plain', val.text || '')
