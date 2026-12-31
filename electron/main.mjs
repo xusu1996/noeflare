@@ -491,6 +491,7 @@ let hearth = null
 let captureBridge = null
 let undoCaptureIds = []
 const sessionCapturedIds = new Set()
+const captureClipToMemoryId = new Map()
 let obsidianVault = readJson(PREFS_FILE, {}).obsidianVault || ''
 
 function sendAppEvent(type, payload = {}) {
@@ -952,19 +953,37 @@ async function addClipObject(input) {
   if (dup) return { ok: false, duplicate: true, clip: dup }
   if (hearth?.isReady()) {
     try {
-      const added = await hearth.callKernel('corpus.add', clip)
-      if (added?.duplicate || added?.created === false || existing.some(x => x.id === added?.id)) {
-        return { ok: false, duplicate: true, clip: normalizeCorpusItem(added || clip) }
+      const memPayload = {
+        body: clip.text,
+        tags: clip.tags?.length ? clip.tags : (clip.topic ? [clip.topic] : []),
+        dedupeByBody: !hasMedia,
+        ...(hasMedia ? { media: [clip.media] } : {}),
+        sourceMeta: {
+          origin: 'capture',
+          source: clip.source,
+          sourceType: clip.sourceType,
+          originApp: clip.originApp,
+          originTitle: clip.originTitle,
+          originUrl: clip.originUrl,
+          originBundleID: clip.originBundleID,
+          note: clip.note,
+          context: clip.context,
+        },
       }
-      const synced = normalizeCorpusItem(added || clip)
-      undoCaptureIds.push(synced.id)
-      sessionCapturedIds.add(synced.id)
+      const created = await hearth.callKernel('memory.block.create', memPayload)
+      if (created?.duplicate) {
+        return { ok: false, duplicate: true, clip }
+      }
+      const memId = created?.id || clip.id
+      if (input?.id) captureClipToMemoryId.set(String(input.id), memId)
+      captureClipToMemoryId.set(clip.id, memId)
+      undoCaptureIds.push(memId)
+      sessionCapturedIds.add(clip.id)
+      if (input?.id) sessionCapturedIds.add(String(input.id))
+      sessionCapturedIds.add(memId)
       if (undoCaptureIds.length > 25) undoCaptureIds.shift()
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('corpus:updated', loadClips())
-      }
       igniteFeedback()
-      return { ok: true, duplicate: false, clip: synced }
+      return { ok: true, duplicate: false, clip: { ...clip, id: memId } }
     } catch (e) {
       if (/已损坏|格式异常|E_CORRUPT/.test(e?.message || '')) throw e
       /* fallback to atomic write below */
@@ -1202,13 +1221,18 @@ function ensureCaptureBridge() {
       }
     },
     onUndo: async (id) => {
-      if (!sessionCapturedIds.has(id)) {
-        sendAppEvent('toast', { message: '该语料已存在，撤销已忽略' })
+      const key = String(id || '')
+      if (!sessionCapturedIds.has(key)) {
+        sendAppEvent('toast', { message: '该记忆已存在，撤销已忽略' })
         return
       }
-      sessionCapturedIds.delete(id)
+      const memId = captureClipToMemoryId.get(key) || key
+      sessionCapturedIds.delete(key)
+      sessionCapturedIds.delete(memId)
+      captureClipToMemoryId.delete(key)
       if (hearth?.isReady()) {
-        await hearth.callKernel('corpus.remove', { ref: id }).catch(() => {})
+        await hearth.callKernel('memory.block.delete', { id: memId })
+          .catch(() => hearth.callKernel('corpus.remove', { ref: id }).catch(() => {}))
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('corpus:updated', loadClips())
         }
@@ -1660,10 +1684,7 @@ function setupTrayAndShortcuts() {
 
 function triggerCapture(mode = 'scan', imagePath = null) {
   const bridge = ensureCaptureBridge()
-  if ((mode === 'scan' || mode === 'pick') && mainWindow && mainWindow.isFocused()) {
-    mainWindow.hide()
-  }
-  bridge.start({ mode, imagePath, excludePid: process.pid })
+  bridge.start({ mode, imagePath })
 }
 
 async function pickImageForCapture() {

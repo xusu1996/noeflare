@@ -1467,13 +1467,11 @@ rl.on('line', line => {
         text: '今天想聊聊写作节奏',
         reply: async (t: string) => { replies11y.push(t) },
       })
-      const corpusAfter11y: any = await k11y.call('corpus.list', {})
-      const corpusFile = JSON.parse(readFileSync(join(root11y, 'corpus.json'), 'utf8'))
+      const memAfter11y: any = await k11y.call('memory.stream.list', {})
       const partnerSessions: any[] = await k11y.call('session.list', {spaceId: 'partner:noe', all: true})
-      const routingOk = rCorpus1.handled && rCorpus1.mode === 'corpus' && /^✓ 已收入语料库 \[@q-[0-9a-z]+\]$/.test(rCorpus1.replyText || '')
-        && rCorpus2.handled && rCorpus2.mode === 'corpus' && /^✓ 已收入语料库 \[@q-[0-9a-z]+\]$/.test(rCorpus2.replyText || '')
-        && corpusAfter11y.total === 2
-        && Array.isArray(corpusFile.items || corpusFile) && (corpusFile.items || corpusFile).length === 2
+      const routingOk = rCorpus1.handled && rCorpus1.mode === 'corpus' && rCorpus1.replyText === '✓ 已存入记忆流' && Boolean(rCorpus1.qid)
+        && rCorpus2.handled && rCorpus2.mode === 'corpus' && rCorpus2.replyText === '✓ 已存入记忆流' && Boolean(rCorpus2.qid)
+        && memAfter11y.total === 2
         && rChat.handled && rChat.mode === 'chat' && !!rChat.replyText && rChat.replyText.includes('离线演示')
         && partnerSessions.length >= 1
         && replies11y.length === 3

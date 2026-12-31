@@ -1,8 +1,13 @@
-import React from 'react'
+import React, { useMemo } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Download, ExternalLink, FolderOpen, RefreshCw, RotateCw, Sparkles, X } from 'lucide-react'
+// @ts-ignore -- markdown-it ships without bundled .d.ts types
+import MarkdownIt from 'markdown-it'
+import { Download, ExternalLink, FolderOpen, RefreshCw, RotateCw, X } from 'lucide-react'
+import { BrandMark } from '../BrandMark.jsx'
 import { isWin } from '../platform.js'
 import { desk as d } from '../services/desk.js'
+
+const notesMd = new MarkdownIt({ html: false, breaks: true, linkify: true }).disable(['image'])
 
 export interface UpdateState {
   status: 'idle' | 'checking' | 'available' | 'up-to-date' | 'error'
@@ -56,19 +61,34 @@ export function UpdateModal({
   const isAuto = state.installMode === 'auto'
   const silentUpgrade = !!state.silentUpgrade
   const downloaded = !!state.downloadedPath
+  const hasPartialResume = !downloaded && !readyToInstall && !!state.error && Number(state.downloadedBytes) > 0
   const pct = Math.max(0, Math.min(100, Number(state.progress) || 0))
   const sizeLabel = formatSize(state.asset?.size || state.totalBytes)
   const dateLabel = formatDate(state.publishedAt)
   const isZipAsset = /\.zip$/i.test(state.downloadedPath || state.asset?.name || '')
+  const notesHtml = useMemo(
+    () => (state.notes ? notesMd.render(state.notes) : ''),
+    [state.notes]
+  )
   const readyTip = readyToInstall
     ? (silentUpgrade
-        ? '新版本已校验就绪，点击「重启并安装」将自动完成替换并重新启动 Susie（文稿、语料与设置不受影响）。'
-        : '新版安装程序已校验就绪，点击「启动安装向导」完成一次性安装后，后续版本均可一键静默升级重启（文稿、语料与设置不受影响）。')
+        ? '新版本已校验就绪，点击「重启并安装」将自动完成替换并重新启动 Susie（文稿、记忆流与设置不受影响）。'
+        : '新版安装程序已校验就绪，点击「启动安装向导」完成一次性安装后，后续版本均可一键静默升级重启（文稿、记忆流与设置不受影响）。')
     : isWin
       ? (isZipAsset
-          ? '新版便携压缩包已下载完成，点击下方按钮在文件夹中查看，完整解压后覆盖原程序目录即可（文稿、语料与设置均保存在系统数据目录，不会丢失）。'
-          : '安装包已下载完成，点击下方按钮运行安装程序覆盖升级即可（本地文稿与语料不受影响）。')
-      : '安装包已下载完成，点击下方按钮打开后按提示拖入「应用程序」覆盖即可（本地文稿与语料不受影响）。'
+          ? '新版便携压缩包已下载完成，点击下方按钮在文件夹中查看，完整解压后覆盖原程序目录即可（文稿、记忆流与设置均保存在系统数据目录，不会丢失）。'
+          : '安装包已下载完成，点击下方按钮运行安装程序覆盖升级即可（本地文稿与记忆流不受影响）。')
+      : '安装包已下载完成，点击下方按钮打开后按提示拖入「应用程序」覆盖即可（本地文稿与记忆流不受影响）。'
+
+  const handleNotesClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const a = (e.target as HTMLElement | null)?.closest?.('a[href]') as HTMLAnchorElement | null
+    if (!a) return
+    const href = a.getAttribute('href') || ''
+    if (/^https?:\/\//i.test(href)) {
+      e.preventDefault()
+      ;(window as any).noeflareElectron?.invoke?.('openExternal', href).catch(() => {})
+    }
+  }
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -78,7 +98,7 @@ export function UpdateModal({
           <div className="nf-sd-head">
             <div className="nf-sd-title-wrap">
               <span className="nf-update-head-ico" aria-hidden="true">
-                <Sparkles size={16} />
+                <BrandMark size={20} variant="core" interactive={false} title="Susie" onClick={undefined} />
               </span>
               <div>
                 <Dialog.Title className="nf-sd-title">
@@ -103,11 +123,17 @@ export function UpdateModal({
               <div className="nf-update-release-name">{state.releaseName}</div>
             )}
 
-            <div className="nf-update-notes">
-              {state.notes
-                ? state.notes
-                : '包含最新功能优化与稳定性修复，建议更新至最新版本。'}
-            </div>
+            {notesHtml ? (
+              <div
+                className="nf-update-notes nf-update-md"
+                onClick={handleNotesClick}
+                dangerouslySetInnerHTML={{ __html: notesHtml }}
+              />
+            ) : (
+              <div className="nf-update-notes">
+                包含最新功能优化与稳定性修复，建议更新至最新版本。
+              </div>
+            )}
 
             {downloading && (
               <div className="nf-update-progress-wrap" role="status">
@@ -203,7 +229,11 @@ export function UpdateModal({
                   ) : (
                     <>
                       <Download size={13} />
-                      <span>{isAuto ? '下载并更新' : '下载安装包'}</span>
+                      <span>
+                        {hasPartialResume
+                          ? `继续下载${pct > 0 ? ` (${pct}%)` : ''}`
+                          : (isAuto ? '下载并更新' : '下载安装包')}
+                      </span>
                     </>
                   )}
                 </button>

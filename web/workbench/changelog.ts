@@ -22,6 +22,31 @@ export interface ReleaseNoteEntry {
 
 export const CHANGELOG_RELEASES: ReleaseNoteEntry[] = [
   {
+    version: '1.0.051',
+    date: '2026年12月31日',
+    summary: 'P0-1 架构大瘦身与核心体验加固：清理近万行 V1 僵尸代码、所有捕捉/IM 入口单轨直写记忆流、修复屏幕捕捉支持拍摄本软件窗口，并全面升级断点续传更新器与更新公告排版。',
+    sections: [
+      {
+        id: 'p0-cleanup',
+        emoji: '🧹',
+        title: 'P0-1 近万行僵尸代码清零与记忆流单轨直写',
+        body: 'Hearth 内核升级至 v0.6.022，彻底移除 8 个已废弃的 V1 原料库/作品库/页内抽屉前端组件与样式表（减重约 9,757 行）。全局屏幕捕捉、内置浏览器划词、产物保存与微信/飞书 IM 机器人入站消息全部收口直写统一记忆流（~/Documents/Susie/记忆/*.md），支持自动去重与 ⌘Z 撤销。',
+      },
+      {
+        id: 'capture-self',
+        emoji: '📸',
+        title: '屏幕捕捉支持拍摄 Susie 本身窗口并提速 150ms',
+        body: '修复 macOS 与 Windows 在触发 ⌥⇧S / Alt+Shift+S 屏幕捕捉时强制隐藏并排除 Susie 主窗口导致无法拍到软件内图文与网页的问题，同时去掉多余隐藏等待，捕捉响应更快。',
+      },
+      {
+        id: 'resilient-updater',
+        emoji: '🚀',
+        title: '更新器支持 HTTP Range 断点续传与 Markdown 美化渲染',
+        body: '将更新下载由固定总超时升级为 75 秒无字节停滞看门狗 + 失败保留 .part 断点续传 + 自动重试，彻底解决大安装包网络波动中断后从头重下的痛点；更新弹窗接入 Markdown 排版渲染与清晰中文错误提示。',
+      },
+    ],
+  },
+  {
     version: '1.0.050',
     date: '2026年12月31日',
     summary: 'Susie V2 宿主层与记忆流大版本焕新：合流统一记忆流与物理乐高拼卡、升级 Telegram 式连续对话与右舱全画布、补齐创作台图文视频混排与 @ 调取，全面落地全局液态玻璃与微信输入法级白瓷能力中心。',

@@ -1,10 +1,12 @@
 import crypto from 'node:crypto'
-import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 
 const CHECK_COOLDOWN_MS = 6 * 60 * 60 * 1000
+const DOWNLOAD_STALL_TIMEOUT_MS = 75 * 1000
+const DOWNLOAD_MAX_ATTEMPTS = 2
 const DEFAULT_REPO = 'xusu1996/noeflare'
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com',
@@ -133,6 +135,34 @@ function sanitizeAssetName(name) {
 export function parseSha256Digest(rawText) {
   const m = String(rawText || '').trim().match(/^([a-f0-9]{64})(?:\s|$)/i)
   return m ? m[1].toLowerCase() : ''
+}
+
+function humanizeUpdateError(err, hasPartial = false) {
+  const raw = String(err?.message || err || '').trim()
+  const isTimeout = err?.name === 'TimeoutError'
+    || err?.name === 'AbortError'
+    || /timeout|aborted|timed out|ETIMEDOUT/i.test(raw)
+  const isNetwork = /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EPIPE|socket|network|terminated/i.test(raw)
+  if (isTimeout) {
+    return hasPartial
+      ? '下载连接超时（已保留已完成进度，点击「继续下载」可断点续传，或点左下角「发布页」用浏览器下载）'
+      : '下载连接超时，请点击重试或点左下角「发布页」通过浏览器下载'
+  }
+  if (isNetwork) {
+    return hasPartial
+      ? '下载连接中断（已保留已完成进度，点击「继续下载」可断点续传，或点左下角「发布页」下载）'
+      : '网络连接异常，暂时无法完成下载，可重试或前往「发布页」下载'
+  }
+  return raw || '下载安装包失败，可尝试前往发布页手动下载'
+}
+
+async function hashFilePrefix(filePath, hasher) {
+  await new Promise((resolveHash, rejectHash) => {
+    const rs = createReadStream(filePath)
+    rs.on('data', chunk => hasher.update(chunk))
+    rs.on('end', resolveHash)
+    rs.on('error', rejectHash)
+  })
 }
 
 /**
@@ -268,7 +298,7 @@ export function createUpdater({
           Accept: 'application/vnd.github+json',
           'User-Agent': `Susie/${state.currentVersion}`,
         },
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(20000),
       })
       if (!resp.ok) {
         if (resp.status === 404) {
@@ -439,69 +469,155 @@ export function createUpdater({
       const destPath = join(targetDir, safeName)
       const partPath = `${destPath}.part`
 
+      const existingPartSize = () => {
+        try {
+          return existsSync(partPath) ? (statSync(partPath).size || 0) : 0
+        } catch {
+          return 0
+        }
+      }
+
+      const initBytes = existingPartSize()
+      const initTotal = asset.size || 0
       state = {
         ...state,
         downloading: true,
         staging: false,
         readyToInstall: false,
-        progress: 0,
-        downloadedBytes: 0,
-        totalBytes: asset.size || 0,
+        progress: initTotal > 0 && initBytes > 0 ? Math.min(99, Math.round((initBytes / initTotal) * 100)) : 0,
+        downloadedBytes: initBytes,
+        totalBytes: initTotal,
         error: '',
       }
       emit()
 
       try {
-        const [expectedSha, resp] = await Promise.all([
-          fetchExpectedSha256(asset.sha256Url),
-          fetch(asset.url, {
-            headers: { 'User-Agent': `Susie/${state.currentVersion}` },
-            redirect: 'follow',
-            signal: AbortSignal.timeout(10 * 60 * 1000),
-          }),
-        ])
-        if (!resp.ok || !resp.body) throw new Error(`下载失败（HTTP ${resp.status}）`)
-        const total = Number(resp.headers.get('content-length')) || asset.size || 0
+        const expectedSha = await fetchExpectedSha256(asset.sha256Url)
         let received = 0
-        let lastEmitAt = 0
-        const hasher = crypto.createHash('sha256')
+        let total = asset.size || 0
+        let lastErr = null
 
-        const ws = createWriteStream(partPath)
-        const reader = resp.body.getReader()
-        const nodeStream = new Readable({
-          async read() {
-            try {
-              const { value, done } = await reader.read()
-              if (done) {
-                this.push(null)
-                return
-              }
-              const chunk = Buffer.from(value)
-              hasher.update(chunk)
-              received += chunk.byteLength
-              const now = Date.now()
-              if (now - lastEmitAt >= 180) {
-                lastEmitAt = now
-                state = {
-                  ...state,
-                  downloadedBytes: received,
-                  totalBytes: total,
-                  progress: total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 0,
-                }
-                emit()
-              }
-              this.push(chunk)
-            } catch (err) {
-              this.destroy(err)
+        for (let attempt = 1; attempt <= DOWNLOAD_MAX_ATTEMPTS; attempt++) {
+          let offset = existingPartSize()
+          if (asset.size && offset > asset.size) {
+            try { unlinkSync(partPath) } catch {}
+            offset = 0
+          }
+
+          const ac = new AbortController()
+          let stallTimer = null
+          const clearStall = () => {
+            if (stallTimer) {
+              clearTimeout(stallTimer)
+              stallTimer = null
             }
-          },
-        })
+          }
+          const resetStall = () => {
+            clearStall()
+            stallTimer = setTimeout(() => {
+              const err = new Error('Download stalled due to timeout')
+              err.name = 'TimeoutError'
+              ac.abort(err)
+            }, DOWNLOAD_STALL_TIMEOUT_MS)
+          }
+          resetStall()
 
-        await pipeline(nodeStream, ws)
-        const actualSha = hasher.digest('hex')
-        if (expectedSha && actualSha !== expectedSha) {
-          try { if (existsSync(partPath)) unlinkSync(partPath) } catch {}
-          throw new Error('安装包完整性校验失败（SHA-256 不匹配），请重试或前往发布页下载')
+          try {
+            const headers = { 'User-Agent': `Susie/${state.currentVersion}` }
+            if (offset > 0) headers.Range = `bytes=${offset}-`
+
+            const resp = await fetch(asset.url, {
+              headers,
+              redirect: 'follow',
+              signal: ac.signal,
+            })
+            resetStall()
+
+            if (resp.status === 416 && offset > 0) {
+              // Existing .part is either complete or invalid range; verify size or restart clean
+              clearStall()
+              if (asset.size && offset === asset.size) {
+                received = offset
+                total = asset.size
+                lastErr = null
+                break
+              }
+              try { unlinkSync(partPath) } catch {}
+              continue
+            }
+
+            if ((!resp.ok && resp.status !== 206) || !resp.body) {
+              throw new Error(`下载失败（HTTP ${resp.status}）`)
+            }
+
+            const resumed = resp.status === 206 && offset > 0
+            if (!resumed && offset > 0) {
+              try { unlinkSync(partPath) } catch {}
+              offset = 0
+            }
+
+            const contentLen = Number(resp.headers.get('content-length')) || 0
+            total = resumed
+              ? (contentLen > 0 ? offset + contentLen : (asset.size || 0))
+              : (contentLen || asset.size || 0)
+            received = offset
+            let lastEmitAt = 0
+
+            const ws = createWriteStream(partPath, { flags: resumed ? 'a' : 'w' })
+            const reader = resp.body.getReader()
+            const nodeStream = new Readable({
+              async read() {
+                try {
+                  const { value, done } = await reader.read()
+                  resetStall()
+                  if (done) {
+                    this.push(null)
+                    return
+                  }
+                  const chunk = Buffer.from(value)
+                  received += chunk.byteLength
+                  const now = Date.now()
+                  if (now - lastEmitAt >= 180) {
+                    lastEmitAt = now
+                    state = {
+                      ...state,
+                      downloadedBytes: received,
+                      totalBytes: total,
+                      progress: total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 0,
+                    }
+                    emit()
+                  }
+                  this.push(chunk)
+                } catch (err) {
+                  this.destroy(err)
+                }
+              },
+            })
+
+            await pipeline(nodeStream, ws)
+            clearStall()
+            lastErr = null
+            break
+          } catch (err) {
+            clearStall()
+            lastErr = ac.signal.aborted && ac.signal.reason ? ac.signal.reason : err
+            if (attempt < DOWNLOAD_MAX_ATTEMPTS) {
+              await new Promise(r => setTimeout(r, 1200))
+              continue
+            }
+          }
+        }
+
+        if (lastErr) throw lastErr
+
+        if (expectedSha) {
+          const hasher = crypto.createHash('sha256')
+          await hashFilePrefix(partPath, hasher)
+          const actualSha = hasher.digest('hex')
+          if (actualSha !== expectedSha) {
+            try { if (existsSync(partPath)) unlinkSync(partPath) } catch {}
+            throw new Error('安装包完整性校验失败（SHA-256 不匹配），请重试或前往发布页下载')
+          }
         }
 
         try { if (existsSync(destPath)) unlinkSync(destPath) } catch {}
@@ -521,14 +637,18 @@ export function createUpdater({
         emit()
         return await stageDownloadedIfNeeded(destPath)
       } catch (e) {
-        try { if (existsSync(partPath)) unlinkSync(partPath) } catch {}
+        const partialSize = existingPartSize()
+        const hasPartial = partialSize > 0
         state = {
           ...state,
           downloading: false,
           staging: false,
           readyToInstall: false,
-          progress: 0,
-          error: e?.message || '下载安装包失败，可尝试前往发布页手动下载',
+          downloadedBytes: partialSize,
+          progress: hasPartial && (asset.size || 0) > 0
+            ? Math.min(99, Math.round((partialSize / asset.size) * 100))
+            : 0,
+          error: humanizeUpdateError(e, hasPartial),
         }
         emit()
         return getState()

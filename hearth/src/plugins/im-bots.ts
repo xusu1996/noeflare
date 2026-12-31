@@ -965,7 +965,7 @@ interface FragmentBuffer {
  * they live strictly in `ctx.host.setCredential` / `ctx.host.credential` (OS Keychain).
  */
 export class ImBotsService extends Service {
-  static inject = ['rpc', 'host', 'corpus', 'sessions', 'agent', 'tools']
+  static inject = ['rpc', 'host', 'corpus', 'memoryStream', 'sessions', 'agent', 'tools']
 
   private configPath: string
   private config: ImBotsConfigFile | null = null
@@ -1234,20 +1234,25 @@ export class ImBotsService extends Service {
       summary: text,
     })
 
-    // 1. Corpus capture branch (`dual` or `corpus_only`)
+    // 1. Memory Stream capture branch (`dual` or `corpus_only`)
     if (routingMode === 'dual' || routingMode === 'corpus_only') {
       const candidate = parseInboundCorpusCandidate(text, cfg.routing.defaultTag)
       if (candidate.isCorpus) {
         try {
-          const added = await this.ctx.corpus.add({
-            text: candidate.text,
-            source: `${label}速记`,
-            sourceType: candidate.sourceType,
-            originUrl: candidate.originUrl,
+          const added = await this.ctx.memoryStream.create({
+            body: candidate.text,
             tags: candidate.tags,
-            note: input.senderId ? `来自 ${label}（${input.senderId.slice(0, 20)}）` : `来自 ${label}`,
+            dedupeByBody: true,
+            sourceMeta: {
+              origin: 'im',
+              channel: input.channel,
+              source: `${label}速记`,
+              sourceType: candidate.sourceType,
+              originUrl: candidate.originUrl,
+              note: input.senderId ? `来自 ${label}（${input.senderId.slice(0, 20)}）` : `来自 ${label}`,
+            },
           })
-          const replyText = `✓ 已收入语料库 [@${added.qid}]`
+          const replyText = added.duplicate ? '✓ 记忆流中已有这条内容' : '✓ 已存入记忆流'
           await input.reply(replyText).catch(() => {})
           this.pushLog({
             channel: input.channel,
@@ -1257,9 +1262,9 @@ export class ImBotsService extends Service {
             summary: replyText,
           })
           await this.emitUpdated()
-          return {handled: true, mode: 'corpus', qid: added.qid, replyText}
+          return {handled: true, mode: 'corpus', qid: added.id, replyText}
         } catch (e: any) {
-          const errMsg = `收入语料库失败：${truncate(e?.message || String(e), 80)}`
+          const errMsg = `存入记忆流失败：${truncate(e?.message || String(e), 80)}`
           await input.reply(errMsg).catch(() => {})
           this.pushLog({
             channel: input.channel,
@@ -1273,7 +1278,7 @@ export class ImBotsService extends Service {
         }
       }
       if (routingMode === 'corpus_only') {
-        const replyText = '当前为仅收语料模式。发送 #标签 内容、摘：内容 或纯链接即可收入语料库。'
+        const replyText = '当前为仅收记忆模式。发送 #标签 内容、摘：内容 或纯链接即可存入记忆流。'
         await input.reply(replyText).catch(() => {})
         this.pushLog({
           channel: input.channel,

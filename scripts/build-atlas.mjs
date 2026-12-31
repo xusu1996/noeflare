@@ -605,12 +605,12 @@ function scanHotspots({ files, uncoveredApi, motionStats, motions, uiPlugins }) 
   }
 
   // 6. 语料领域分裂回归检测
-  if (exists('hearth/src/domain/fuel.ts') || read('web/library.css').includes('.sj-library')) {
+  if (exists('hearth/src/domain/fuel.ts') || (exists('web/library.css') && read('web/library.css').includes('.sj-library'))) {
     issues.push(['r-library', '语料领域仍存在 fuel.ts 或 .sj-library 多套遗留命名分裂'])
   }
 
   // 7. 分段切换控件重复实现检测
-  if (read('web/gallery.css').includes('.gView') || read('web/library.css').includes('.lib-views')) {
+  if ((exists('web/gallery.css') && read('web/gallery.css').includes('.gView')) || (exists('web/library.css') && read('web/library.css').includes('.lib-views'))) {
     issues.push(['c-seg', '分段切换控件仍存在 .gView 或 .lib-views 重复样式实现'])
   }
 

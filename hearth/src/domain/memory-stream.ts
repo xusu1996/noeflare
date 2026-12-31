@@ -1640,7 +1640,8 @@ export class MemoryStore extends Service {
     media?: MemoryMediaItem[]
     mediaUploads?: MemoryMediaUpload[]
     sourceMeta?: Record<string, any>
-  }): Promise<MemoryBlock> {
+    dedupeByBody?: boolean
+  }): Promise<MemoryBlock & {duplicate?: boolean}> {
     const rawBody = typeof input?.body === 'string' ? input.body : ''
     const uploadedMedia = await this.saveMediaUploads(input?.mediaUploads || [])
     const directMedia = this.normalizeDirectMedia(input?.media)
@@ -1649,6 +1650,23 @@ export class MemoryStore extends Service {
 
     if (!rawBody.trim() && !explicitTitle && media.length === 0) {
       fail('E_INVALID', '记忆内容不能为空（请填写文字或添加附件）')
+    }
+
+    if (input?.dedupeByBody && rawBody.trim() && media.length === 0) {
+      const targetBody = rawBody.trim()
+      const probePreview = makeBodyPreview(rawBody)
+      const candidates = this.db().prepare(`
+        SELECT * FROM memory_blocks
+        WHERE parent_id IS NULL AND archived = 0 AND body_preview = ?
+        ORDER BY updated_at DESC LIMIT 10
+      `).all(probePreview) as MemoryRow[]
+      for (const row of candidates) {
+        const existingBody = (await this.readFullBodyForRow(row)).trim()
+        if (existingBody === targetBody) {
+          const existingBlock = await this.get(row.id)
+          return {...existingBlock, duplicate: true}
+        }
+      }
     }
 
     const parsedTags = extractHashtagsFromBody(rawBody)

@@ -50,6 +50,7 @@ export const memoryStreamPlugin = {
       media: Array.isArray(p?.media) ? p.media : undefined,
       mediaUploads: Array.isArray(p?.mediaUploads) ? p.mediaUploads : undefined,
       sourceMeta: p?.sourceMeta && typeof p.sourceMeta === 'object' ? p.sourceMeta : undefined,
+      dedupeByBody: p?.dedupeByBody === true,
     }), '新建记忆块（自动识别 #标签、保存媒体附件并落盘 .md + SQLite）')
 
     m('memory.block.update', p => ctx.memoryStream.update({

@@ -196,8 +196,7 @@ export function AppShell() {
     })
   }, [])
 
-  const corpusDrawerSpec = getCanvasDrawers().find(dr => dr.id === 'corpus') || null
-  const CorpusDrawerComp = corpusDrawerSpec?.component
+  // Legacy corpusDrawer removed in V2 (Memory Stream + @ mention replace it)
 
   // Live bound session count & running state for the active Creation Page
   const boundSessionCount = useWorkbenchSelector(() => {

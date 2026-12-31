@@ -43,7 +43,7 @@ async function runBuild() {
   const assets = 'assets/NoefLare-Icons'
   const art = (type, state) => read(`${assets}/svg/${type}/ember/noeflare-${type}-ember-${state}.svg`)
   const productCssFiles = [
-    'theme', 'library', 'editor', 'noe', 'gallery',
+    'theme', 'editor', 'noe',
     'components/reader', 'components/creation', 'components/shell-rails', 'components/data-workspace', 'components/memory-stream', 'app', 'sidebar', 'chat-trace', 'canvas-panes', 'settings', 'overlays'
   ].map(n => ({ file: `web/${n}.css`, css: read(`web/${n}.css`) }))
 

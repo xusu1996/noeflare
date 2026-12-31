@@ -436,7 +436,7 @@ export class WinCaptureController {
           fetchWindowIcons: true
         })
         const items = sources
-          .filter(s => !s.thumbnail.isEmpty() && !/^(Susie|NoefLare)/i.test(s.name))
+          .filter(s => !s.thumbnail.isEmpty() && !/记忆捕捉|燃料捕捉/i.test(s.name))
           .map(s => ({
             id: s.id,
             name: s.name || (s.id.startsWith('screen:') ? '屏幕' : '窗口'),
@@ -455,7 +455,7 @@ export class WinCaptureController {
       // Default: 'scan' — capture foreground window origin BEFORE covering screen
       let origin = { appName: '', title: '', processName: '', sourceType: 'screen' }
       if (this.isWorkerAvailable) {
-        const origRes = await this._callWorker({ cmd: 'origin', excludePid: excludePid || process.pid }, 1500)
+        const origRes = await this._callWorker({ cmd: 'origin', excludePid: excludePid || 0 }, 1500)
         if (origRes?.ok) {
           origin = {
             appName: origRes.appName || '',
@@ -465,8 +465,6 @@ export class WinCaptureController {
           }
         }
       }
-      // Give the host window a moment to finish hiding
-      await new Promise(r => setTimeout(r, 150))
 
       const sources = await desktopCapturer.getSources({
         types: ['screen'],
